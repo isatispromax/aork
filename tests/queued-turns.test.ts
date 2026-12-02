@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'vitest';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionEnvironment, sessionHost } from './fixtures/session-host.js';
+import { waitUntil as eventually } from './fixtures/wait-until.js';
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 const peer = `import {createInterface} from 'node:readline';import{appendFileSync,existsSync}from'node:fs';import{randomUUID}from'node:crypto';
@@ -11,7 +12,6 @@ if(r.method==='initialize')send({id:r.id,result:{protocolVersion:1,agentCapabili
 if(r.method==='session/new')send({id:r.id,result:{sessionId:'queue-native'}});
 if(r.method==='session/cancel'&&active){const id=active;active=undefined;send({id,result:{stopReason:'cancelled'}});}
 if(r.method==='session/prompt'){if(active)appendFileSync('overlap','overlap');active=r.id;const text=r.params.prompt[0].text;send({method:'session/update',params:{sessionId:'queue-native',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Started '+text}}}});const timer=setInterval(()=>{if(active!==r.id){clearInterval(timer);return;}if(text==='hold'&&!existsSync('release'))return;clearInterval(timer);active=undefined;send({id:r.id,result:{stopReason:'end_turn'}});},20);}});`;
-async function eventually<T>(read: () => Promise<T>, accepts: (value: T) => boolean) { let value: T; const deadline = Date.now() + 10000; do { value = await read(); if (accepts(value)) return value; await new Promise(resolve => setTimeout(resolve, 20)); } while (Date.now() < deadline); throw Error(JSON.stringify(value!)); }
 async function peerIds(directory:string,name:string){try{return(await readFile(join(directory,name),'utf8')).trim().split('\n').filter(Boolean);}catch(error){if(error&&typeof error==='object'&&'code'in error&&error.code==='ENOENT')return[];throw error;}}
 async function exitPeers(directory:string){const started=await peerIds(directory,'peer-starts');if(!started.length)return;await writeFile(join(directory,'exit-peer'),'exit');await eventually(()=>peerIds(directory,'peer-exits'),exited=>started.every(id=>exited.includes(id)));}
 async function open(source = peer) { const f = await sessionHost();let peerDirectory:string|undefined;cleanup.push(async()=>{try{if(peerDirectory)await exitPeers(peerDirectory);}finally{await f.close();}}); await writeFile(join(f.directory, 'controlled-agent.mjs'), source); const env = await sessionEnvironment(f);peerDirectory=env.workspace.directory; const session = (await (await f.command('sessions.create', env.input)).json()).result; const run = (await (await f.command('sessions.startRun', { sessionId: session.id })).json()).result; await eventually(async () => (await (await f.query()).json()), v => v.sessions[0]?.execution.state === 'ready'); return { f, env, session, run }; }

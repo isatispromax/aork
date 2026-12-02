@@ -9,13 +9,15 @@ import {nativeRecovery} from './recovery.js';
 import { release } from 'node:os';
 import { Readable, Writable } from 'node:stream';
 import * as acp from '@agentclientprotocol/sdk';
+import * as acpUnstable from '@agentclientprotocol/sdk/unstable';
 import { AorkError, isAorkError } from '@aork/sdk';
+import { pickEnvironment, resolveLoginShellEnvironment } from '@aork/sdk/server';
 import type { ServerPluginContext,SyncTransaction } from '@aork/sdk/server';
 import { RUNNER_SERVICE, RUNNER_INSPECTION } from '@aork/contracts/runner';
 import type { LocalRunner, ManagedProcess, RecordedProcessInspection } from '@aork/contracts/runner';
 import { WORKSPACE_SERVICE } from '@aork/contracts/workspace';
 import type { WorkspaceService } from '@aork/contracts/workspace';
-import { AGENT_PROFILES_SERVICE, LAUNCH_ENVIRONMENT } from '@aork/contracts/agent';
+import { AGENT_PROFILES_SERVICE, HOST_LAUNCH_ENVIRONMENT_NAMES, LAUNCH_ENVIRONMENT } from '@aork/contracts/agent';
 import type { AgentProfilesService, LaunchEnvironmentGrant, LaunchEnvironmentService } from '@aork/contracts/agent';
 import { ACP_RUNTIME, runtimeFactSchema, runSchema } from '@aork/contracts/runtime';
 import type { AcpRuntime, RuntimeRun } from '@aork/contracts/runtime';
@@ -29,7 +31,19 @@ import { EXECUTION_WRITERS, executionWriterSnapshotSchema, type ExecutionWriters
 import { provideReconciliation } from './reconciliation.js';
 export { persistence } from './persistence/repository.js';
 
-/** Runtime alone owns ACP. Only initialize and new are dispatched in this ticket. */
+/** The sign-in a terminal method names, as the Agent advertised it. Only what the Agent itself
+ * published is shown: its own command hint, or the arguments it asks to be appended. The adapter's
+ * invocation stays server-side, so the reader is never told how the Agent is launched, and the
+ * method's environment (which may hold secrets) is never read. */
+function signInCommand(method:{id:string;name:string;description?:string|null;args?:readonly string[]|null;_meta?:Record<string,unknown>|null}|undefined):string{
+  const meta=method?._meta?.['terminal-auth'];const named=meta&&typeof meta==='object'?meta as Record<string,unknown>:undefined;
+  const command=named&&typeof named.command==='string'?[named.command,...(Array.isArray(named.args)?named.args.filter((value):value is string=>typeof value==='string'):[])].join(' '):undefined;
+  if(command)return `请在服务器上运行：${command.slice(0,300)}`;
+  const args=Array.isArray(method?.args)?method.args.filter((value):value is string=>typeof value==='string'):[];
+  if(args.length)return `请在服务器上完成该 Agent 的登录（它请求的附加参数：${args.join(' ').slice(0,200)}）`;
+  return method?.description?`请在服务器上完成：${method.description.slice(0,200)}`:'请在服务器上完成该 Agent 的登录';
+}
+/** Runtime alone owns ACP. */
 export function activate(context:ServerPluginContext){
   const repository=operationRepository(context.repository);
   const tools=context.service<ToolsService>(TOOLS_SERVICE);
@@ -119,13 +133,17 @@ export function activate(context:ServerPluginContext){
   }
   async function start(op:Operation,owned:NonNullable<ReturnType<typeof live.get>>){
     let phase='process launch';
-    const replay=op.recovery?recovery.stage(op):undefined;let settingUp=true;let replayedEntries:NativeHistoryEntry[]|undefined;
+    let replay=op.recovery?recovery.stage(op):undefined;let settingUp=true;let replayedEntries:NativeHistoryEntry[]|undefined;
     try{
       if((await workspaces.inspectDirectory(op.launch.workspace.id)).status!=='available')throw new AorkError('WORKSPACE_DIRECTORY_CHANGED','Registered directory changed before process launch',409);
       attempting(op,'spawn');
       const held=grants.get(op.launch.run.runId);
       if(!held||held.generation!==op.launch.run.generation||held.hostEpoch!==op.launch.run.hostEpoch)throw new AorkError('RUN_LAUNCH_GRANT_MISSING','The accepted launch environment authorization is missing; start a new Run explicitly',409);
-      const environment:Record<string,string>={PATH:'/usr/bin:/bin:/usr/sbin:/sbin',LANG:'C.UTF-8'};
+      // The managed Agent runs on the server account's own ground: the login shell's PATH and
+      // home, proxies and locale, limited to the fixed host allowlist. A Provider plan overrides
+      // any of these names; nothing else of the Host environment is inherited.
+      const host=pickEnvironment(await resolveLoginShellEnvironment(),HOST_LAUNCH_ENVIRONMENT_NAMES);
+      const environment:Record<string,string>={PATH:host.PATH??'/usr/bin:/bin:/usr/sbin:/sbin',LANG:host.LANG||host.LC_ALL||'C.UTF-8',...host};
       let environmentNames:string[]|undefined;
       const spawned:{process?:ManagedProcess}={};
       // The grant is consumed synchronously at the last moment before the spawn;
@@ -144,33 +162,65 @@ export function activate(context:ServerPluginContext){
       const wire=boundedIngress(acp.ndJsonStream(Writable.toWeb(managed.stdin),Readable.toWeb(managed.stdout) as ReadableStream<Uint8Array>,{maxMessageBytes:1024*1024}),reason=>{void closeProtocol(reason).catch(()=>{});},{before:(id,message)=>turns.beforeResponse(op,id,message),written:(id,success)=>turns.responseWritten(op,id,success)});
 // Preserve raw schema keys until our strict subset validator runs. The SDK
       // built-in parser can discard unknown constraints before a handler sees them.
-      const connection=acp.client().onNotification(acp.methods.client.session.update,({params})=>{if(replay&&settingUp)replay.ingest(params);else{configurations.update(op,params);turns.update(op,params);}}).onRequest(acp.methods.client.session.requestPermission,ctx=>replay&&settingUp?Promise.resolve({outcome:{outcome:'cancelled' as const}}):turns.permission(op,ctx,closeProtocol)).onRequest(acp.methods.client.elicitation.create,(raw:unknown)=>raw,ctx=>replay&&settingUp?Promise.resolve({action:'cancel' as const}):turns.input(op,ctx,closeProtocol)).connect(wire);
+      // Use the unstable v1 client entrypoint solely so SessionUpdateRouter accepts
+      // `subagent_update`; all other unstable sessionUpdate variants are dropped here.
+      const connection=acpUnstable.client().onNotification(acpUnstable.methods.client.session.update,({params})=>{
+        if(params.update.sessionUpdate==='subagent_update'){if(!(replay&&settingUp))turns.update(op,{sessionId:params.sessionId,update:params.update});return;}
+        if(params.update.sessionUpdate==='prompt_suggestions_update'||params.update.sessionUpdate==='session_message'||params.update.sessionUpdate==='session_message_chunk')return;
+        const stable=params as unknown as acp.SessionNotification;
+        if(replay&&settingUp)replay.ingest(stable);else{configurations.update(op,stable);turns.update(op,stable);}
+      }).onRequest(acpUnstable.methods.client.session.requestPermission,ctx=>replay&&settingUp?Promise.resolve({outcome:{outcome:'cancelled' as const}}):turns.permission(op,ctx as unknown as Parameters<typeof turns.permission>[1],closeProtocol)).onRequest(acpUnstable.methods.client.elicitation.create,(raw:unknown)=>raw,ctx=>replay&&settingUp?Promise.resolve({action:'cancel' as const}):turns.input(op,ctx as unknown as Parameters<typeof turns.input>[1],closeProtocol)).connect(wire);
       owned.close=()=>connection.close();
-      const bounded=async<T>(operation:Promise<T>)=>{let timer:ReturnType<typeof setTimeout>|undefined;try{return await Promise.race([operation,new Promise<never>((_,reject)=>{timer=setTimeout(()=>{connection.close();reject(new AorkError('ACP_TIMEOUT','Agent setup did not finish',409));},5000);})]);}finally{if(timer)clearTimeout(timer);}};
+      // Real adapters start their own CLI behind these requests (a bundled Agent, an app
+      // server); orca and t3code allow them tens of seconds. The public failure reason stays fixed.
+      const bounded=async<T>(operation:Promise<T>,milliseconds=60000)=>{let timer:ReturnType<typeof setTimeout>|undefined;try{return await Promise.race([operation,new Promise<never>((_,reject)=>{timer=setTimeout(()=>{connection.close();reject(new AorkError('ACP_TIMEOUT','Agent setup did not finish',409));},milliseconds);})]);}finally{if(timer)clearTimeout(timer);}};
       phase='ACP initialization';attempting(op,'initialize');
-      const initialized=await bounded(connection.agent.request(acp.methods.agent.initialize,{protocolVersion:acp.PROTOCOL_VERSION,clientInfo:{name:'aork',version:'0.1.0'},clientCapabilities:{elicitation:{form:{}}}}));
+      // fs and terminal are answered by nothing here: saying so lets a capable Agent fall back to its own tools.
+      // subagents: {} opts into native subagent_update snapshots (child transcripts stay out of scope).
+      const initialized=await bounded(connection.agent.request(acpUnstable.methods.agent.initialize,{protocolVersion:acpUnstable.PROTOCOL_VERSION,clientInfo:{name:'aork',version:'0.1.0'},clientCapabilities:{elicitation:{form:{}},fs:{readTextFile:false,writeTextFile:false},terminal:false,subagents:{}}}),20000);
       if(initialized.protocolVersion!==acp.PROTOCOL_VERSION)throw new AorkError('ACP_PROTOCOL_UNSUPPORTED','Agent did not negotiate the supported ACP protocol',409);
       phase='tool bridge setup';
-      if(op.launch.toolSnapshot){const authority=authorities.get(op.launch.run.runId);if(!authority)throw new AorkError('WORKSPACE_AUTHORITY_INVALID','Run admission authority is unavailable',409);owned.tools=await tools.openRun(op.launch.toolSnapshot,{registerJob:cancel=>owned.process!.registerJob(cancel),currentScope:()=>{const current=repository.get(op.launch.run.runId);const prompt=repository.prompts().find(prompt=>prompt.runId===op.launch.run.runId&&['attempting','running'].includes(prompt.state));return{ready:!owned.stopping&&!closing&&current?.state==='ready'&&!current.stopRequested,...(prompt?{turnId:prompt.turnId}:{})};},onFailure:()=>{void stop(op,owned,'Tool bridge authorization ended; managed execution was stopped.').catch(()=>{});}},authority);}
+      if(op.launch.toolSnapshot){const authority=authorities.get(op.launch.run.runId);if(!authority)throw new AorkError('WORKSPACE_AUTHORITY_INVALID','Run admission authority is unavailable',409);owned.tools=await tools.openRun(op.launch.toolSnapshot,{registerJob:cancel=>owned.process!.registerJob(cancel),currentScope:()=>{const current=repository.get(op.launch.run.runId);const prompt=repository.prompts().find(prompt=>prompt.runId===op.launch.run.runId&&['attempting','running'].includes(prompt.state));return{ready:!owned.stopping&&!closing&&current?.state==='ready'&&!current.stopRequested,...(prompt?{turnId:prompt.turnId}:{})};},// A user-initiated Run end already owns the stop reason; a bridge failure observed
+// after that end is a consequence of it, not an independent failure worth reporting.
+onFailure:()=>{if(!owned.stopping&&!repository.get(op.launch.run.runId)?.stopRequested)void stop(op,owned,'Tool bridge authorization ended; managed execution was stopped.').catch(()=>{});}},authority);}
       const mcpServers:acp.McpServer[] = owned.tools?.descriptor?[{name:'aork',...owned.tools.descriptor}]:[];
       let native:acp.NewSessionResponse;
-      if(op.recovery){
-        phase='native Session recovery';const source=repository.get(op.recovery.sourceRunId)!;
-        if(initialized.agentCapabilities?.loadSession!==true)throw new AorkError('NATIVE_RECOVERY_UNSUPPORTED','New Agent does not support native Session loading',409);
-        if(initialized.agentInfo?.version!==source.launch.run.agentVersion||initialized.agentInfo?.name!==source.launch.run.agentName)throw new AorkError('NATIVE_RECOVERY_VERSION_MISMATCH','New Agent identity or version does not match saved native state',409);
-        attempting(op,'session.load');
-        const loaded=await bounded(connection.agent.request(acp.methods.agent.session.load,{sessionId:op.recovery.nativeSessionId,cwd:op.launch.workspace.directory,mcpServers}));
-        replayedEntries=await replay!.finish();
-        native={...loaded,sessionId:op.recovery.nativeSessionId};
-      }else{phase='native Session creation';attempting(op,'session.new');native=await bounded(connection.agent.request(acp.methods.agent.session.new,{cwd:op.launch.workspace.directory,mcpServers}));}
+      const open=async()=>{
+        if(op.recovery){
+          phase='native Session recovery';const source=repository.get(op.recovery.sourceRunId)!;
+          if(initialized.agentCapabilities?.loadSession!==true)throw new AorkError('NATIVE_RECOVERY_UNSUPPORTED','New Agent does not support native Session loading',409);
+          if(initialized.agentInfo?.version!==source.launch.run.agentVersion||initialized.agentInfo?.name!==source.launch.run.agentName)throw new AorkError('NATIVE_RECOVERY_VERSION_MISMATCH','New Agent identity or version does not match saved native state',409);
+          attempting(op,'session.load');
+          const loaded=await bounded(connection.agent.request(acp.methods.agent.session.load,{sessionId:op.recovery.nativeSessionId,cwd:op.launch.workspace.directory,mcpServers}));
+          replayedEntries=await replay!.finish();
+          return {...loaded,sessionId:op.recovery.nativeSessionId};
+        }
+        phase='native Session creation';attempting(op,'session.new');return bounded(connection.agent.request(acp.methods.agent.session.new,{cwd:op.launch.workspace.directory,mcpServers}));
+      };
+      try{native=await open();}
+      catch(error){
+        // -32000: the Agent wants its own sign-in finished first. A method the Agent completes
+        // itself is run and the open retried once (as t3code does); a terminal sign-in is the
+        // maintainer's to run, and the command the Agent advertised names it. The reset sits
+        // directly before the retried open: the failed round's partial replay and any of its
+        // late chunks that arrived during authentication are dropped with it, so only the
+        // successful round is committed and the replay limits stay per-round.
+        if(!(error instanceof acp.RequestError)||error.code!==-32000)throw error;
+        const methods=initialized.authMethods??[];
+        // In this schema an Agent-completed method is one without `type`; `terminal` and `env_var` cannot run headless.
+        const method=methods.find(candidate=>!('type' in candidate));
+        if(!method){throw new AorkError('NATIVE_AUTHENTICATION_REQUIRED',`Agent 需要登录后才能开始。${signInCommand(methods.find(candidate=>'type' in candidate&&candidate.type==='terminal'))}`,409);}
+        attempting(op,'authenticate');await bounded(connection.agent.request(acp.methods.agent.authenticate,{methodId:method.id}),120000);if(replay)replay.reset();native=await open();
+      }
 
-      turns.ready(op,connection.agent,native.sessionId,reason=>stop(op,owned,reason));
-      configurations.ready(op,connection.agent,native.sessionId,reason=>stop(op,owned,reason));
+      const agent=connection.agent as unknown as acp.ClientContext;
+      turns.ready(op,agent,native.sessionId,reason=>stop(op,owned,reason));
+      configurations.ready(op,agent,native.sessionId,reason=>stop(op,owned,reason));
       const ready=publish(op,'ready',{negotiated:negotiatedInput(initialized.agentCapabilities?.promptCapabilities,native),processIdentity:managed.identity,protocolVersion:initialized.protocolVersion,...(environmentNames?{environment:{inherited:false,names:environmentNames}}:{}),...(initialized.agentInfo?.version!==undefined?{agentVersion:initialized.agentInfo.version}:{}),...(initialized.agentInfo?.name!==undefined?{agentName:initialized.agentInfo.name}:{}),nativeSessionId:native.sessionId,stateReference:op.launch.agent.profile.stateDirectory,loadSession:initialized.agentCapabilities?.loadSession===true},replay&&replayedEntries?tx=>replay.commit(tx,replayedEntries!):undefined);
       if(!ready)throw new AorkError('RUN_STOPPING','Native setup was stopped before readiness',409);settingUp=false;
       // Unexpected connection/leader exit is not process-tree stop proof. The actual owned group is stopped first.
       void Promise.race([connection.closed,managed.exited]).then(async()=>{const current=repository.get(op.launch.run.runId);if(current&&!terminal(current)&&!owned.stopping)await stop(op,owned,'Agent connection or managed process exited; managed execution was stopped.');}).catch(()=>{});
-    }catch(error){replay?.abort();const safeReasons:Record<string,string>={NATIVE_RECOVERY_UNSUPPORTED:'New Agent does not support native Session loading; retained history remains readable.',NATIVE_RECOVERY_VERSION_MISMATCH:'New Agent identity or version does not match saved native state; retained history remains readable.',NATIVE_REPLAY_LIMIT:'Native replay exceeded supported display bounds; prior history remains readable.'};await stop(op,owned,isAorkError(error)&&safeReasons[error.code]?safeReasons[error.code]:`${phase} failed or was interrupted; managed execution was stopped.`);}
+    }catch(error){replay?.abort();const safeReasons:Record<string,string>={NATIVE_RECOVERY_UNSUPPORTED:'New Agent does not support native Session loading; retained history remains readable.',NATIVE_RECOVERY_VERSION_MISMATCH:'New Agent identity or version does not match saved native state; retained history remains readable.',NATIVE_REPLAY_LIMIT:'Native replay exceeded supported display bounds; prior history remains readable.'};await stop(op,owned,isAorkError(error)?(error.code==='NATIVE_AUTHENTICATION_REQUIRED'?error.message.slice(0,500):safeReasons[error.code])??`${phase} failed or was interrupted; managed execution was stopped.`:`${phase} failed or was interrupted; managed execution was stopped.`);}
   }
   function dispatch(){if(closing)return;for(const [id,authority] of authorities)if(!repository.get(id)){runFiles.close(authority);authorities.delete(id);}for(const prompt of repository.prompts())if(prompt.cancelRequested)live.get(prompt.runId)?.tools?.cancelTurn(prompt.turnId);configurations.tick();turns.tick();for(const op of repository.active()){
 

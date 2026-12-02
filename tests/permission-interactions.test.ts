@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'vitest';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionEnvironment, sessionHost } from './fixtures/session-host.js';
+import { waitUntil as waitFor } from './fixtures/wait-until.js';
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 const agent = `import {createInterface} from 'node:readline';import{appendFileSync}from'node:fs';
@@ -13,7 +14,6 @@ if(r.method==='session/new')send({id:r.id,result:{sessionId:'permission-native'}
 if(r.method==='session/prompt'){prompt=r;send({id:0,method:'session/request_permission',params:{sessionId:'permission-native',toolCall:{toolCallId:'write-1',title:'Write research notes',status:'pending'},options:[{optionId:'allow-once',name:'Allow once',kind:'allow_once'},{optionId:'deny-once',name:'Reject once',kind:'reject_once'}]}});}
 if(r.method==='session/cancel')send({id:prompt.id,result:{stopReason:'cancelled'}});
 });`;
-async function waitFor<T>(read: () => Promise<T>, accept: (value: T) => boolean) { const deadline = Date.now() + 10000; let value: T; do { value = await read(); if (accept(value)) return value; await new Promise(resolve => setTimeout(resolve, 20)); } while (Date.now() < deadline); throw Error('Expected state not reached: ' + JSON.stringify(value!)); }
 async function open(source = agent, expectedPending = 1) { const f = await sessionHost(); cleanup.push(() => f.close()); await writeFile(join(f.directory, 'controlled-agent.mjs'), source); const env = await sessionEnvironment(f); const session = (await (await f.command('sessions.create', env.input)).json()).result; const run = (await (await f.command('sessions.startRun', { sessionId: session.id })).json()).result; await waitFor(async () => await (await f.query()).json(), value => value.sessions[0]?.execution.state === 'ready'); await f.command('sessions.sendText', { sessionId: session.id, text: 'request permission' }); const pending = await waitFor(async () => await (await f.query('interactions.pending')).json(), value => value.pending?.length === expectedPending); return { f, env, session, run, interaction: pending.pending[0], interactions:pending.pending }; }
 async function detail(f: Awaited<ReturnType<typeof sessionHost>>, id: string) { return await (await fetch(`${f.host.url}/api/resources/interactions.detail?id=${id}`, { headers: { Cookie: f.cookie } })).json(); }
 async function wire(f: Awaited<ReturnType<typeof sessionHost>>, directory: string) { return (await readFile(join(directory, 'permission-wire'), 'utf8')).trim().split('\n').map(line => JSON.parse(line)); }

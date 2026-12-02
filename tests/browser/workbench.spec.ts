@@ -310,7 +310,7 @@ test('hidden pending navigation keeps cross-workspace native requests actionable
         await expect(other.getByRole('region', { name: '待处理请求列表' })).toContainText('1 个有效请求');
         await other.getByRole('button', { name: '打开请求：Plan the research', exact: true }).click();
         await other.bringToFront();
-        await other.getByRole('form', { name: '结构化输入表单', exact: true }).getByRole('button', { name: '拒绝提供', exact: true }).click();
+        await other.getByRole('form', { name: '结构化输入表单', exact: true }).getByRole('button', { name: '跳过', exact: true }).click();
         await expect.poll(async () => (await (await f.query('interactions.pending')).json()).pending.length).toBe(0);
         expect((await (await f.query('interactions.inputPending')).json()).pending).toEqual([]);
         // The acting tab's snapshot stream occasionally misses the resolution
@@ -414,8 +414,14 @@ test('Settings and navigation modal layers keep new replies unread, and closing 
  await expect(navigationReply).toBeInViewport();
  await expect.poll(async()=>(await(await f.query('workbench.unread')).json()).count).toBe(0);
  await page.setViewportSize({width:390,height:844});
- const long=await openWorkbench(f,'long');await page.evaluate(session=>{location.hash=new URLSearchParams({workspace:session.workspaceId,session:session.id}).toString();},long.session);await expect(page.getByText('已完成',{exact:true})).toBeVisible();await page.waitForLoadState('networkidle');await expect.poll(async()=>(await(await f.query('workbench.unread')).json()).count).toBe(0);
+ const long=await openWorkbench(f,'long');await page.evaluate(session=>{location.hash=new URLSearchParams({workspace:session.workspaceId,session:session.id}).toString();},long.session);await expect(page.locator(`article[data-turn-id="${long.turn.id}"]`)).toHaveAttribute('data-state','completed');await page.waitForLoadState('networkidle');await expect.poll(async()=>(await(await f.query('workbench.unread')).json()).count).toBe(0);
+ // The reading column follows the latest content while the reader sits at its bottom, so the
+ // reader scrolls away first: only then does the next reply land offscreen below the fold.
+ await page.getByRole('region',{name:'会话记录',exact:true}).evaluate(node=>{node.scrollTop=0;});
  await page.getByRole('button',{name:'切换右侧栏',exact:true}).click();await f.command('sessions.sendText',{sessionId:long.session.id,text:'Still offscreen when uncovered'});const reply=page.getByText('Completed ordinary question: Still offscreen when uncovered?',{exact:true});await expect(reply).toBeAttached();await page.waitForLoadState('networkidle');expect((await(await f.query('workbench.unread')).json()).count).toBe(1);
+ // The cover does not change geometry: the reply already reads offscreen behind it, and this
+ // settle point keeps the close below from racing the reply's late render under full load.
+ await expect(reply).not.toBeInViewport();
  await page.getByRole('button',{name:'关闭右侧栏',exact:true}).click();await expect(reply).not.toBeInViewport();await page.waitForLoadState('networkidle');expect((await(await f.query('workbench.unread')).json()).count).toBe(1);
  await reply.scrollIntoViewIfNeeded();await expect(reply).toBeInViewport();await expect.poll(async()=>(await(await f.query('workbench.unread')).json()).count).toBe(0);
  }finally{await page.goto('about:blank').catch(()=>{});await f.close();}

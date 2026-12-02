@@ -26,6 +26,8 @@ test('a separately installed layout composes public child views and ordered hidd
   packageArchive.members = [...files].map(([path, bytes]) => ({ path, type: 'file', data: bytes.toString('base64'), sha256: createHash('sha256').update(bytes).digest('hex') }));
   await writeFile(archive, JSON.stringify(packageArchive));
   const profile = JSON.parse(await readFile('profiles/personal-server.json', 'utf8'));
+  // Agent providers are irrelevant to layout installation, and their login-shell/adapter probes on the hero's overview poll can hold SIGTERM past the shutdown step's 5 s budget.
+  const catalogue = profile.plugins.find((item: { id: string }) => item.id === 'providers-acp'); if (catalogue) catalogue.enabled = false;
   profile.plugins.push({ id: 'quiet-workbench', version: '0.1.0', enabled: true });
   profile.ui.providers['aork.workbench.layout@1'] = 'quiet-workbench:layout';
   profile.ui.providers['aork.ui.theme@1'] = 'quiet-workbench:theme';

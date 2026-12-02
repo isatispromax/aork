@@ -26,6 +26,10 @@ async function fixture(key = true, detectedVersion = '1.2.0') {
   const masterKeyFile = join(directory, 'master.key'); if (key) await writeFile(masterKeyFile, randomBytes(32), { mode: 0o600 });
   const profile = JSON.parse(await readFile('profiles/personal-server.json', 'utf8'));
   profile.plugins.push({ id: 'test-agent', version: '0.1.0', enabled: true });
+  // The built-in ACP catalogue is off here: this fixture owns the Provider list with its two
+  // controlled Providers, and the real catalogue would detect whatever the machine has installed.
+  const catalogue = profile.plugins.find((plugin: { id: string }) => plugin.id === 'providers-acp');
+  if (catalogue) catalogue.enabled = false;
   profile.plugins.find((plugin: { id: string }) => plugin.id === 'agent-profiles').config = { masterKeyFile };
   const options = { dataDir: join(directory, 'data'), distributionDir, port: 0, insecureLoopback: true };
   await maintainProfile({ ...options, profile });

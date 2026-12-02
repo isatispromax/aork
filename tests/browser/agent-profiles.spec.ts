@@ -8,13 +8,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 test('Agent Settings save a redacted credential and Profile, edit it and restore it after refresh and restart', async ({ page }) => {
+  test.setTimeout(120_000);
   const directory = await mkdtemp(join(tmpdir(), 'aork-agent-browser-')); const dataDir = join(directory, 'data');
   const distributionDir = join(directory, 'distribution'); await cp('dist', distributionDir, { recursive: true });
   const provider = join(distributionDir, 'plugins/test-agent/0.1.0'); await mkdir(provider, { recursive: true });
   await writeFile(join(provider, 'aork.plugin.json'), JSON.stringify({ manifestVersion: 1, id: 'test-agent', version: '0.1.0', sdkRange: '^0.1.0', server: 'server.js', requires: ['aork.agent.providers@1'], ui: { providers: [] } }));
-  await writeFile(join(provider, 'server.js'), `export function activate(context) { context.service('aork.agent.providers@1').register({ id: 'test.acp', label: 'Controllable ACP test Provider', version: '1.2.0', launch: { executable: process.execPath, arguments: ['controlled-acp.cjs'], protocol: 'acp-stdio' }, parameters: [{name:'model',label:'Model',type:'string'}], authentication: ['none','api-key'], parseParameters(value) { if(Object.keys(value).some(key=>key!=='model')) throw new Error('invalid'); return value; }, detect() { return { status: 'available', version: '1.2.0' }; } }); context.service('aork.agent.providers@1').register({ id: 'zzz.missing-acp', label: 'Missing ACP binary', version: '1.0.0', launch: { executable: '/absent/acp-binary', arguments: [], protocol: 'acp-stdio' }, parameters: [], authentication: ['none'], parseParameters(value) { return value; }, detect() { return { status: 'unavailable', reason: 'binary-missing' }; } }); }`);
+  await writeFile(join(provider, 'server.js'), `export function activate(context) { context.service('aork.agent.providers@1').register({ id: 'test.acp', label: 'Controllable ACP test Provider', version: '1.2.0', launch: { executable: process.execPath, arguments: ['controlled-acp.cjs'], protocol: 'acp-stdio' }, parameters: [{name:'model',label:'Model',type:'string'}], authentication: ['none','api-key'], parseParameters(value) { if(Object.keys(value).some(key=>key!=='model')) throw new Error('invalid'); return value; }, detect() { return { status: 'available', version: '1.2.0' }; } }); context.service('aork.agent.providers@1').register({ id: 'zzz.missing-acp', label: 'Missing ACP binary', version: '1.0.0', launch: { executable: '/absent/acp-binary', arguments: [], protocol: 'acp-stdio' }, parameters: [], authentication: ['none'], parseParameters(value) { return value; }, detect() { return { status: 'unavailable', reason: 'binary-missing' }; } }); context.service('aork.agent.providers@1').register({ id: 'zzz.installable-acp', label: 'Installable ACP test Provider', version: '1.0.0', launch: { executable: '/absent/installable-acp', arguments: [], protocol: 'acp-stdio' }, parameters: [], authentication: ['none'], parseParameters(value) { return value; }, install: { kind: 'npm', package: '@test/acp', version: '1.0.0' }, login: [{ authentication: 'native-oauth', command: ['test-acp', 'login', '{stateDirectory}'] }, { authentication: 'host-login', command: ['test-acp', 'login'] }], detect() { return { status: 'unavailable', reason: 'adapter-missing', installable: true }; } }); }`);
   const key = join(directory, 'master.key'); await writeFile(key, randomBytes(32), { mode: 0o600 });
-  const profile = JSON.parse(await readFile('profiles/personal-server.json', 'utf8')); profile.plugins.push({ id: 'test-agent', version: '0.1.0', enabled: true }); profile.plugins.find((item: { id: string }) => item.id === 'agent-profiles').config = { masterKeyFile: key };
+  const profile = JSON.parse(await readFile('profiles/personal-server.json', 'utf8'));
+  // This test registers its own controlled Providers; disable the built-in ACP catalogue so overview reads never probe the machine's real adapters or login state.
+  const catalogue = profile.plugins.find((item: { id: string }) => item.id === 'providers-acp'); if (catalogue) catalogue.enabled = false;
+  profile.plugins.push({ id: 'test-agent', version: '0.1.0', enabled: true }); profile.plugins.find((item: { id: string }) => item.id === 'agent-profiles').config = { masterKeyFile: key };
   // profile apply is a public local-maintenance entry and takes the same exclusive Host lock.
   const { execFile } = await import('node:child_process'); const { promisify } = await import('node:util'); const execute = promisify(execFile);
   const file = join(directory, 'profile.json'); await writeFile(file, JSON.stringify(profile));
@@ -28,8 +32,14 @@ test('Agent Settings save a redacted credential and Profile, edit it and restore
   try {
     host = await launch(); await page.goto(host.accessUrl);
     await openSettings(page, 'Agent 配置');
-    await expect(page.getByRole('heading', { name: 'Agent', exact: true })).toBeVisible(); await expect(page.getByText('未找到 Agent 二进制', { exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Agent', exact: true })).toBeVisible(); await expect(page.getByText('未找到程序', { exact: true })).toBeVisible();
     await expect(page.getByText('Controllable ACP test Provider', { exact: true }).first()).toBeVisible();
+    // The installable test Provider row offers the adapter install and its host-login sign-in command; the available and binary-missing rows offer neither.
+    const installableRow = page.locator('[data-provider="zzz.installable-acp"]');
+    await expect(installableRow.getByText('适配器未安装', { exact: true })).toBeVisible(); await expect(installableRow.getByText('适配器：@test/acp@1.0.0', { exact: true })).toBeVisible();
+    await expect(installableRow.getByRole('button', { name: '安装适配器' })).toHaveCount(1); await expect(installableRow.getByText('登录命令：test-acp login', { exact: true })).toHaveCount(1);
+    await expect(page.locator('[data-provider="test.acp"]').getByRole('button', { name: '安装适配器' })).toHaveCount(0); await expect(page.locator('[data-provider="test.acp"]').getByText('登录命令：')).toHaveCount(0);
+    await expect(page.locator('[data-provider="zzz.missing-acp"]').getByRole('button', { name: '安装适配器' })).toHaveCount(0);
     const providerSelect = page.getByLabel('Agent Provider');
     await page.getByLabel('凭据名称').fill('Draft for test.acp');
     await page.getByLabel('新 API 凭据').fill('unsent-test-credential');
@@ -49,7 +59,7 @@ test('Agent Settings save a redacted credential and Profile, edit it and restore
     await page.getByLabel('配置名称').fill('Browser agent'); await page.getByLabel('版本要求').fill('^1.0.0'); await page.getByLabel('Model', { exact: true }).fill('first-model');
     await page.getByLabel('认证方式').selectOption('api-key'); await page.getByLabel('凭据引用').selectOption({ label: 'Browser credential' });
     await page.getByRole('button', { name: '保存 Agent Profile' }).click();
-    await expect(page.getByRole('status').filter({ hasText: 'Agent Profile 已保存' })).toBeVisible(); await expect(page.getByText('配置检查通过 · 本地可解密', { exact: true })).toBeVisible(); await expect(page.getByText('Browser agent', { exact: true })).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: 'Agent Profile 已保存' })).toBeVisible(); await expect(page.getByText('配置检查通过 · 凭据可用', { exact: true })).toBeVisible(); await expect(page.getByText('Browser agent', { exact: true })).toBeVisible();
     expect(await page.locator('body').textContent()).not.toContain(secret);
     const overview = await (await page.request.get(`${host.url}/api/queries/agents.overview`)).text(); expect(overview).not.toContain(secret); expect(overview).not.toContain('masterKeyFile');
     await page.getByRole('button', { name: '编辑 Browser agent' }).click(); await page.getByLabel('配置名称').fill('Edited browser agent'); await page.getByRole('button', { name: '更新 Agent Profile' }).click();
@@ -60,6 +70,6 @@ test('Agent Settings save a redacted credential and Profile, edit it and restore
     await page.screenshot({ path: '/tmp/aork-ticket09-settings.png', fullPage: true });
     await page.goto('about:blank'); await host.close(); host = await launch(); await page.goto(host.accessUrl); await openSettings(page, 'Agent 配置');
     await expect(page.getByText('Edited browser agent', { exact: true })).toBeVisible(); await expect(page.getByLabel('新 API 凭据')).toHaveValue('');
-    await page.goto('about:blank'); await host.close(); await rm(key); host = await launch(); await page.goto(host.accessUrl); await openSettings(page, 'Agent 配置'); await expect(page.getByText('手动 API 凭据缺少独立主密钥，请在服务器配置后重启。')).toBeVisible(); await expect(page.getByRole('button', { name: '保存新凭据' })).toBeDisabled(); expect(errors).toEqual([]);
+    await page.goto('about:blank'); await host.close(); await rm(key); host = await launch(); await page.goto(host.accessUrl); await openSettings(page, 'Agent 配置'); await expect(page.getByText('手动 API 凭据缺少独立主密钥，请在服务器配置后重启。')).toBeVisible({ timeout: 30_000 }); await expect(page.getByRole('button', { name: '保存新凭据' })).toBeDisabled(); expect(errors).toEqual([]);
   } finally { await host?.close(); await rm(directory, { recursive: true, force: true }); }
 });

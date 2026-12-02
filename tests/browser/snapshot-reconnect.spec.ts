@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { snapshotHost } from '../fixtures/snapshot-host.js';
 import { sessionEnvironment, sessionHost } from '../fixtures/session-host.js';
+import { openProcessGroup } from '../fixtures/session-ui.js';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -172,7 +173,10 @@ test('default Session views recover chunks and tools while browser loss leaves t
     await expect.poll(async()=>{const response=await fetch(`${f.host.url}/api/snapshots/sessions.timeline?sessionId=${session.id}`,{headers:{Cookie:f.cookie,'X-Aork-Graph':f.bootstrap.pluginGraphHash}});return(await response.json()).snapshot.turns[0].state;}).toBe('completed');
     await context.setOffline(false);
     await expect(messages.getByText('First saved. Second saved 🌏',{exact:true})).toBeVisible();
-    await expect(page.getByRole('region',{name:'工具报告',exact:true}).getByText('Recovered tool report',{exact:true})).toBeVisible();
+    // The recovered report is a row inside the Turn's process group (the default messages
+    // view no longer renders the 工具报告 region); the helper keeps the group open.
+    const recoveredTurn=await openProcessGroup(page,1);
+    await expect(recoveredTurn.locator("[data-tool-kind='read']").getByText('Recovered tool report',{exact:true})).toBeVisible();
     await page.reload();await expect(messages.getByText('First saved. Second saved 🌏',{exact:true})).toHaveCount(1);
     const wire=(await readFile(join(env.workspace.directory,'recovery-wire'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
     expect(wire.filter(r=>r.method==='session/prompt')).toHaveLength(1);expect(wire.filter(r=>r.method==='session/cancel')).toHaveLength(0);

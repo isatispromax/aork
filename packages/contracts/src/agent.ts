@@ -7,14 +7,20 @@ export const CREDENTIAL_BROKER = 'aork.agent.credentials@1';
 export const LAUNCH_ENVIRONMENT = 'aork.agent.launch-environment@1';
 /** Provider-controllable launch environment names. Runtime base names (PATH,
  * LANG, LC_ALL, TMPDIR) are reserved and can never come from a Provider. */
-export const PROVIDER_LAUNCH_ENVIRONMENT_NAMES = ['HOME', 'CLAUDE_CONFIG_DIR', 'CLAUDE_AGENT_ACP_PROTOCOL', 'ANTHROPIC_API_KEY', 'NO_BROWSER', 'CODEX_HOME', 'OPENAI_API_KEY'] as const;
+export const PROVIDER_LAUNCH_ENVIRONMENT_NAMES = ['HOME', 'CLAUDE_CONFIG_DIR', 'CLAUDE_AGENT_ACP_PROTOCOL', 'ANTHROPIC_API_KEY', 'NO_BROWSER', 'CODEX_HOME', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'] as const;
+/** Host environment names the Runtime may pass from the server account's resolved login shell to a
+ * managed Agent. No Provider declares them; a Provider plan still overrides any of these names. */
+export const HOST_LAUNCH_ENVIRONMENT_NAMES = ['HOME', 'PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'USER', 'LOGNAME', 'SHELL', 'TERM', 'COLORTERM', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME'] as const;
 const id = z.uuid();
 const providerId = z.string().regex(/^[a-z][a-z0-9.-]*$/).max(100);
 const name = z.string().trim().min(1).max(120);
 const semanticVersion = z.string().max(100).refine(value => semver.valid(value) !== null, 'Must be a valid semantic version');
 const parameters = z.record(z.string().max(100), z.union([z.string().max(2000), z.number().finite(), z.boolean(), z.null()]));
 const environmentName = z.string().regex(/^[A-Z][A-Z0-9_]*$/).max(64);
-export const authenticationSchema = z.enum(['none', 'api-key', 'native-oauth']);
+/** `host-login` reuses the server account's own Agent login in its real home directory;
+ * `native-oauth` keeps the Agent's login inside a Profile-owned state directory. */
+export const authenticationSchema = z.enum(['none', 'api-key', 'native-oauth', 'host-login']);
+export type AuthenticationMethod = z.infer<typeof authenticationSchema>;
 /** Secret-free assembly plan for a Provider's launch environment. Fixed names and
  * value sources only; secret material is resolved by the credential owner at
  * consumption time and never appears in this plan or its projections. */
@@ -26,19 +32,40 @@ export const providerLaunchEnvironmentPlanSchema = z.object({
 }).strict();
 export const detectionSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('available'), version: semanticVersion }).strict(),
-  z.object({ status: z.literal('unavailable'), reason: z.enum(['binary-missing', 'unsupported-version', 'provider-failed']) }).strict(),
+  /** `adapter-missing` with `installable` means the Provider can fetch its program itself. */
+  z.object({ status: z.literal('unavailable'), reason: z.enum(['binary-missing', 'unsupported-version', 'provider-failed', 'adapter-missing']), installable: z.literal(true).optional() }).strict(),
 ]);
-export const providerMetadataSchema = z.object({ id: providerId, label: name, version: semanticVersion, authentication: z.array(authenticationSchema).min(1), parameters: z.array(z.object({ name: z.string().regex(/^[a-zA-Z][a-zA-Z0-9]*$/).max(100), label: name, type: z.literal('string') }).strict()).max(30) }).strict();
+const npmPackage = z.string().regex(/^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/).max(200);
+/** Secret-free description of how a Provider's program is obtained; never a launch description. */
+export const providerInstallSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('npm'), package: npmPackage, version: semanticVersion }).strict(),
+  z.object({ kind: z.literal('command'), command: z.string().trim().min(1).max(120) }).strict(),
+]);
+export const providerMetadataSchema = z.object({
+  id: providerId, label: name, version: semanticVersion, authentication: z.array(authenticationSchema).min(1),
+  /** The authentication a Profile of this type gets when none was chosen. */
+  defaultAuthentication: authenticationSchema.optional(),
+  parameters: z.array(z.object({ name: z.string().regex(/^[a-zA-Z][a-zA-Z0-9]*$/).max(100), label: name, type: z.literal('string') }).strict()).max(30),
+  description: z.string().trim().min(1).max(300).optional(),
+  install: providerInstallSchema.optional(),
+  /** Sign-in commands shown to the maintainer, per authentication method. `{stateDirectory}` names the Profile's own directory. */
+  login: z.array(z.object({ authentication: authenticationSchema, command: z.array(z.string().trim().min(1).max(400)).max(16) }).strict()).max(8).optional(),
+  /** Provider-level observation of the server account's own login; given only for types that
+   * can auto-create their default Profile (no parameters) whose default authentication is the
+   * account's own login, and only while no host-login Profile of the type is saved yet. */
+  hostLogin: z.enum(['observed', 'absent', 'unknown']).optional(),
+}).strict();
 export const profileInputSchema = z.object({ name, providerId, parameters: parameters.default({}), versionRequirement: z.string().trim().min(1).max(100), authentication: authenticationSchema, credentialRef: id.nullable().default(null) }).strict();
-export const profileSchema = profileInputSchema.extend({ id, revision: z.number().int().positive(), stateDirectory: z.string().min(1) }).strict();
+/** `origin` marks a Profile the Profiles owner created for a Principal that picked the Agent type alone. */
+export const profileSchema = profileInputSchema.extend({ id, revision: z.number().int().positive(), stateDirectory: z.string().min(1), origin: z.literal('default').optional() }).strict();
 export const profileSnapshotSchema = profileSchema.extend({ providerDefinitionVersion: semanticVersion }).strict();
 export const editProfileSchema = profileInputSchema.extend({ id, expectedRevision: z.number().int().positive() }).strict();
 export const storeCredentialSchema = z.object({ providerId, label: name, secret: z.string().min(1).max(16000) }).strict();
 export const credentialSchema = z.object({ id, providerId, label: name, kind: z.literal('api-key') }).strict();
-export const credentialStatusSchema = z.enum(['ready', 'missing-key', 'missing-reference', 'unreadable', 'not-required', 'native-directory-only', 'native-login-metadata']);
+export const credentialStatusSchema = z.enum(['ready', 'missing-key', 'missing-reference', 'unreadable', 'not-required', 'native-directory-only', 'native-login-metadata', 'host-login-observed', 'host-login-absent']);
 export const overviewSchema = z.object({
   providers: z.array(providerMetadataSchema.extend({ detection: detectionSchema })),
-  profiles: z.array(z.object({ profile: profileSchema, availability: z.enum(['available', 'unavailable']), reason: z.enum(['provider-missing', 'binary-missing', 'unsupported-version', 'provider-failed', 'credential-unavailable', 'state-directory-unavailable', 'native-authentication-required']).nullable(), credentialStatus: credentialStatusSchema })),
+  profiles: z.array(z.object({ profile: profileSchema, availability: z.enum(['available', 'unavailable']), reason: z.enum(['provider-missing', 'binary-missing', 'unsupported-version', 'provider-failed', 'adapter-missing', 'credential-unavailable', 'state-directory-unavailable', 'native-authentication-required']).nullable(), credentialStatus: credentialStatusSchema })),
   credentials: z.array(credentialSchema.extend({ status: credentialStatusSchema })),
   credentialStorage: z.object({ status: z.enum(['ready', 'missing-key']), message: z.string() }).strict(),
 }).strict();
@@ -52,21 +79,32 @@ export type Credential = z.infer<typeof credentialSchema>;
 export type AgentsOverview = z.infer<typeof overviewSchema>;
 export type AgentProfileSnapshot = Readonly<Omit<AgentProfile, 'parameters'> & { parameters: Readonly<AgentParameters>; providerDefinitionVersion: string }>;
 export interface AgentLaunchDescription { readonly executable: string; readonly arguments: readonly string[]; readonly protocol: 'acp-stdio' }
-/** Server-only definition. Providers own fixed launch descriptions in their implementations;
- * browser values are restricted to this declared parameter parser and cannot supply commands. */
+/** Server-only definition. Providers own their launch descriptions in their implementations —
+ * fixed, or discovered on the execution host; browser values are restricted to this declared
+ * parameter parser and can never supply a program. */
 export interface AgentProvider extends ProviderMetadata {
-  readonly launch: AgentLaunchDescription;
+  /** The fixed launch description; absent when every launch is discovered through `resolveLaunch`. */
+  readonly launch?: AgentLaunchDescription;
   /** Secret-free launch environment assembly per authentication method. Profiles with an
-   * authentication method lacking a declared plan stay unlaunchable; 'none' uses only the
-   * Runtime base environment. Never observed by browsers. */
-  readonly launchEnvironment?: Readonly<Partial<Record<'api-key' | 'native-oauth', ProviderLaunchEnvironmentPlan>>>;
+   * authentication method lacking a declared plan stay unlaunchable; 'none' and 'host-login'
+   * use only the Runtime's host environment. Never observed by browsers. */
+  readonly launchEnvironment?: Readonly<Partial<Record<'api-key' | 'native-oauth' | 'host-login', ProviderLaunchEnvironmentPlan>>>;
   parseParameters(value: AgentParameters): AgentParameters;
+  /** Resolves what one Profile launches right before its Run is accepted: the Provider's program
+   * found on the execution host (explicit configuration, a managed install, the login shell's
+   * PATH). Absent, or for a Profile without parameters, the fixed `launch` is used. */
+  resolveLaunch?(input: { readonly parameters: AgentParameters; readonly environment: Readonly<Record<string, string>>; readonly signal: AbortSignal }): AgentLaunchDescription | Promise<AgentLaunchDescription>;
+  /** Fetches the Provider's program into the server's managed directory. Only called by an
+   * explicit maintainer action; named apart from the `install` metadata above it. */
+  installProgram?(options?: { signal: AbortSignal }): void | Promise<void>;
   /** Provider-owned read-only native state inspection; absent means recovery unsupported. */
   inspectNativeSession?(input:{nativeSessionId:string;stateDirectory:string;detectedVersion:string;signal:AbortSignal}):{available:boolean}|Promise<{available:boolean}>;
   /** Read-only, metadata-only observation of local login state inside the Profile's
    * protected directory. 'observed' means local login metadata exists there; it is
    * never remote authorization proof. */
   observeNativeLogin?(input:{stateDirectory:string}):'observed'|'absent'|'unknown'|Promise<'observed'|'absent'|'unknown'>;
+  /** The same observation for the server account's real home, which a `host-login` Profile uses. */
+  observeHostLogin?():'observed'|'absent'|'unknown'|Promise<'observed'|'absent'|'unknown'>;
   /** Providers must cancel external detection work when the signal is aborted. */
   detect(options?: { signal: AbortSignal }): ProviderDetection | Promise<ProviderDetection>;
 }
@@ -81,6 +119,10 @@ export interface AgentProviderRegistry {
  * The lifecycle owner must persist the value with its Run before starting external work. */
 export interface AgentProfilesService {
   snapshot(id: string, transaction?: SyncTransaction): AgentProfileSnapshot;
+  /** The Profile a Principal uses when it picks an Agent type alone: the Provider's existing
+   * default Profile, or one created now with the Provider's default authentication. Repeated
+   * calls return the same Profile. */
+  ensureDefault(providerId: string, principal: string): Promise<AgentProfileSnapshot>;
   prepareLaunch(selection: Omit<AgentProfileSnapshot, 'stateDirectory'>): Promise<AgentLaunchSnapshot>;
   validateLaunch(snapshot: AgentLaunchSnapshot, transaction: SyncTransaction): void;
 }

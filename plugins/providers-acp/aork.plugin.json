@@ -1,0 +1,59 @@
+{
+  "manifestVersion": 1,
+  "id": "providers-acp",
+  "version": "0.1.0",
+  "sdkRange": "^0.1.0",
+  "server": "server.js",
+  "requires": [
+    "aork.agent.providers@1"
+  ],
+  "provides": [],
+  "capabilities": [],
+  "ui": {
+    "providers": [],
+    "extensions": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "commands": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Explicit ACP adapter programs per Agent type, searched before the managed install and PATH. Each value is either an absolute path or a bare command name, optionally followed by arguments. Arguments are split like a shell command line (single quotes, double quotes, backslash escapes) but never run through a shell: no variable expansion or globbing. An entry that cannot be resolved is ignored and discovery continues.",
+        "propertyNames": {
+          "enum": [
+            "claude",
+            "codex",
+            "gemini"
+          ]
+        },
+        "properties": {
+          "claude": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Program of the Claude Code ACP adapter (@agentclientprotocol/claude-agent-acp): its JS entry file, a link to it such as the claude-agent-acp bin, or a bare command name, optionally with arguments. It always runs on the Host's Node."
+          },
+          "codex": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Program of the Codex ACP adapter (@agentclientprotocol/codex-acp): its JS entry file, a link to it such as the codex-acp bin, or a bare command name, optionally with arguments. It always runs on the Host's Node."
+          },
+          "gemini": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Program that starts Gemini CLI in ACP mode: an executable file path or a bare command name (default gemini), optionally with leading arguments. --experimental-acp is always appended."
+          }
+        }
+      },
+      "searchInstallDirectories": {
+        "type": "boolean",
+        "default": true,
+        "description": "Whether the common program directories of the server account and the system are searched after PATH for the adapter types (~/.npm-global/bin, ~/.local/bin, ~/Library/pnpm, ~/.volta/bin, ~/.bun/bin, ~/.npm/bin, the Node versions of nvm and fnm, /opt/homebrew/bin, /usr/local/bin). Leave on for out-of-the-box discovery; turn off to resolve the adapters from the explicit commands, the managed installs and PATH only. The custom type is not affected: its command is always an absolute path or a bare name found on PATH."
+      }
+    }
+  }
+}

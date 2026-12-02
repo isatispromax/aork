@@ -96,8 +96,31 @@ function useDrawer(ref: React.RefObject<HTMLElement | null>, open: boolean, clos
     } }; node.addEventListener('keydown', key); return () => { node.removeEventListener('keydown', key); if (before?.isConnected)
         before.focus(); }; }, [open]);
 }
-const light = { '--aork-background': '#f9fafb', '--aork-surface': '#ffffff', '--aork-text': '#0f1115', '--aork-muted': '#60646c', '--aork-border': '#e5e7eb', '--aork-accent': '#59759c', '--aork-user': '#edf3fe', '--aork-composer': '#ffffff' };
-const dark = { '--aork-background': '#202020', '--aork-surface': '#181818', '--aork-text': '#e9e9e9', '--aork-muted': '#acacac', '--aork-border': '#343434', '--aork-accent': '#8cbaff', '--aork-user': '#1c467f', '--aork-composer': '#303030' };
+/** The semantic tokens the conversation uses (deepseek-harness's dsw aliases, renamed): text tiers, the
+ * hover and selected fills, the business blue, state colours, menu and composer materials and the
+ * radius scale. The first eight are the workbench's own; the rest are additive. */
+const light = {
+  '--aork-background': '#f9fafb', '--aork-surface': '#ffffff', '--aork-text': '#0f1115', '--aork-muted': '#60646c', '--aork-border': '#e5e7eb', '--aork-accent': '#59759c', '--aork-user': '#edf3fe', '--aork-composer': '#ffffff',
+  '--aork-text-secondary': '#4b5159', '--aork-text-tertiary': '#7b8088', '--aork-text-caption': '#a0a5ad', '--aork-border-strong': '#d5d8dd',
+  '--aork-hover': 'color-mix(in srgb, #0f1115 6%, transparent)', '--aork-selected': 'color-mix(in srgb, #0f1115 10%, transparent)',
+  '--aork-primary': '#2f6fed', '--aork-primary-fill': '#2f6fed', '--aork-primary-hover': '#245fd6', '--aork-on-primary': '#ffffff',
+  '--aork-success': '#178a3a', '--aork-warning': '#a35a00', '--aork-error': '#c0392b', '--aork-code': '#f4f5f7',
+  '--aork-menu': 'rgba(255, 255, 255, 0.97)', '--aork-menu-shadow': '0 12px 32px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.08)',
+  '--aork-shadow-composer': '0 1px 2px rgba(16, 24, 40, 0.06), 0 0 0 0.5px rgba(16, 24, 40, 0.1)', '--aork-shimmer': 'color-mix(in srgb, #0f1115 30%, transparent)',
+  '--aork-radius-sm': '8px', '--aork-radius-md': '12px', '--aork-radius-lg': '16px', '--aork-radius-xl': '20px', '--aork-radius-panel': '28px',
+  '--aork-font-code': 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+};
+const dark = {
+  '--aork-background': '#202020', '--aork-surface': '#181818', '--aork-text': '#e9e9e9', '--aork-muted': '#acacac', '--aork-border': '#343434', '--aork-accent': '#8cbaff', '--aork-user': '#1c467f', '--aork-composer': '#303030',
+  '--aork-text-secondary': '#c9c9c9', '--aork-text-tertiary': '#9b9b9b', '--aork-text-caption': '#7c7c7c', '--aork-border-strong': '#4b4b4b',
+  '--aork-hover': 'color-mix(in srgb, #e9e9e9 7%, transparent)', '--aork-selected': 'color-mix(in srgb, #e9e9e9 12%, transparent)',
+  '--aork-primary': '#6ea8ff', '--aork-primary-fill': '#3d7dfc', '--aork-primary-hover': '#4f8dff', '--aork-on-primary': '#ffffff',
+  '--aork-success': '#5ad383', '--aork-warning': '#f0b350', '--aork-error': '#f28b82', '--aork-code': '#262626',
+  '--aork-menu': 'rgba(40, 40, 40, 0.97)', '--aork-menu-shadow': '0 12px 32px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.1)',
+  '--aork-shadow-composer': '0 1px 2px rgba(0, 0, 0, 0.4), 0 0 0 0.5px rgba(255, 255, 255, 0.1)', '--aork-shimmer': 'color-mix(in srgb, #ffffff 45%, transparent)',
+  '--aork-radius-sm': '8px', '--aork-radius-md': '12px', '--aork-radius-lg': '16px', '--aork-radius-xl': '20px', '--aork-radius-panel': '28px',
+  '--aork-font-code': 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+};
 /** The region's strip controls share the docking kit's stroke (16px frame, 15px drawn). */
 function FullscreenGlyph() {
     return <DockGlyph><path d="M6 2.5H4A1.5 1.5 0 0 0 2.5 4v2M10 2.5h2A1.5 1.5 0 0 1 13.5 4v2M6 13.5H4A1.5 1.5 0 0 1 2.5 12v-2M10 13.5h2a1.5 1.5 0 0 0 1.5-1.5v-2" /></DockGlyph>;
@@ -550,17 +573,25 @@ function Menu({ runtime, context }: ViewProps) {
  * panel with a centered content column on the right. Built-in 外观 first, then every
  * `aork.settings.sections@1` extension stays a plugin contribution (ADR-0004). */
 interface SettingsEntry { key: string; label: string; icon: string; extensionId?: string }
+/** Other plugins ask for the settings layer through the shared selection contract: a `settings`
+ * key on the address holding a section key (built-in 外观 is `appearance`, an extension section
+ * its qualified ID). Present opens the layer on that section; closing clears a leftover key. */
 function Settings({ runtime, context }: ViewProps) {
+    const requested = readWorkbenchSelection(useHash()).settings;
     const [open, setOpen] = useState(false);
+    useEffect(() => { if (requested !== null) setOpen(true); }, [requested]);
     return <>
         <button aria-haspopup="dialog" onClick={() => setOpen(true)}>设置</button>
-        {open && createPortal(<SettingsLayer runtime={runtime} context={context} close={() => setOpen(false)} />, document.body)}
+        {open && createPortal(<SettingsLayer key={requested ?? ''} runtime={runtime} context={context} initial={requested ?? undefined} close={() => {
+            if (readWorkbenchSelection(location.hash).settings !== null) location.hash = withWorkbenchSelection(location.hash, { settings: null });
+            setOpen(false);
+        }} />, document.body)}
     </>;
 }
-function SettingsLayer({ runtime, context, close }: { runtime: UiRuntime; context?: unknown; close(): void }) {
+function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntime; context?: unknown; close(): void; initial?: string | undefined }) {
     const layout = layoutContext(context);
     const layer = useRef<HTMLDivElement>(null);
-    const [active, setActive] = useState('appearance');
+    const [active, setActive] = useState(initial ?? 'appearance');
     const [query, setQuery] = useState('');
     // Inert is removed before the drawer's focus restore runs (cleanup follows declaration order).
     useEffect(() => { const root = document.getElementById('root'); if (root) root.setAttribute('inert', ''); return () => { const node = document.getElementById('root'); if (node) node.removeAttribute('inert'); }; }, []);
@@ -640,7 +671,7 @@ function Pending({ runtime }: ViewProps) {
         values.set(item.kind === 'form' ? 'input' : 'interaction', item.id);
         location.hash = values.toString();
     }
-    return <section className={styles.overview} aria-label="待处理请求列表"><h1>待处理请求</h1><p>{pending.value?.count ?? '…'} 个有效请求</p>{(pending.error || sessions.error) && <p role="alert">{pending.error || sessions.error}</p>}{pending.value?.items.map(item => <article key={item.id}><strong>{item.title}</strong><span>{item.kind === 'form' ? '补充信息' : '权限选择'} · {sessions.value?.sessions.find(entry => entry.id === item.sessionId)?.name ?? '会话不可用'}{sessions.value?.sessions.find(entry => entry.id === item.sessionId)?.nameTruncated&&<small>（名称已缩略）</small>}</span><button disabled={!sessions.value?.sessions.some(entry => entry.id === item.sessionId) || Boolean(pending.error)} aria-label={`打开请求：${item.title}`} onClick={() => open(item)}>打开请求</button></article>)}{pending.value?.count === 0 && <p>没有待处理请求。普通回复和问句不需要审批。</p>}<div>{after && <button onClick={() => setAfter('')}>返回第一页</button>}{pending.value?.next && <button onClick={() => setAfter(pending.value!.next!)}>下一页请求</button>}</div></section>;
+    return <section className={styles.overview} aria-label="待处理请求列表"><h1>待处理请求</h1><p>{pending.value?.count ?? '…'} 个有效请求</p>{(pending.error || sessions.error) && <p role="alert">{pending.error || sessions.error}</p>}{pending.value?.items.map(item => <article key={item.id}><strong>{item.title}</strong><span>{item.kind === 'form' ? '补充信息' : '权限选择'} · {sessions.value?.sessions.find(entry => entry.id === item.sessionId)?.name ?? '未命名会话'}{sessions.value?.sessions.find(entry => entry.id === item.sessionId)?.nameTruncated&&<small>（名称已缩略）</small>}</span><button disabled={!sessions.value?.sessions.some(entry => entry.id === item.sessionId) || Boolean(pending.error)} aria-label={`打开请求：${item.title}`} onClick={() => open(item)}>打开请求</button></article>)}{pending.value?.count === 0 && <p>没有待处理请求。普通回复和问句不需要审批。</p>}<div>{after && <button onClick={() => setAfter('')}>返回第一页</button>}{pending.value?.next && <button onClick={() => setAfter(pending.value!.next!)}>下一页请求</button>}</div></section>;
 }
 function Unread({ runtime }: ViewProps) {
     const [after, setAfter] = useState('');
@@ -650,7 +681,7 @@ function Unread({ runtime }: ViewProps) {
         values.set('reply', item.activityId);
         location.hash = values.toString();
     }
-    return <section className={styles.overview} aria-label="未读回复列表"><h1>未读回复</h1><p>{unread.value?.count ?? '…'} 条完成回复</p>{unread.error && <p role="alert">{unread.error}</p>}{unread.value?.items.map(item => <article key={item.activityId}><strong>{item.sessionName}</strong><button onClick={() => open(item)}>打开回复</button></article>)}{unread.value?.count === 0 && <p>没有未读回复。</p>}{after && <button onClick={() => setAfter('')}>返回第一页</button>}{unread.value?.next && <button onClick={() => setAfter(unread.value!.next!)}>下一页回复</button>}</section>;
+    return <section className={styles.overview} aria-label="未读回复列表"><h1>未读回复</h1><p>{unread.value?.count ?? '…'} 条完成回复</p>{unread.error && <p role="alert">{unread.error}</p>}{unread.value?.items.map(item => <article key={item.activityId}><strong>{item.sessionName ?? '未命名会话'}</strong><button onClick={() => open(item)}>打开回复</button></article>)}{unread.value?.count === 0 && <p>没有未读回复。</p>}{after && <button onClick={() => setAfter('')}>返回第一页</button>}{unread.value?.next && <button onClick={() => setAfter(unread.value!.next!)}>下一页回复</button>}</section>;
 }
 function ReadTracker({ runtime, context }: ViewProps) {
     const value = context as ReadTrackerContext | undefined;

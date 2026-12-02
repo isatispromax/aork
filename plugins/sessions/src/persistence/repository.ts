@@ -3,6 +3,7 @@ import { sqliteTable, text, SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { repositoryNamespace } from '@aork/sdk/server';
 import type { OwnerRepository, RepositoryDeclaration, SyncTransaction, ReadSnapshot } from '@aork/sdk/server';
 import type {NativeHistoryEntry} from '@aork/contracts/recovery';
+import type { PlanEntry } from '@aork/contracts/session';
 import type { Reconciliation } from '@aork/contracts/reconciliation';
 import type { PromptContent } from '@aork/contracts/input';
 import { sessionSchema, handoffRecordSchema } from '@aork/contracts/session';
@@ -24,7 +25,11 @@ export const persistence: RepositoryDeclaration = {
   ]},{version:4,statements:[`CREATE TABLE ${namespace}inputs (id TEXT PRIMARY KEY, record TEXT NOT NULL)`]},{version:5,statements:[`CREATE TABLE ${namespace}reconciliation (run_id TEXT PRIMARY KEY, record TEXT NOT NULL)`]},{version:6,statements:[`CREATE TABLE ${namespace}replies (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, message_count INTEGER NOT NULL)`]},{version:7,statements:[`CREATE TABLE ${namespace}native_entries (generation TEXT NOT NULL, sequence INTEGER NOT NULL, record TEXT NOT NULL, PRIMARY KEY(generation,sequence))`,`CREATE TABLE ${namespace}native_active (session_id TEXT PRIMARY KEY, generation TEXT NOT NULL, source_run_id TEXT NOT NULL)`]},{version:8,statements:[
     `CREATE TABLE ${namespace}handoffs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE, source_session_id TEXT NOT NULL, record TEXT NOT NULL)`,
     `CREATE INDEX ${namespace}handoff_source ON ${namespace}handoffs(source_session_id)`,
-  ]}], statements: {
+  ]},{version:9,statements:[`CREATE TABLE ${namespace}plan (session_id TEXT PRIMARY KEY, record TEXT NOT NULL)`]}], statements: {
+    nextOrder:{sql:`SELECT coalesce(max(json_extract(record,'$.order')),-1) AS ordinal FROM (SELECT record FROM ${namespace}messages WHERE session_id=? UNION ALL SELECT record FROM ${namespace}tools WHERE session_id=?)`,mode:'read'},
+    plan:{sql:`SELECT record FROM ${namespace}plan WHERE session_id=?`,mode:'read'},
+    tool:{sql:`SELECT record FROM ${namespace}tools WHERE id=?`,mode:'read'},
+    putPlan:{sql:`INSERT OR REPLACE INTO ${namespace}plan (session_id,record) VALUES (?,?)`,mode:'write'},
     nativeActive:{sql:`SELECT generation,source_run_id AS sourceRunId FROM ${namespace}native_active WHERE session_id=?`,mode:'read'},
     nativeEntries:{sql:`SELECT record FROM ${namespace}native_entries WHERE generation=? AND sequence>=? ORDER BY sequence LIMIT 25`,mode:'read'},
     insertNative:{sql:`INSERT INTO ${namespace}native_entries (generation,sequence,record) VALUES (?,?,?)`,mode:'write'},
@@ -70,6 +75,11 @@ export const persistence: RepositoryDeclaration = {
 function readTurn(row:{ordinal:number;record:string}):Turn { const value=JSON.parse(row.record);return {...value,state:value.state==='accepted'?'queued':value.state,acceptanceOrder:value.acceptanceOrder??row.ordinal}; }
 export function sessionRepository(binding: OwnerRepository) {
   return {
+    /** Arrival order shared by messages and tool reports of one Session: each new record takes the next value. */
+    nextOrder:(id:string,tx:SyncTransaction)=>binding.all<{ordinal:number}>('nextOrder',[id,id],tx)[0]!.ordinal+1,
+    tool:(id:string,tx?:SyncTransaction|ReadSnapshot)=>{const row=binding.all<{record:string}>('tool',[id],tx)[0];return row?JSON.parse(row.record) as SessionTimeline['tools'][number]:undefined;},
+    plan:(id:string,tx?:SyncTransaction|ReadSnapshot)=>{const row=binding.all<{record:string}>('plan',[id],tx)[0];return row?JSON.parse(row.record) as PlanEntry[]:undefined;},
+    putPlan(tx:SyncTransaction,id:string,entries:PlanEntry[]){binding.run(tx,'putPlan',[id,JSON.stringify(entries)]);},
     allSessions:()=>binding.all<{principal:string;record:string}>('allSessions').map(row=>({principal:row.principal,session:sessionSchema.parse(JSON.parse(row.record))})),
     nativeActive:(id:string,tx?:SyncTransaction|ReadSnapshot)=>binding.all<{generation:string;sourceRunId:string}>('nativeActive',[id],tx)[0],
     nativeEntries:(generation:string,after:number,tx?:SyncTransaction|ReadSnapshot)=>binding.all<{record:string}>('nativeEntries',[generation,after],tx).map(row=>JSON.parse(row.record) as NativeHistoryEntry),

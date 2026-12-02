@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import type { ClientPluginContext, ViewProps } from '@aork/sdk/client';
+import type { ClientPluginContext, UiRuntime, ViewProps } from '@aork/sdk/client';
 import { readWorkbenchSelection } from '@aork/contracts/workspace';
 import {toolCallSchema} from '@aork/contracts/tools';
-import type { ToolCallRecord, ToolCallSummary, ToolCatalogEntry, ToolRef, RunToolSnapshot } from '@aork/contracts/tools';
+import type { ToolCallRecord, ToolCallSummary, ToolCatalogEntry, ToolRef, RunToolSnapshot, ToolSelectionDraftContext } from '@aork/contracts/tools';
 import styles from './tools.module.css';
 interface SelectionView {
     archived:boolean;
@@ -16,7 +16,36 @@ interface SelectionView {
         state: 'planned' | 'live' | 'revoked';
     }[];
 }
-function Selection({ runtime }: ViewProps) {
+function Selection({ runtime, context }: ViewProps) {
+    const draft = draftContext(context);
+    return draft ? <DraftSelection runtime={runtime} draft={draft}/> : <SessionSelection runtime={runtime}/>;
+}
+/** A creation surface drafts the selection itself: catalog list only, no Session read or write. */
+function draftContext(context: unknown): ToolSelectionDraftContext | undefined {
+    if (!context || typeof context !== 'object')
+        return undefined;
+    const value = context as Partial<ToolSelectionDraftContext>;
+    if (value.version !== 1 || value.draft !== true || !Array.isArray(value.value) || typeof value.disabled !== 'boolean' || typeof value.onChange !== 'function')
+        return undefined;
+    return value as ToolSelectionDraftContext;
+}
+function DraftSelection({ runtime, draft }: { runtime: UiRuntime; draft: ToolSelectionDraftContext }) {
+    const [catalog, setCatalog] = useState<ToolCatalogEntry[]>([]);
+    const [catalogLoaded, setCatalogLoaded] = useState(false);
+    const [error, setError] = useState('');
+    useEffect(() => { let active = true; void runtime.query<{
+        tools: ToolCatalogEntry[];
+    }>('tools.catalog').then(value => { if (active)
+        {setCatalog(value.tools);setCatalogLoaded(true);} }).catch(failure => { if (active)
+        setError(failure.message); }); return () => { active = false; }; }, [runtime]);
+    const selected = (tool: ToolCatalogEntry) => draft.value.some(ref => ref.id === tool.id && ref.definitionVersion === tool.definitionVersion);
+    return <section className={styles.tools} role="group" aria-label="工作台工具">
+  <p>勾选随会话创建一起启用的工具；最多八项。</p>
+  <fieldset disabled={draft.disabled}><legend>可用工作台工具</legend>{catalog.map(tool => <label key={tool.id}><input type="checkbox" aria-label={tool.title} checked={selected(tool)} disabled={draft.disabled} onChange={event => draft.onChange(event.target.checked ? [...draft.value.filter(ref => ref.id !== tool.id), { id: tool.id, definitionVersion: tool.definitionVersion }] : draft.value.filter(ref => ref.id !== tool.id))}/><span>{tool.title}<small>{tool.id} · {tool.definitionVersion} · {tool.access === 'write' ? '写入' : '读取'}</small></span></label>)}{catalogLoaded && !catalog.length && <p>此环境没有可用的工作台工具。</p>}</fieldset>
+  {error && <p role="alert">{error}</p>}
+ </section>;
+}
+function SessionSelection({ runtime }: ViewProps) {
     const [sessionId, setSessionId] = useState(() => readWorkbenchSelection(location.hash).sessionId);
     const [catalog, setCatalog] = useState<ToolCatalogEntry[]>([]);
     const [catalogLoaded,setCatalogLoaded]=useState(false);

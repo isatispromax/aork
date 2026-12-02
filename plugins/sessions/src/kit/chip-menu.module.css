@@ -1,0 +1,295 @@
+/* The anchored chip menu, in the visual form of deepseek-harness's Menu, MenuRow and MenuGroup
+   (ui-primitives) and of the composer chips HeroShell `.workspace`, AgentPresetSeat `.seat` and
+   PermissionSelect's trigger (MIT). The list is portaled to the body: nothing of the layout's box
+   sizing or button reset reaches it, so it carries its own. */
+
+.root {
+  /* The floor is the icon-only end state: the chip's paddings, an icon, two gaps and the chevron,
+     so the glyphs never crush once the label has ellipsized away. */
+  min-width: 54px;
+  max-width: 100%;
+  position: relative;
+  display: inline-flex;
+}
+
+/* Folder + label + chevron: transparent at rest, filled on hover and while open. The label shrinks
+   with an ellipsis down to nothing, so the glyphs always sit snug against whatever text remains.
+   Named under .root: the workbench layout resets every button it contains. */
+.root .trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(100%, 240px);
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--aork-radius-sm);
+  background: transparent;
+  color: var(--aork-text);
+  font: 500 13px/20px var(--aork-font);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.root .trigger[aria-expanded='true'] {
+  background: var(--aork-hover);
+}
+
+@media (hover: hover) {
+  .root .trigger:not(:disabled):hover {
+    background: var(--aork-hover);
+  }
+}
+
+.root .trigger:disabled {
+  cursor: default;
+  color: var(--aork-text-caption);
+}
+
+.root .trigger:focus-visible {
+  outline: 2px solid var(--aork-accent);
+  outline-offset: 2px;
+}
+
+.triggerIcon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: inherit;
+}
+
+/* A flex item, so the truncation applies: an inline box ignores overflow. */
+.label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* inline-flex, not inline: an inline glyph reserves a baseline descent under the svg and floats
+   it off centre in the 28px chip. */
+.chevron {
+  flex: none;
+  color: var(--aork-text-caption);
+  transition: transform 120ms ease;
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron {
+    transition: none;
+  }
+}
+
+/* The dropdown card. Its width follows the content between the trigger's width and 180px at the
+   narrow end and 320px at the wide end; the rows scroll inside while search and footer stay. */
+.list {
+  --kit-chip-row: 34px;
+  position: fixed;
+  z-index: 1100;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: min(360px, calc(100vh - 16px));
+  padding: 4px;
+  border: 0;
+  border-radius: var(--aork-radius-lg);
+  background: var(--aork-menu);
+  box-shadow: var(--aork-menu-shadow);
+  color: var(--aork-text);
+  font: 13px/20px var(--aork-font);
+}
+
+/* The menu surfaces in a beat (dsh MenuSurface's dsh-context-menu-in). */
+@media (prefers-reduced-motion: no-preference) {
+  .list { animation: kit-menu-in 40ms ease-out; }
+}
+
+@keyframes kit-menu-in {
+  from { opacity: 0; }
+}
+
+.search {
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  margin: 0 0 3px;
+  padding: 0 8px;
+  border: 0.5px solid var(--aork-border);
+  border-radius: var(--aork-radius-md);
+  color: var(--aork-text-tertiary);
+}
+
+.search:focus-within {
+  border-color: var(--aork-accent);
+}
+
+.searchIcon {
+  flex: none;
+  color: var(--aork-text-tertiary);
+}
+
+.searchInput {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font: 13px/20px var(--aork-font);
+  color: var(--aork-text);
+}
+
+.searchInput::placeholder {
+  color: var(--aork-text-tertiary);
+}
+
+/* A focus in a coarse-pointer browser zooms the page unless the field reads at 16px. */
+@media (pointer: coarse) {
+  .searchInput {
+    font-size: 16px;
+  }
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.viewport {
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.group + .group::before {
+  content: '';
+  display: block;
+  height: 0.5px;
+  margin: 3px 8px;
+  background: var(--aork-border-strong);
+}
+
+/* Heading row: non-interactive small grey text, its padding aligned with the rows. */
+.heading {
+  padding: 6px 8px;
+  color: var(--aork-text-tertiary);
+  font: 500 11px/15px var(--aork-font);
+}
+
+.empty {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  min-height: var(--kit-chip-row);
+  padding: 6px 8px;
+  color: var(--aork-text-secondary);
+  font: 13px/20px var(--aork-font);
+}
+
+/* Pinned rows below the scrolling list, under a hairline: the l1 stroke is near-invisible on the
+   menu surface, so the row rule is the stronger one. */
+.footer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  margin-top: 3px;
+  padding-top: 3px;
+  border-top: 0.5px solid var(--aork-border);
+}
+
+/* One row: icon column, a label over its description, then what trails. Arrow navigation moves real
+   focus, so the row the keyboard is on carries the same fill the pointer gets; the fill is the
+   row's focus indication, and the browser's default ring would double it. */
+.row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: var(--kit-chip-row);
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--aork-radius-md);
+  background: transparent;
+  color: var(--aork-text);
+  font: 13px/20px var(--aork-font);
+  text-align: left;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .row:hover:not([aria-disabled='true']) {
+    background: var(--aork-hover);
+  }
+}
+
+.row:focus-visible {
+  outline: none;
+  background: var(--aork-hover);
+}
+
+/* Still focusable, so the reason in its title can be reached; it never activates. */
+.row[aria-disabled='true'] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.rowIcon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--aork-text-tertiary);
+}
+
+/* The CSS edge overrides each svg's own width/height attributes. */
+.rowIcon svg,
+.rowCheck svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* The name over its description: an id alone never says what an option does. */
+.rowText {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.rowDescription {
+  color: var(--aork-text-caption);
+  font: 12px/16px var(--aork-font);
+}
+
+.rowTrailing {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: auto;
+}
+
+.rowCheck {
+  flex: none;
+  display: inline-flex;
+  color: var(--aork-text);
+}

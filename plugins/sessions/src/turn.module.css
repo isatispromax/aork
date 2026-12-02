@@ -1,0 +1,503 @@
+/* A Turn and its rows, after deepseek-harness's ui-chat (MessageItem, ChatGroupSeat, ReasoningRow,
+   TurnTailNodeView) and ui-tool (ToolRow) stylesheets, MIT. Process rows are 24px lines of
+   tertiary text; the reader's message is a right-aligned bubble; the reply is plain body text. */
+
+.turn {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 14px 0 6px;
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ── The reader's message ─────────────────────────────────────────────────────────────── */
+
+.userRow {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.userStack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: min(82%, 640px);
+  min-width: 0;
+}
+
+.userBubble {
+  min-width: 0;
+  padding: 10px 16px;
+  border-radius: var(--aork-radius-xl);
+  background: var(--aork-user);
+  color: var(--aork-text);
+}
+
+.userText {
+  font-size: 14px;
+  line-height: 24px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ── The reply ───────────────────────────────────────────────────────────────────────── */
+
+.agentColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.agent {
+  min-width: 0;
+  padding: 0 4px;
+  color: var(--aork-text);
+  font-size: 14px;
+  line-height: 24px;
+}
+
+/* A reply keeps the line breaks its own text carries, as the reader's message does: agents write
+   line-oriented output, and Markdown folds single newlines into one run-on paragraph that measures
+   far shorter than what the Agent actually sent. */
+.agent p { white-space: pre-wrap; }
+
+/* While the reply streams, the kit's Markdown caret rides the reply's last block; this sheet no
+   longer draws one of its own, which used to blink on a second line outside the Markdown body. */
+
+/* The Turn's own line: its state when it is not simply done, its usage, and hover-revealed actions. */
+.tail {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-height: 28px;
+  color: var(--aork-text-caption);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.tail[data-reveal='hover'] > :not(:first-child) {
+  opacity: 0;
+  transition: opacity 80ms ease;
+}
+
+/* The reveal follows the whole message's hover, not just the tail's own line, so the copy button
+   appears while the reader is over the reply body too (dsh MessageIconActions). */
+.turn:hover .tail[data-reveal='hover'] > :not(:first-child),
+.turn:hover .tail[data-reveal='hover']:focus-within > :not(:first-child),
+.tail[data-reveal='hover']:focus-within > :not(:first-child) {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .tail[data-reveal='hover'] > :not(:first-child) { opacity: 1; }
+}
+
+.copy {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--aork-radius-sm);
+  background: transparent;
+  color: var(--aork-text-tertiary);
+  font: 12px/16px var(--aork-font);
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.copiedMark { color: var(--aork-success); }
+.failedMark { color: var(--aork-error); }
+
+@media (hover: hover) {
+  .copy:hover { background: var(--aork-hover); color: var(--aork-text); }
+}
+
+.copy:focus-visible { outline: 2px solid var(--aork-accent); outline-offset: 2px; }
+
+.turnError,
+.turnNote {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--aork-radius-md);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.turnError { background: color-mix(in srgb, var(--aork-error) 8%, transparent); color: var(--aork-error); }
+.turnNote { background: var(--aork-selected); color: var(--aork-text-secondary); }
+
+/* ── Process group (dsh ChatGroupSeat) ───────────────────────────────────────────────── */
+
+.group { min-width: 0; }
+
+.groupTitle {
+  display: flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--aork-text-tertiary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 24px;
+  text-align: left;
+  cursor: pointer;
+  transition: color 100ms ease;
+}
+
+@media (hover: hover) {
+  .groupTitle:hover { color: var(--aork-text-secondary); }
+}
+
+.groupTitle:focus-visible { outline: 2px solid var(--aork-accent); outline-offset: 2px; }
+
+.groupLeading {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.groupIcon,
+.groupChevron {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 100ms ease;
+}
+
+.groupChevron { opacity: 0; }
+.groupTitle:hover .groupIcon,
+.groupTitle:focus-visible .groupIcon,
+.groupTitle[aria-expanded='true'] .groupIcon { opacity: 0; }
+.groupTitle:hover .groupChevron,
+.groupTitle:focus-visible .groupChevron,
+.groupTitle[aria-expanded='true'] .groupChevron { opacity: 1; }
+
+.groupLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.groupDetail { color: var(--aork-text-caption); }
+
+.groupCount {
+  flex: none;
+  margin-left: 4px;
+  color: var(--aork-text-caption);
+  font-size: 12px;
+}
+
+/* The group body stays mounted and folds on a grid track (dsh flow-motion's cadence): the track
+   eases height with dsh's 110ms close after a 50ms delay, the item fades 70ms on the way down
+   and rides the same 110ms on the way up. The clip lives on the wrapper and the item carries no
+   margin or padding — a margin on the grid item would hold the 0fr track open at margin-box
+   height and leave a phantom gap under every folded group. */
+.groupBody {
+  display: grid;
+  grid-template-rows: 0fr;
+  overflow: hidden;
+  transition: grid-template-rows 110ms cubic-bezier(0.4, 0, 0.2, 1) 50ms;
+}
+
+.groupBody[data-open] {
+  grid-template-rows: 1fr;
+}
+
+.groupItem {
+  min-height: 0;
+  /* Non-visible overflow keeps the content's own margins from collapsing through the item onto
+     the track: a collapsed-through margin would hold the 0fr track open at margin-box height. */
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 70ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.groupBody[data-open] > .groupItem {
+  opacity: 1;
+  transition: opacity 110ms cubic-bezier(0.4, 0, 0.2, 1) 50ms;
+}
+
+/* A row that follows another keeps dsh's process gap. */
+.groupContent {
+  display: flex;
+  flex-direction: column;
+  max-height: min(520px, 60vh);
+  margin: 2px 0 6px;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+.groupContent > * { flex-shrink: 0; }
+
+.groupContent > :not([hidden]):not(:empty) ~ :not([hidden]):not(:empty) { margin-top: 2px; }
+
+/* ── Process rows (dsh DisclosureRow + ToolRow) ──────────────────────────────────────── */
+
+/* One process row: the disclosure line and whatever it opens. */
+.report {
+  min-width: 0;
+}
+
+.report[data-state='error'] .weakTitle { color: var(--aork-error); }
+
+/* The reasoning row and the question row carry their own marks beside the glyph. */
+.thought .weakTitle { color: var(--aork-text-tertiary); }
+
+.question .weakTitle { color: var(--aork-text-secondary); }
+
+/* An authorization link the reader has to open before the Agent can continue. */
+.link {
+  display: inline-block;
+  margin: 2px 0 8px 22px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--aork-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.linkNote {
+  margin: 2px 0 0 22px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--aork-text-caption);
+}
+
+/* The disclosure row's own geometry lives in the kit; these place its parts on the line. */
+.row { overflow: hidden; }
+.leading { flex-shrink: 0; }
+
+.weakTitle { font-weight: 400; }
+.subagentTitle { font-weight: 500; color: var(--aork-text-secondary); }
+
+.dot {
+  flex: none;
+  width: 2px;
+  height: 2px;
+  margin: 0 8px;
+  border-radius: 1px;
+  background: var(--aork-text-caption);
+}
+
+.summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.summary[data-streaming] {
+  mask-image: linear-gradient(to right, black calc(100% - 48px), transparent);
+}
+
+.summary[data-streaming] > span { overflow: visible; }
+
+.errorSummary { color: var(--aork-error); }
+
+/* The accessory slot's own gap (8px) already separates the check from the row; no extra margin. */
+.done { flex: none; color: var(--aork-success); }
+
+/* The subagent: a tinted avatar stands in for the tool glyph, and its report opens below. */
+.subagent .avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--aork-primary) 14%, transparent);
+  color: var(--aork-primary);
+}
+
+.subagentBody,
+.thoughtBody {
+  margin: 2px 0 8px 4px;
+  font-size: 13px;
+  line-height: 22px;
+  color: var(--aork-text-secondary);
+}
+
+.thoughtBody { padding-left: 18px; }
+
+.card {
+  padding: 10px 14px;
+  border: 0.5px solid var(--aork-border);
+  border-radius: var(--aork-radius-lg);
+  background: var(--aork-surface);
+  color: var(--aork-text-secondary);
+}
+
+.card + .card { margin-top: 6px; }
+
+.card h4 {
+  margin: 0 0 4px;
+  color: var(--aork-text-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+/* A tool call's input/output text inside its titled card: as it came, scrollable when long. */
+.io {
+  max-height: 300px;
+  margin: 0;
+  overflow: auto;
+  color: var(--aork-text-secondary);
+  font: 12px/18px var(--aork-font-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.io[data-error] { color: var(--aork-error); }
+
+/* ── The task list (dsh TodoPanel rows, ZCode todo block) ────────────────────────────── */
+
+.tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 8px 4px;
+  padding: 8px 12px;
+  list-style: none;
+  border: 0.5px solid var(--aork-border);
+  border-radius: var(--aork-radius-lg);
+  background: var(--aork-surface);
+}
+
+.task {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--aork-text-secondary);
+}
+
+.taskGlyph {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  color: var(--aork-text-caption);
+}
+
+.task[data-status='completed'] .taskGlyph { color: var(--aork-success); }
+.task[data-status='in_progress'] .taskGlyph { color: var(--aork-text); }
+.task[data-status='completed'] .taskText { color: var(--aork-text-caption); text-decoration: line-through; text-decoration-color: var(--aork-border-strong); }
+.task[data-status='in_progress'] .taskText { color: var(--aork-text); font-weight: 500; }
+
+.taskText { min-width: 0; overflow-wrap: anywhere; }
+
+/* ── The question record (dsh AskQuestionCard) ──────────────────────────────────────── */
+
+.transcript {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 360px;
+  margin: 4px 0 8px 4px;
+  padding: 12px 16px;
+  overflow-y: auto;
+  border: 0.5px solid var(--aork-border);
+  border-radius: var(--aork-radius-lg);
+  background: var(--aork-surface);
+}
+
+.transcriptItem { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+
+.transcriptQuestion,
+.transcriptAnswer {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.transcriptQuestion { color: var(--aork-text-tertiary); }
+.transcriptAnswer { color: var(--aork-text); }
+.skipped { color: var(--aork-text-caption); }
+
+/* ── The first message, waiting for its Agent ───────────────────────────────────────── */
+
+/* A Turn that has not been answered yet: the reader's message is on screen but not sent. */
+.pending { opacity: 0.9; }
+
+.pendingBubble { opacity: 0.85; }
+
+.pendingStatus {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 0 auto;
+  color: var(--aork-text-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: right;
+}
+
+.pendingActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.pendingActions button {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--aork-radius-sm);
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  font: 12px/18px var(--aork-font);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .pendingActions button:hover { background: var(--aork-hover); }
+}
+
+@media (max-width: 640px) {
+  .turn { gap: 12px; padding-block: 12px 4px; }
+  .userStack { max-width: 92%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* The reveal rule is re-stated at .turn specificity so it out-ranks the (0,3,0) hover-reveal
+     transition above; the fold items are named open and closed alike. */
+  .groupTitle, .groupIcon, .groupChevron, .copy { transition: none; }
+  .turn .tail > *, .turn .tail[data-reveal='hover'] > :not(:first-child) { transition: none; }
+  .groupBody, .groupItem, .groupBody[data-open] > .groupItem { transition: none; }
+}

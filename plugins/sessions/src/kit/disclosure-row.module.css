@@ -1,0 +1,162 @@
+/* The shared disclosure header, after deepseek-harness ui-primitives DisclosureRow.module.css (MIT):
+   [16px leading] gap 6 [title 13/24] at the default size. Aork has no font-size preference axis, so
+   the row height, the leading box and the glyph edge are the fixed 24/16/14 that dsh's setting
+   moves away from. */
+
+.root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.header[data-has-accessory] {
+  gap: 8px;
+}
+
+.header[data-has-accessory] .row {
+  flex: 0 1 auto;
+}
+
+.row {
+  flex: 1 1 auto;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  height: 24px;
+  min-width: 0;
+  color: var(--aork-text-tertiary);
+  transition: color 100ms ease;
+}
+
+.row[data-expandable] {
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .row:hover {
+    color: var(--aork-text-secondary);
+  }
+}
+
+/* Named under .root: the workbench layout resets every button it contains. */
+.root .leading {
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+}
+
+/* Flow-row glyphs render at 14px inside the 16px box; the CSS edge overrides
+   each svg's own width/height attributes so every icon scales without a
+   per-callsite size prop. StateDot (its svg carries data-state) stays at its
+   fixed size — it is a status mark, not text furniture. */
+.root .leading svg:not([data-state]) {
+  width: 14px;
+  height: 14px;
+}
+
+.root button.leading {
+  cursor: pointer;
+}
+
+.iconIdle {
+  display: inline-flex;
+  opacity: 1;
+  transition: opacity 100ms ease;
+}
+
+.chevronHover {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+
+@media (hover: hover) {
+  .row:hover .iconIdle {
+    opacity: 0;
+  }
+
+  .row:hover .chevronHover {
+    opacity: 1;
+  }
+}
+
+.title {
+  flex: none;
+  font-size: 13px;
+  line-height: 24px;
+  color: inherit;
+}
+
+/* The opened content stays mounted after its first expansion and folds on a grid track (dsh
+   flow-motion's cadence: a 70ms fade on the way down, a 50ms-delayed 110ms open). No margin or
+   padding on the item — a margin there would hold the 0fr track open at margin-box height. The
+   item is a direct child: a descendant selector would let an outer open row paint an inner
+   closed row's item. */
+.bodyWrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  overflow: hidden;
+  transition: grid-template-rows 110ms cubic-bezier(0.4, 0, 0.2, 1) 50ms;
+}
+
+.bodyWrap[data-open] {
+  grid-template-rows: 1fr;
+}
+
+.bodyItem {
+  min-height: 0;
+  /* Non-visible overflow keeps the content's own margins from collapsing through the item onto
+     the track: a collapsed-through margin would hold the 0fr track open at margin-box height. */
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 70ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.bodyWrap[data-open] > .bodyItem {
+  opacity: 1;
+  transition: opacity 110ms cubic-bezier(0.4, 0, 0.2, 1) 50ms;
+}
+
+/* First expansion inserts the item already open: the starting style gives it the closed frame
+   to fade from, so the entrance animates like every later one. */
+@starting-style {
+  .bodyWrap[data-open] > .bodyItem {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row {
+    transition: none;
+  }
+
+  .iconIdle,
+  .chevronHover {
+    transition: none;
+  }
+
+  .bodyWrap,
+  .bodyItem,
+  .bodyWrap[data-open] > .bodyItem {
+    transition: none;
+  }
+}

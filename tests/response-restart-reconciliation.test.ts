@@ -2,9 +2,9 @@ import { afterEach, expect, test } from 'vitest';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionEnvironment, sessionHost } from './fixtures/session-host.js';
+import { waitUntil as eventually } from './fixtures/wait-until.js';
 const cleanup:Array<()=>Promise<void>>=[];
 afterEach(async()=>{for(const close of cleanup.splice(0).reverse())await close();});
-async function eventually<T>(read:()=>Promise<T>,accept:(value:T)=>boolean){const end=Date.now()+8000;let value:T;do{value=await read();if(accept(value))return value;await new Promise(resolve=>setTimeout(resolve,5));}while(Date.now()<end);throw new Error('Public response boundary not reached: '+JSON.stringify(value!));}
 type Kind='permission'|'form';
 function peer(kind:Kind,blocked=false){
   const request=kind==='permission'?{id:'choice',method:'session/request_permission',params:{sessionId:'response-native',toolCall:{toolCallId:'write-one',title:'Saved permission',status:'pending'},options:[{optionId:'allow',name:'Allow',kind:'allow_once'}]}}:{id:'choice',method:'elicitation/create',params:{mode:'form',sessionId:'response-native',message:'Saved form',requestedSchema:{type:'object',properties:{topic:{type:'string'}},required:['topic']}}};

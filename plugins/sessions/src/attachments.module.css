@@ -1,0 +1,195 @@
+/* The "＋" control's anchor and its panel: kinds, a search box, the matching files, a hint. */
+.anchor {
+  display: inline-flex;
+  flex: none;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* The sections other plugins and the tool selection add below the Workspace file picker. */
+.extra {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 0.5px solid var(--aork-border);
+}
+
+.kinds {
+  display: inline-flex;
+  align-self: flex-start;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--aork-radius-md);
+  background: var(--aork-selected);
+}
+
+.kind {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: calc(var(--aork-radius-md) - 2px);
+  background: transparent;
+  color: var(--aork-text-secondary);
+  font: 12px/18px var(--aork-font);
+  cursor: pointer;
+}
+
+.kind[aria-checked='true'] {
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  box-shadow: 0 0 0 0.5px var(--aork-border);
+}
+
+.search {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  margin: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--aork-border);
+  border-radius: var(--aork-radius-md);
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  font: 13px/22px var(--aork-font);
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.result {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--aork-radius-md);
+  background: transparent;
+  color: var(--aork-text);
+  font: 13px/20px var(--aork-font);
+  text-align: left;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .result:hover:not(:disabled) {
+    background: var(--aork-hover);
+  }
+}
+
+.result:focus-visible {
+  background: var(--aork-hover);
+  outline: none;
+}
+
+.result:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.resultName {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resultPath {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--aork-text-tertiary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result small {
+  flex: none;
+  color: var(--aork-text-caption);
+  font-size: 11px;
+}
+
+.hint,
+.error {
+  margin: 0;
+  color: var(--aork-text-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.error {
+  color: var(--aork-error);
+}
+
+/* The chips of the attachments already in the draft, above the text surface. */
+.list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 12px 0;
+  list-style: none;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 6px 4px 10px;
+  border: 0.5px solid var(--aork-border-strong);
+  border-radius: 999px;
+  background: var(--aork-surface);
+  color: var(--aork-text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.chipName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip small {
+  flex: none;
+  color: var(--aork-text-caption);
+  font-size: 11px;
+}
+
+.chip button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--aork-text-tertiary);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .chip button:hover:not(:disabled) {
+    background: var(--aork-hover);
+    color: var(--aork-text);
+  }
+}

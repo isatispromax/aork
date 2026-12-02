@@ -1,19 +1,24 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import * as acp from '@agentclientprotocol/sdk';
+import type * as acpUnstable from '@agentclientprotocol/sdk/unstable';
 import { AorkError } from '@aork/sdk';
 import type { OwnerDescriptor, ServerPluginContext, SyncTransaction } from '@aork/sdk/server';
 import { runtimeTurnFactSchema, type RuntimeTurnFact } from '@aork/contracts/runtime';
 import { permissionFactSchema, permissionSchema, type PermissionInteraction } from '@aork/contracts/interaction';
 import { promptContentSchema } from '@aork/contracts/input';
 import type { PromptContent,NegotiatedInput } from '@aork/contracts/input';
+import { planEntrySchema } from '@aork/contracts/session';
+import type { PlanEntry, ToolDisplay } from '@aork/contracts/session';
+import type { InputContent } from '@aork/contracts/structured-input';
 import { structuredInputSchema, structuredInputFactSchema, inputDiagnosticFactSchema, inputSubmissionSchema, validateInputContent, nativeInputRequestSchema, type StructuredInput, type InputSubmission } from '@aork/contracts/structured-input';
 import { sendTextSchema, type Turn } from '@aork/contracts/session';
 import type { Operation, operationRepository, PromptOperation, ResponseOperation } from './persistence/repository.js';
 type Repository = ReturnType<typeof operationRepository>;
 type TurnFactValue = { [Kind in RuntimeTurnFact['kind']]: Omit<Extract<RuntimeTurnFact, {kind:Kind}>, 'runId'|'generation'|'hostEpoch'|'turnId'> }[RuntimeTurnFact['kind']];
 type PermissionContext = Parameters<acp.ClientRequestHandlersByMethod[typeof acp.methods.client.session.requestPermission]>[0];
-type Update = Parameters<acp.ClientNotificationHandlersByMethod[typeof acp.methods.client.session.update]>[0]['params'];
+type SubagentUpdateNotification = { sessionId: string; update: acpUnstable.SubagentUpdate & { sessionUpdate: 'subagent_update' } };
+type Update = Parameters<acp.ClientNotificationHandlersByMethod[typeof acp.methods.client.session.update]>[0]['params'] | SubagentUpdateNotification;
 type Interaction=PermissionInteraction|StructuredInput;
 type InputContext=acp.ClientRequestContext<unknown>;
 interface Channel {
@@ -24,6 +29,7 @@ interface Channel {
     writeStarted?: boolean;
     invalidated?: boolean;
     dispose: () => void;
+    question?: QuestionRow;
 }
 interface LiveTurn {
     op: Operation;
@@ -52,6 +58,16 @@ interface LiveTurn {
     tools: Map<string, RuntimeTurnFact & {
         kind: 'tool';
     }>;
+    /** Raw tool input/output as the Agent sent them, kept only to derive presentation details. */
+    raw: Map<string, { input?: unknown; output?: unknown }>;
+    /** Forms put to the user, by interaction: where each one's transcript row lives. */
+    questions: Map<string, QuestionRow>;
+}
+interface QuestionRow {
+    /** The interaction this form belongs to; the row leaves the Turn's list once it settles. */
+    interactionId: string;
+    toolCallId: string;
+    base: { runId: string; generation: number; hostEpoch: string; turnId: string };
 }
 const active = (op: PromptOperation) => op.state !== 'terminal';
 function displayText(value: string) {
@@ -62,6 +78,219 @@ function displayText(value: string) {
         text += point; bytes += size;
     }
     return text;
+}
+/** A bounded plain object, or undefined for anything else. */
+function record(value: unknown): Record<string, unknown> | undefined {
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+/** The text a raw tool result carries: a string, text blocks, or an object with a `text`. */
+function textOf(value: unknown): string | undefined {
+    if (typeof value === 'string') return value.trim() === '' ? undefined : value;
+    if (Array.isArray(value)) { const text = value.map(textOf).filter((item): item is string => item !== undefined).join('\n'); return text === '' ? undefined : text; }
+    const object = record(value);
+    return object ? textOf(object.text) : undefined;
+}
+const firstText = (...values: unknown[]) => values.map(textOf).find((value): value is string => value !== undefined);
+const clip = (value: string | undefined, limit: number) => value === undefined ? undefined : Array.from(value).slice(0, limit).join('');
+const SUBAGENT_TOOL = /^(agent|task|spawn_agent|run_subagent|subagent|dispatch_agent)$/i;
+/** The tools an Agent names its task list by when it reports it as an ordinary call. */
+const TODO_TOOL = /^(todo_?write|write_todos|update_todos)$/i;
+/** The keys an Agent names an authorization link by. Only these are read: a URL found in free
+ * text is never turned into a link the reader is asked to open. */
+const LINK_KEYS = ['authorizationUrl', 'authorization_url', 'authUrl', 'auth_url', 'loginUrl', 'login_url', 'url'] as const;
+/** An http(s) URL the Agent asks the reader to open, read from a named key of its raw input or
+ * output. Anything else stays a plain report. */
+function linkOf(input: Record<string, unknown> | undefined, output: Record<string, unknown> | undefined): ToolDisplay['detail'] | undefined {
+    for (const source of [output, input]) {
+        if (!source) continue;
+        for (const key of LINK_KEYS) {
+            const value = source[key];
+            if (typeof value !== 'string') continue;
+            const url = value.trim();
+            if (!url.startsWith('http://') && !url.startsWith('https://')) continue;
+            return { kind: 'link', label: clip(firstText(source.label, source.title, source.name), 200) ?? '打开链接完成授权', url: clip(url, 2000)! };
+        }
+    }
+    return undefined;
+}
+const planStatuses: PlanEntry['status'][] = ['pending', 'in_progress', 'completed'];
+const planPriorities: PlanEntry['priority'][] = ['high', 'medium', 'low'];
+/** The keys a call's raw input may name a path or query by; only these are read for the input
+ * card's display summary. Content-class keys (`command`, `content`, `old_string`, `new_string`,
+ * `prompt`, `todos`…) are never read, so no commands, file bodies or raw arguments cross the
+ * display boundary — a call naming none of these keys carries no `input` at all. */
+const INPUT_KEYS = ['file_path', 'path', 'filePath', 'paths', 'pattern', 'query', 'glob', 'url'] as const;
+/** The distilled display text for a tool call's input: one clipped line per whitelisted key's
+ * value, bounded whole-codepoint by bytes like every other display text. */
+function inputOf(raw: { input?: unknown }): string | undefined {
+    const input = record(raw.input);
+    if (!input) return undefined;
+    const lines: string[] = [];
+    for (const key of INPUT_KEYS) {
+        const values = (Array.isArray(input[key]) ? input[key] : [input[key]]).filter((value): value is string => typeof value === 'string' && value.trim() !== '').slice(0, 10);
+        for (const value of values) lines.push(`${key}: ${clip(value.trim(), 300)}`);
+    }
+    return lines.length === 0 ? undefined : displayText(lines.join('\n'));
+}
+/** The task list an Agent reported — an ACP `plan` update's `entries`, or a todo-class call's
+ * `todos` — normalized to the contract's entries: bounded content, a valid priority (medium
+ * unless the Agent named one) and a valid status (pending unless the Agent named one). */
+function planEntriesOf(values: unknown): PlanEntry[] | undefined {
+    const list = (Array.isArray(values) ? values : []).slice(0, 200).map((value: unknown) => { const entry = record(value) ?? {}; return { content: clip(textOf(entry.content), 2000) ?? '', priority: planPriorities.includes(entry.priority as PlanEntry['priority']) ? entry.priority : 'medium', status: planStatuses.includes(entry.status as PlanEntry['status']) ? entry.status : 'pending' }; });
+    const entries = planEntrySchema.array().max(200).safeParse(list);
+    return entries.success ? entries.data : undefined;
+}
+/** Presentation-only structure read from a tool call's raw input and output, never the raw
+ * values themselves. A subagent is the Agent/Task family of tools (as t3code reads Claude's):
+ * its type or description names it, and the result text is its report. */
+function detailOf(name: string | undefined, raw: { input?: unknown; output?: unknown }, text: string | undefined, prior: ToolDisplay['detail']): ToolDisplay['detail'] | undefined {
+    const input = record(raw.input); const output = record(raw.output);
+    // A link the reader must open comes first: it is what the report is about.
+    const link = linkOf(input, output);
+    if (link) return link;
+    // A todo-class call reports the task list as an ordinary tool call (custom ACP commands):
+    // the same plan snapshot, under the call's own identity instead of the fixed `plan` one.
+    const todos = input?.todos;
+    if (name !== undefined && TODO_TOOL.test(name)) {
+        const previous = prior?.kind === 'plan' ? prior : undefined;
+        const entries = Array.isArray(todos) ? planEntriesOf(todos) : previous?.entries;
+        if (entries) return { kind: 'plan', entries };
+    }
+    const agent = (name !== undefined && SUBAGENT_TOOL.test(name)) || (typeof input?.prompt === 'string' && (typeof input.description === 'string' || typeof input.subagent_type === 'string'));
+    if (!agent) return prior;
+    const previous = prior?.kind === 'subagent' ? prior : undefined;
+    const description = clip(firstText(input?.description), 500) ?? previous?.description;
+    const prompt = clip(firstText(input?.prompt, input?.message), 4000) ?? previous?.prompt;
+    const result = clip(firstText(output?.result, output?.content, output?.summary, output?.finalOutput, text), 4000) ?? previous?.result;
+    return {
+        kind: 'subagent',
+        name: clip(firstText(input?.subagent_type, input?.agent_type, input?.name, input?.description), 200) ?? previous?.name ?? '子代理',
+        ...(description !== undefined ? { description } : {}),
+        ...(prompt !== undefined ? { prompt } : {}),
+        ...(input?.run_in_background === true || input?.runInBackground === true || previous?.background ? { background: true } : {}),
+        ...(result !== undefined ? { result } : {}),
+    };
+}
+/** Maps an ACP `subagent_update` state snapshot onto the fixed v1 tool status enum.
+ * `cancelled` and `unknown` share `failed` (the contract enum is unchanged) and prepend
+ * an explicit status label to the report text so presentation stays faithful. */
+function subagentStateOf(
+    state: acpUnstable.StateUpdate | null | undefined,
+    priorStatus: ToolDisplay['status'] | undefined,
+    priorResult: string | undefined,
+): { status: ToolDisplay['status']; result: string | undefined } {
+    if (state === undefined) return { status: priorStatus ?? 'pending', result: priorResult };
+    if (state === null) return { status: priorStatus ?? 'pending', result: undefined };
+    const stopReason = 'stopReason' in state && typeof state.stopReason === 'string' ? state.stopReason : undefined;
+    const error = 'error' in state ? record(state.error) : undefined;
+    const stateRecord = record(state);
+    const unfinished = stopReason === 'refusal' ? '子代理拒绝了本次请求'
+        : stopReason === 'max_tokens' ? '子代理达到输出上限'
+        : stopReason === 'max_turn_requests' ? '子代理达到本轮请求上限'
+        : undefined;
+    const text = firstText(error?.message, stateRecord?.result, stateRecord?.summary, unfinished);
+    if (state.state === 'running' || state.state === 'requires_action') {
+        return { status: 'in_progress', result: clip(text, 4000) };
+    }
+    if (state.state === 'unknown') {
+        return { status: 'failed', result: clip(text ? `子代理状态未知：${text}` : '子代理状态未知', 4000) };
+    }
+    if (stopReason === 'cancelled' || state.state === 'cancelled') {
+        return { status: 'failed', result: clip(text ? `已取消：${text}` : '已取消', 4000) };
+    }
+    if (stopReason === 'error') {
+        return { status: 'failed', result: clip(text, 4000) };
+    }
+    return { status: 'completed', result: clip(text, 4000) };
+}
+/** One durable tool report: storage rejects any fact whose canonical encoding exceeds 32,768
+ * bytes, and by the time a report is written its response may already be on the wire to the
+ * Agent — a rejected fact would stop the whole Run. Every tool fact is bounded below that
+ * limit before it is written, leaving headroom for the base, `kind` and `tool` wrapper keys. */
+export const TOOL_FACT_BUDGET = 30000;
+const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+/** Whole code points, as many as fit their JSON encoding in the byte budget. */
+function clipToBytes(value: string, budget: number): string {
+    let text = ''; let used = 2;
+    for (const point of value) {
+        const size = Buffer.byteLength(JSON.stringify(point)) - 2;
+        if (used + size > budget) break;
+        text += point; used += size;
+    }
+    return text;
+}
+/** Presentation answers shrink to the room the settled fact still leaves: strings clip whole
+ * code points, arrays lose their tail, and a field that still does not fit drops whole. The
+ * Agent already received the answers; the record only carries what the reader can still see. */
+function boundAnswers(answers: InputContent, budget: number): InputContent | undefined {
+    let current: InputContent = { ...answers };
+    while (jsonBytes({ answers: current }) > budget) {
+        const entries = Object.entries(current);
+        if (entries.length === 0) break;
+        const [key, value] = entries.reduce((large, entry) => jsonBytes({ [entry[0]]: entry[1] }) > jsonBytes({ [large[0]]: large[1] }) ? entry : large);
+        if (typeof value === 'string' && Array.from(value).length > 1) current = { ...current, [key]: clipToBytes(value, Math.floor(jsonBytes(value) / 2)) };
+        else if (Array.isArray(value) && value.length > 1) current = { ...current, [key]: value.slice(0, -1) };
+        else { const rest: InputContent = { ...current }; delete rest[key]; current = rest; }
+    }
+    return jsonBytes({ answers: current }) > budget ? undefined : current;
+}
+/** One tool fact shrinks instead of failing: the subagent's result, prompt and description
+ * clip by bytes; a settled question's answers drop their fields; a plan keeps the longest
+ * prefix of entries whose serialized bytes fit; the summary text clips last. Under the
+ * contract's own field limits nothing else reaches the bound, so what remains always writes. */
+export function boundToolFact(fact: RuntimeTurnFact & { kind: 'tool' }): RuntimeTurnFact & { kind: 'tool' } {
+    let value = fact;
+    const rebuild = (tool: ToolDisplay) => ({ ...value, kind: 'tool' as const, tool });
+    const detail = () => value.tool.detail;
+    if (detail()?.kind === 'subagent') {
+        const fields: Record<string, unknown> = { ...detail() };
+        for (const key of ['result', 'prompt', 'description'] as const) {
+            if (jsonBytes(value) <= TOOL_FACT_BUDGET) break;
+            const current = fields[key];
+            if (typeof current !== 'string') continue;
+            delete fields[key];
+            const room = TOOL_FACT_BUDGET - jsonBytes(rebuild({ ...value.tool, detail: fields as ToolDisplay['detail'] })) - (jsonBytes({ [key]: '' }) - 2);
+            const clipped = room >= 2 ? clipToBytes(current, room) : '';
+            if (clipped !== '') fields[key] = clipped;
+            value = rebuild({ ...value.tool, detail: fields as ToolDisplay['detail'] });
+        }
+    }
+    const question = detail();
+    if (jsonBytes(value) > TOOL_FACT_BUDGET && question?.kind === 'question' && question.answers !== undefined) {
+        const { answers, ...rest } = question;
+        const without = rebuild({ ...value.tool, detail: rest });
+        const kept = boundAnswers(answers, TOOL_FACT_BUDGET - jsonBytes(without) - 1);
+        value = kept === undefined ? without : rebuild({ ...without.tool, detail: { ...rest, answers: kept } });
+    }
+    const plan = detail();
+    if (jsonBytes(value) > TOOL_FACT_BUDGET && plan?.kind === 'plan' && plan.entries.length > 0) {
+        const base = jsonBytes(rebuild({ ...value.tool, detail: { ...plan, entries: [] } }));
+        const kept: PlanEntry[] = [];
+        let used = 0;
+        for (const entry of plan.entries) {
+            const size = jsonBytes(entry) + (kept.length > 0 ? 1 : 0);
+            if (base + used + size > TOOL_FACT_BUDGET) break;
+            kept.push(entry); used += size;
+        }
+        value = rebuild({ ...value.tool, detail: { ...plan, entries: kept } });
+    }
+    if (jsonBytes(value) > TOOL_FACT_BUDGET && value.tool.text !== undefined) {
+        const { text, ...rest } = value.tool;
+        const room = TOOL_FACT_BUDGET - jsonBytes(rebuild(rest)) - (jsonBytes({ text: '' }) - 2);
+        const clipped = room >= 2 ? clipToBytes(text, room) : '';
+        value = rebuild(clipped === '' ? rest : { ...rest, text: clipped });
+    }
+    // The contract's own field limits keep every other combination far below the budget; these
+    // drops only guarantee that even an impossible fact is bounded rather than written oversize.
+    if (jsonBytes(value) > TOOL_FACT_BUDGET && value.tool.detail !== undefined) {
+        const { detail: _detail, ...rest } = value.tool;
+        value = rebuild(rest);
+    }
+    if (jsonBytes(value) > TOOL_FACT_BUDGET && value.tool.name !== undefined) {
+        const { name: _name, ...rest } = value.tool;
+        value = rebuild(rest);
+    }
+    return value;
 }
 /** No deferred, SDK context or live process authority crosses this owner boundary. */
 export function turnEngine(context: ServerPluginContext, repository: Repository, admissionOpen:()=>boolean) {
@@ -90,6 +319,22 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
     }
     function progress(tx: SyncTransaction, prompt: PromptOperation) { repository.updatePrompt(tx, { ...prompt, state: 'running', progress: true }); if (!prompt.progress)
         append(tx, prompt, { kind: 'state', state: 'running' }); }
+    /** One report's durable form, kept in the Turn so a later update can extend it. It is
+     * bounded to what durable storage accepts before it is kept or written. */
+    function toolFact(run: LiveTurn, base: { runId: string; generation: number; hostEpoch: string; turnId: string }, tool: Omit<ToolDisplay, 'turnId'>): RuntimeTurnFact & { kind: 'tool' } {
+        const fact = boundToolFact({ ...base, kind: 'tool' as const, tool: { turnId: base.turnId, ...tool } });
+        run.tools.set(tool.toolCallId, fact);
+        return fact;
+    }
+    /** Records how a form ended: the answers it took, or that nobody answered it. */
+    function settleQuestion(tx: SyncTransaction, run: LiveTurn, row: QuestionRow, outcome: 'answered' | 'declined' | 'cancelled', answers?: InputContent) {
+        const prior = run.tools.get(row.toolCallId)?.tool;
+        if (!prior || prior.detail?.kind !== 'question' || prior.detail.outcome !== undefined) { run.questions.delete(row.interactionId); return; }
+        const { turnId: _turn, ...rest } = prior;
+        const fact = toolFact(run, row.base, { ...rest, status: 'completed', detail: { ...prior.detail, outcome, ...(answers ? { answers } : {}) } });
+        facts.append(tx, row.base.turnId, fact);
+        run.questions.delete(row.interactionId);
+    }
     function current(run: LiveTurn, tx?: SyncTransaction) { if (!run.active)
         return; const op = repository.prompt(run.active, tx); return op && active(op) && op.generation === run.op.launch.run.generation ? op : undefined; }
     function flushInvalidations(run: LiveTurn) { if (!run.invalidations.length)
@@ -98,7 +343,10 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
     function responseValue(channel:Channel,state:Interaction['state'],reason?:string):Interaction {const value=channel.value;return {...value,...(channel.response?('kind' in value?{selectedAction:channel.response.submission?.action}:{selectedOptionId:channel.response.optionId}):{}),state,...(reason?{reason}:{})};}
     function finishResponse(run:LiveTurn,channel:Channel,state:Interaction['state'],reason?:string) {
         const value=responseValue(channel,state,reason);
-        context.transactions.run(tx=>{if(channel.response)repository.putResponse(tx,{...channel.response,state:'terminal',interaction:value});emit(tx,value.id,{principal:run.op.launch.principal,interaction:value});});
+        context.transactions.run(tx=>{if(channel.response)repository.putResponse(tx,{...channel.response,state:'terminal',interaction:value});emit(tx,value.id,{principal:run.op.launch.principal,interaction:value});
+            // The transcript row takes the answers the Agent was given, or the reason it got none.
+            const row=channel.question;const submission=channel.response?.submission;
+            if(row&&'kind' in value)settleQuestion(tx,run,row,submission===undefined?'cancelled':submission.action==='accept'?'answered':submission.action==='decline'?'declined':'cancelled',submission?.action==='accept'?submission.content:undefined);});
     }
     function responseMatches(channel:Channel,response:ResponseOperation){
         const live=channel.value;const saved=response.interaction;
@@ -138,8 +386,11 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
         }
     }
     function terminal(run: LiveTurn, state: Turn['state'], reason?: string, stopReason?: string) { context.transactions.run(tx => { const op = current(run, tx); if (!op)
-        return; repository.updatePrompt(tx, { ...op, state: 'terminal' }); append(tx, op, { kind: 'state', state, ...(reason ? { reason } : {}), ...(stopReason ? { stopReason } : {}) }); }); if (run.cancelTimer)
-        clearTimeout(run.cancelTimer); delete run.cancelTimer; delete run.active; delete run.cancelSent; run.tools.clear(); invalidate(run, 'Prompt finished; response channel is closed.'); }
+        return; repository.updatePrompt(tx, { ...op, state: 'terminal' });
+        // Before the Turn closes, every form still open reads as unanswered.
+        for (const row of run.questions.values()) settleQuestion(tx, run, row, 'cancelled');
+        append(tx, op, { kind: 'state', state, ...(reason ? { reason } : {}), ...(stopReason ? { stopReason } : {}) }); }); if (run.cancelTimer)
+        clearTimeout(run.cancelTimer); delete run.cancelTimer; delete run.active; delete run.cancelSent; run.tools.clear(); run.raw.clear(); invalidate(run, 'Prompt finished; response channel is closed.'); }
     // Before listeners: old attempted work is classified from durable attributable progress;
     // accepted/pending input is retained and paused by Sessions, never resent.
     context.transactions.run(tx => { for (const op of repository.prompts(tx)) {
@@ -182,7 +433,7 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
             if(!channel.invalidated)finishResponse(run,channel,success?'responded':channel.response?'delivery_unknown':'expired',success?undefined:'Interaction response delivery is uncertain; it will not be resent.');
         },
         facts: facts.source, permissions: permissions.source, inputs:inputs.source, diagnostics:diagnostics.source,
-        ready(op: Operation, agent: acp.ClientContext, nativeSessionId: string, stop: LiveTurn['stop']) { runs.set(op.launch.run.runId, { op, agent, nativeSessionId, stop, tail: Promise.resolve(), pendingBytes: 0, pendingFrames: 0, sequence: 0, channels: new Map(), outbound:new Map(), closed: false, failed: false, invalidations: [], tools: new Map() }); },
+        ready(op: Operation, agent: acp.ClientContext, nativeSessionId: string, stop: LiveTurn['stop']) { runs.set(op.launch.run.runId, { op, agent, nativeSessionId, stop, tail: Promise.resolve(), pendingBytes: 0, pendingFrames: 0, sequence: 0, channels: new Map(), outbound:new Map(), closed: false, failed: false, invalidations: [], tools: new Map(), raw: new Map(), questions: new Map() }); },
         accept(tx: SyncTransaction, owner: OwnerDescriptor, input: {
             turnId: string;
             runId: string;
@@ -208,13 +459,18 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
             if (!run || run.closed || params.sessionId !== run.nativeSessionId || !run.active)
                 return;
             const update = params.update;
-            if (update.sessionUpdate === 'agent_message_chunk') {
+            const live = current(run);
+            if (!live) return;
+            const base = { runId: live.runId, generation: live.generation, hostEpoch: live.hostEpoch, turnId: live.turnId };
+            if (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk') {
+                // The Agent's reasoning streams beside its reply: the same chunking, on its own channel.
+                const thought = update.sessionUpdate === 'agent_thought_chunk';
                 const text = update.content.type === 'text' ? update.content.text : '[Unsupported Agent content]';
                 let chunk = '';
                 let bytes = 0;
                 const flush = () => { if (!chunk)
                     return; const saved = chunk; chunk = ''; bytes = 0; const sequence = ++run.sequence; void ingest(run, Buffer.byteLength(JSON.stringify(saved)) + 1000, () => context.transactions.run(tx => { const prompt = current(run, tx); if (!prompt)
-                    return; progress(tx, prompt); append(tx, prompt, { kind: 'text', sequence, text: saved, ...('messageId' in update && typeof update.messageId === 'string' && update.messageId.length > 0 && update.messageId.length <= 200 ? { messageId: update.messageId } : {}) }); })); };
+                    return; progress(tx, prompt); append(tx, prompt, { kind: 'text', sequence, text: saved, ...(thought ? { channel: 'thought' as const } : {}), ...('messageId' in update && typeof update.messageId === 'string' && update.messageId.length > 0 && update.messageId.length <= 200 ? { messageId: update.messageId } : {}) }); })); };
                 for (const point of text) {
                     const size = Buffer.byteLength(JSON.stringify(point));
                     if (bytes + size > 8000 || chunk.length + point.length > 4000)
@@ -224,6 +480,15 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
                 }
                 flush();
             }
+            else if (update.sessionUpdate === 'plan') {
+                // The Agent's task list as it last reported it (ACP `plan`): one report per Turn,
+                // each later state replacing the first where it arrived.
+                const entries = planEntriesOf(update.entries);
+                if (!entries) return;
+                const fact = toolFact(run, base, { toolCallId: 'plan', title: '任务', kind: 'plan', status: entries.length > 0 && entries.every(entry => entry.status === 'completed') ? 'completed' : 'in_progress', detail: { kind: 'plan', entries } });
+                void ingest(run, jsonBytes(fact) + 1000, () => context.transactions.run(tx => { const prompt = current(run, tx); if (!prompt)
+                    return; progress(tx, prompt); facts.append(tx, prompt.turnId, fact); }));
+            }
             else if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
                 const id = update.toolCallId.length <= 200 ? update.toolCallId : `long:${createHash('sha256').update(update.toolCallId).digest('hex')}`;
                 if (run.tools.size >= 2000 && !run.tools.has(id)) {
@@ -231,11 +496,60 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
                     return;
                 }
                 const prior = run.tools.get(id)?.tool;
+                const raw = run.raw.get(id) ?? {};
+                // An absent key leaves a raw value as it was; a present one replaces it.
+                if ('rawInput' in update) raw.input = update.rawInput;
+                if ('rawOutput' in update) raw.output = update.rawOutput;
+                run.raw.set(id, raw);
+                // What an earlier update showed survives one that repeats only its status.
                 const text = update.content ? displayText(update.content.map(item => item.type === 'content' && item.content.type === 'text' ? item.content.text : '[Unsupported tool content]').join('\n')) : prior?.text;
-                const tool = { turnId: run.active, toolCallId: id, title: ('title' in update && typeof update.title === 'string' ? update.title : prior?.title ?? 'Agent tool report').slice(0, 500), status: update.status ?? prior?.status ?? 'pending', ...(text !== undefined ? { text } : {}), ...('kind' in update && typeof update.kind === 'string' ? { kind: update.kind.slice(0, 50) } : prior?.kind ? { kind: prior.kind } : {}) };
-                const fact = { ...base(repository.prompt(run.active)!), kind: 'tool' as const, tool };
-                run.tools.set(id, fact);
+                const name = 'name' in update && typeof update.name === 'string' && update.name ? update.name.slice(0, 100) : undefined;
+                const kind = 'kind' in update && typeof update.kind === 'string' ? update.kind.slice(0, 50) : undefined;
+                const detail = detailOf(name ?? prior?.name, raw, text, prior?.detail?.kind === 'question' ? undefined : prior?.detail);
+                const input = inputOf(raw);
+                const fact = toolFact(run, base, {
+                    toolCallId: id,
+                    title: ('title' in update && typeof update.title === 'string' ? update.title : prior?.title ?? 'Agent tool report').slice(0, 500),
+                    status: update.status ?? prior?.status ?? 'pending',
+                    ...(text !== undefined ? { text } : {}),
+                    ...(input !== undefined ? { input } : {}),
+                    ...(name ?? prior?.name ? { name: name ?? prior?.name } : {}),
+                    ...(kind ?? prior?.kind ? { kind: kind ?? prior?.kind } : {}),
+                    ...(detail ? { detail } : {}),
+                });
                 void ingest(run, Buffer.byteLength(JSON.stringify(fact)) + 1000, () => context.transactions.run(tx => { const prompt = current(run, tx); if (!prompt)
+                    return; progress(tx, prompt); facts.append(tx, prompt.turnId, fact); }));
+            }
+            else if (update.sessionUpdate === 'subagent_update') {
+                if (!update.sessionId) return;
+                const rawId = `subagent:${update.sessionId}`;
+                const id = rawId.length <= 200 ? rawId : `subagent:${createHash('sha256').update(update.sessionId).digest('hex')}`;
+                if (run.tools.size >= 2000 && !run.tools.has(id)) {
+                    fatal(run);
+                    return;
+                }
+                const prior = run.tools.get(id)?.tool;
+                const previous = prior?.detail?.kind === 'subagent' ? prior.detail : undefined;
+                const description = update.description === null ? undefined : clip(textOf(update.description), 500) ?? previous?.description;
+                const incomingTitle = update.title === null ? undefined : clip(textOf(update.title), 200);
+                const name = incomingTitle ?? (update.title === null ? undefined : previous?.name && previous.name !== '子代理' ? previous.name : undefined) ?? (description ? clip(description, 200) : undefined) ?? '子代理';
+                const { status, result } = subagentStateOf(update.state, prior?.status, previous?.result);
+                const detail: ToolDisplay['detail'] = {
+                    kind: 'subagent',
+                    name,
+                    ...(description !== undefined ? { description } : {}),
+                    ...(previous?.prompt !== undefined ? { prompt: previous.prompt } : {}),
+                    ...(previous?.background ? { background: true } : {}),
+                    ...(result !== undefined ? { result } : {}),
+                };
+                const fact = toolFact(run, base, {
+                    toolCallId: id,
+                    title: name,
+                    kind: 'subagent',
+                    status,
+                    detail,
+                });
+                void ingest(run, jsonBytes(fact) + 1000, () => context.transactions.run(tx => { const prompt = current(run, tx); if (!prompt)
                     return; progress(tx, prompt); facts.append(tx, prompt.turnId, fact); }));
             }
             else if (update.sessionUpdate === 'usage_update') {
@@ -295,7 +609,10 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
                 const abort=()=>{if(run.channels.get(key)!==channel)return;run.channels.delete(key);channel.invalidated=true;channel.dispose();settle();const expired=responseValue(channel,channel.response?'delivery_unknown':'expired','Agent response channel disconnected or was cancelled.');if(channel.response)context.transactions.run(tx=>repository.putResponse(tx,{...channel.response!,state:'terminal',interaction:expired}));void ingest(run,1000,()=>context.transactions.run(tx=>emit(tx,value.id,{principal:op.launch.principal,interaction:expired})));};
                 const channel:Channel={value,settle,respond(response){if(!settled&&response.submission){settled=true;resolve(response.submission);}},dispose:()=>ctx.signal.removeEventListener('abort',abort)};
                 run.channels.set(key,channel);ctx.signal.addEventListener('abort',abort,{once:true});
-                void ingest(run,bytes+4000,()=>context.transactions.run(tx=>{const currentPrompt=current(run,tx);if(!currentPrompt||currentPrompt.cancelRequested||run.closed||settled)return;progress(tx,currentPrompt);emit(tx,value.id,{principal:op.launch.principal,interaction:value});}));
+                // The form also joins the Turn as a report, so the transcript keeps the question beside the answers.
+                void ingest(run,bytes*2+4000,()=>context.transactions.run(tx=>{const currentPrompt=current(run,tx);if(!currentPrompt||currentPrompt.cancelRequested||run.closed||settled)return;progress(tx,currentPrompt);emit(tx,value.id,{principal:op.launch.principal,interaction:value});
+                    const row:QuestionRow={interactionId:value.id,toolCallId:`question:${value.id}`,base:{runId:currentPrompt.runId,generation:currentPrompt.generation,hostEpoch:currentPrompt.hostEpoch,turnId:currentPrompt.turnId}};run.questions.set(value.id,row);channel.question=row;
+                    facts.append(tx,currentPrompt.turnId,toolFact(run,row.base,{toolCallId:row.toolCallId,title:params.message.slice(0,500),status:'pending',kind:'question',name:'elicitation',detail:{kind:'question',message:params.message.slice(0,500),schema:params.requestedSchema}}));}));
             });
         },
         tick() {
@@ -309,7 +626,10 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
                 if (prompt.state === 'pending' && !run.active) {
                     run.active = prompt.turnId;
                     run.sequence = 0;
+                    // A Turn keeps only its own reports: the raw payloads behind them are read
+                    // once, to derive the presentation detail, and never outlive the Turn.
                     run.tools.clear();
+                    run.raw.clear();
                     try {
                         const initiated = context.transactions.run(tx => { const latest = repository.prompt(prompt.turnId, tx)!; const parent = repository.get(prompt.runId, tx); if (!parent || parent.stopRequested || parent.state !== 'ready'||parent.launch.run.runId!==latest.runId||parent.launch.run.generation!==latest.generation||parent.launch.run.hostEpoch!==latest.hostEpoch||latest.hostEpoch!==context.owner.hostEpoch||parent.launch.owner.pluginId!==run.op.launch.owner.pluginId) {
                             repository.updatePrompt(tx, { ...latest, state: 'terminal' });

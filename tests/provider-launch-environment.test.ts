@@ -5,6 +5,15 @@ import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { startHost, maintainProfile } from '../apps/server/src/host.js';
 import type { Bootstrap } from '@aork/sdk';
+import { HOST_LAUNCH_ENVIRONMENT_NAMES, PROVIDER_LAUNCH_ENVIRONMENT_NAMES } from '@aork/contracts/agent';
+import { waitUntil } from './fixtures/wait-until.js';
+/** A managed child sees the Provider's names and the fixed host allowlist (the server account's
+ * PATH, home, proxies and locale), never anything else of the Host environment. */
+const launchEnvironmentNames: readonly string[] = [...HOST_LAUNCH_ENVIRONMENT_NAMES, ...PROVIDER_LAUNCH_ENVIRONMENT_NAMES, '__CF_USER_TEXT_ENCODING'];
+function expectLaunchEnvironment(names: string[], expected: string[]) {
+  expect(names).toEqual(expect.arrayContaining(expected));
+  expect(names.every(name => launchEnvironmentNames.includes(name))).toBe(true);
+}
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
@@ -78,16 +87,13 @@ async function launchFixture(options: FixtureOptions = {}) {
   async function startRun(sessionId: string) { return command('sessions.startRun', { sessionId }); }
   async function createSession(workspaceId: string, profileId: string) { return (await (await command('sessions.create', { name: 'Research conversation', workspaceId, profileId })).json()).result; }
   async function runState(sessionId: string, state: string) {
-    const deadline = Date.now() + 10000;
-    while (Date.now() < deadline) {
-      const value = await (await query('sessions.overview')).json();
+    return (await waitUntil(async () => await (await query('sessions.overview')).json(), value => {
       const entry = value.sessions?.find((candidate: { session: { id: string } }) => candidate.session.id === sessionId);
-      if (entry?.execution?.state === state) return entry.execution;
+      // A Run that settles before it reached the wanted state failed outright, unless that wanted state is itself a settlement.
       const rejected = entry?.execution?.state === 'unknown' || entry?.execution?.state === 'stopped';
       if (rejected && state !== 'stopped' && state !== 'unknown') throw new Error(`Run settled early: ${JSON.stringify(entry.execution)}`);
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    throw new Error(`Run did not reach ${state}`);
+      return entry?.execution?.state === state;
+    })).sessions.find((candidate: { session: { id: string } }) => candidate.session.id === sessionId).execution;
   }
   return { directory, options: options_, masterKeyFile, get host() { return host; }, cookie, get bootstrap() { return bootstrap; }, refresh, command, query, overview, workspace, makeProfile, createSession, startRun, runState,
     async restart() { const port = Number(new URL(host.url).port); await host.close(); host = await startHost({ ...options_, port }); await refresh(); } };
@@ -117,13 +123,15 @@ test('API-key Profile injects its credential only into the managed child environ
   const execution = await f.runState(session.id, 'ready');
   const evidence = JSON.parse(await readFile(join(workspace.directory, 'launch-evidence.json'), 'utf8'));
   const expectedNames = ['ANTHROPIC_API_KEY', 'CLAUDE_AGENT_ACP_PROTOCOL', 'CLAUDE_CONFIG_DIR', 'HOME', 'LANG', 'PATH', ...(process.platform === 'darwin' ? ['__CF_USER_TEXT_ENCODING'] : [])];
-  expect(evidence.environment).toEqual(expectedNames);
+  expectLaunchEnvironment(evidence.environment, expectedNames);
   expect(evidence.apiKeyDigest).toBe(createHash('sha256').update(secret).digest('hex'));
   expect(evidence.configDir).toBe(profile.stateDirectory);
   expect(evidence.home).toBe(join(profile.stateDirectory, 'home'));
   expect(evidence.protocol).toBe('v1');
   expect((await stat(join(profile.stateDirectory, 'home'))).mode & 0o077).toBe(0);
-  expect(execution.environment).toEqual({ inherited: false, names: expectedNames });
+  // The recorded environment is exactly the environment the child saw, and every name in it is
+  // on the fixed allowlist: the Provider's own names plus the host names of the login shell.
+  expect(execution.environment).toEqual({ inherited: false, names: evidence.environment });
   expect(execution.agentVersion).toBe('1.2.0');
   await f.command('sessions.endRun', { runId: execution.runId });
   await f.runState(session.id, 'stopped');
@@ -146,7 +154,7 @@ test('native OAuth Profiles distinguish observed local login metadata from a mer
   expect((await f.startRun(session.id)).status).toBe(200);
   const execution = await f.runState(session.id, 'ready');
   const evidence = JSON.parse(await readFile(join(workspace.directory, 'launch-evidence.json'), 'utf8'));
-  expect(evidence.environment).toEqual(['CLAUDE_AGENT_ACP_PROTOCOL', 'CLAUDE_CONFIG_DIR', 'HOME', 'LANG', 'PATH', ...(process.platform === 'darwin' ? ['__CF_USER_TEXT_ENCODING'] : [])]);
+  expectLaunchEnvironment(evidence.environment, ['CLAUDE_AGENT_ACP_PROTOCOL', 'CLAUDE_CONFIG_DIR', 'HOME', 'LANG', 'PATH', ...(process.platform === 'darwin' ? ['__CF_USER_TEXT_ENCODING'] : [])]);
   expect(evidence.apiKeyDigest).toBeNull();
   expect(evidence.configDir).toBe(profile.stateDirectory);
   await f.command('sessions.endRun', { runId: execution.runId });
@@ -167,7 +175,7 @@ test('Providers without a declared launch environment keep authenticated Profile
   expect((await f.startRun(plainSession.id)).status).toBe(200);
   const execution = await f.runState(plainSession.id, 'ready');
   const evidence = JSON.parse(await readFile(join(workspace.directory, 'launch-evidence.json'), 'utf8'));
-  expect(evidence.environment).toEqual(process.platform === 'darwin' ? ['LANG', 'PATH', '__CF_USER_TEXT_ENCODING'] : ['LANG', 'PATH']);
+  expectLaunchEnvironment(evidence.environment, process.platform === 'darwin' ? ['LANG', 'PATH', '__CF_USER_TEXT_ENCODING'] : ['LANG', 'PATH']);
   await f.command('sessions.endRun', { runId: execution.runId });
   await f.runState(plainSession.id, 'stopped');
 });

@@ -5,6 +5,7 @@ import { publicRunSchema } from './runtime.js';
 
 import { profileSnapshotSchema } from './agent.js';
 import { workspaceDirectoryStatusSchema, workspaceSchema } from './workspace.js';
+import { negotiatedInputSchema } from './input.js';
 
 export const SESSIONS_SERVICE = 'aork.sessions@1';
 /** The Session rows of the Workspace browser (`aork.workspace.navigation@1`): one Workspace group,
@@ -38,10 +39,22 @@ export * from './turn.js';
 import { turnSchema } from './turn.js';
 import { INPUT_LIMITS } from './input.js';
 const id = z.uuid();
-export const createSessionSchema = z.object({ name: z.string().trim().min(1).max(120), workspaceId: id, profileId: id, tools:z.array(toolRefSchema).max(8).default([]) }).strict();
+/** A Session names either a saved Profile or an Agent type whose default Profile is used
+ * (and created on first use). Without a name the Session is titled after its first accepted input. */
+const createSessionBaseSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  workspaceId: id,
+  profileId: id.optional(),
+  providerId: z.string().regex(/^[a-z][a-z0-9.-]*$/).max(100).optional(),
+  tools:z.array(toolRefSchema).max(8).default([]),
+}).strict();
+export const createSessionSchema = createSessionBaseSchema.refine(value => (value.profileId === undefined) !== (value.providerId === undefined), 'Choose exactly one of profileId or providerId');
 /** Saved configuration selection is an immutable value, separate from a later Run's launch snapshot. */
-export const sessionSchema = createSessionSchema.omit({tools:true}).extend({
-  id, status: z.enum(['open', 'archived']), createdAt: z.iso.datetime(),
+export const sessionSchema = createSessionBaseSchema.omit({tools:true, providerId:true}).extend({
+  /** Absent until the first accepted input titles this Session; `autoTitle` says so. */
+  name: z.string().trim().min(1).max(120).optional(), id, status: z.enum(['open', 'archived']), createdAt: z.iso.datetime(),
+  /** True until the first accepted input titles this Session. */
+  autoTitle: z.boolean().optional(),
   /** Presentation-only ordering fields; old records without them stay valid. */
   updatedAt: z.iso.datetime().optional(),
   pinned: z.boolean().optional(),
@@ -63,6 +76,12 @@ export const sessionsProjectionSchema = z.object({ sessions: z.array(sessionEntr
 export type SessionsProjection = z.infer<typeof sessionsProjectionSchema>;
 export type SessionEntry = z.infer<typeof sessionEntrySchema>;
 export const sessionsOverviewSchema = z.object({ sessions: z.array(sessionEntrySchema) }).strict();
+/** One Agent type's kept record: what its latest ready Run negotiated, under the adapter version that Run detected. */
+export const agentOptionRecordSchema = z.object({ providerId: profileSnapshotSchema.shape.providerId, adapterVersion: z.string().min(1).max(100), negotiated: negotiatedInputSchema }).strict();
+/** The input each registered Agent type last negotiated (`sessions.agentOptions`): what the new-Session surface offers before it has a Run to ask. The Sessions owner records it when a Run becomes ready and on each later update; it is a preview, since the first Run of a Session applies a choice only among what it then advertises itself. */
+export const agentOptionsSchema = z.object({ options: z.array(agentOptionRecordSchema) }).strict();
+export type AgentOptionRecord = z.infer<typeof agentOptionRecordSchema>;
+export type AgentOptions = z.infer<typeof agentOptionsSchema>;
 export const archiveSessionSchema = z.object({ id }).strict();
 /** Session browser presentation commands. Name rules match sessions.create. */
 export const renameSessionSchema = z.object({ id, name: z.string().trim().min(1).max(120) }).strict();
@@ -72,7 +91,7 @@ export const reorderSchema = z.object({ workspaceId: id, orderedIds: z.array(id)
 export type Session = z.infer<typeof sessionSchema>;
 export type SessionsOverview = z.infer<typeof sessionsOverviewSchema>;
 /** Trusted server service. Browser reads always apply authenticated principal scope. */
-export const completedReplyFactSchema = z.object({ principal:z.string(), activityId:z.uuid(), sessionId:z.uuid(), turnId:z.uuid(), workspaceId:z.uuid(), sessionName:z.string().max(120), source:z.literal('live-completion') }).strict();
+export const completedReplyFactSchema = z.object({ principal:z.string(), activityId:z.uuid(), sessionId:z.uuid(), turnId:z.uuid(), workspaceId:z.uuid(), sessionName:z.string().max(120).optional(), source:z.literal('live-completion') }).strict();
 export type CompletedReplyFact = z.infer<typeof completedReplyFactSchema>;
 export interface SessionsService {
   /** Only live completion creates this fact. Native history replay must never append it. */
@@ -96,7 +115,7 @@ export interface ArtifactVersionReader {
 }
 
 /** Navigation labels may be compact; immutable full names remain in sessions.detail. */
-export const sessionReferencesSchema=z.object({sessions:z.array(z.object({id:z.uuid(),name:z.string().max(120),nameTruncated:z.literal(true).optional(),workspaceId:z.uuid()}).strict())}).strict();
+export const sessionReferencesSchema=z.object({sessions:z.array(z.object({id:z.uuid(),name:z.string().max(120).optional(),nameTruncated:z.literal(true).optional(),workspaceId:z.uuid()}).strict())}).strict();
 export type SessionReferences=z.infer<typeof sessionReferencesSchema>;
 
 export const SESSION_HANDOFF = 'aork.sessions.handoff@1';

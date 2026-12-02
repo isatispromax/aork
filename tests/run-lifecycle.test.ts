@@ -2,16 +2,17 @@ import { afterEach, expect, test } from 'vitest';
 import { writeFile, readFile, mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionEnvironment, sessionHost } from './fixtures/session-host.js';
+import { agentRequests, controlledAgent } from './fixtures/acp-agent.js';
+import { waitUntil } from './fixtures/wait-until.js';
+import { HOST_LAUNCH_ENVIRONMENT_NAMES, PROVIDER_LAUNCH_ENVIRONMENT_NAMES } from '@aork/contracts/agent';
+/** The managed child gets the fixed host environment (the server account's PATH, home, proxies
+ * and locale) and no Provider names: nothing else of the Host environment reaches it. */
+const launchEnvironmentNames: readonly string[] = [...HOST_LAUNCH_ENVIRONMENT_NAMES, ...PROVIDER_LAUNCH_ENVIRONMENT_NAMES, '__CF_USER_TEXT_ENCODING'];
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 async function ready(f: Awaited<ReturnType<typeof sessionHost>>, state: string, sessionId?:string) {
-  const deadline = Date.now() + 10000;
-  while (Date.now() < deadline) {
-    const value = await (await f.query()).json();
-    const entry=value.sessions?.find((entry:{session:{id:string}})=>!sessionId||entry.session.id===sessionId);if(entry?.execution?.state===state)return entry;
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
-  throw new Error(`Run did not reach ${state}: ${JSON.stringify(await (await f.query()).json())}`);
+  const value = await waitUntil(async () => await (await f.query()).json(), value => value.sessions?.find((entry:{session:{id:string}})=>!sessionId||entry.session.id===sessionId)?.execution?.state===state);
+  return value.sessions.find((entry:{session:{id:string}})=>!sessionId||entry.session.id===sessionId);
 }
 const agent = `import { writeFileSync, appendFileSync } from 'node:fs'; import { createInterface } from 'node:readline';
 if (process.argv[2] === '--version') { console.log('1.2.3'); process.exit(0); }
@@ -35,7 +36,9 @@ test('accepted Run reaches ACP ready, retains Workspace ownership and ends befor
   expect(await starts[1]!.json()).toEqual(receipt);
   const conflict=await f.command('sessions.startRun',{sessionId:crypto.randomUUID()},id);expect(conflict.status).toBe(409);expect(await conflict.json()).toMatchObject({error:{code:'COMMAND_ID_CONFLICT'}});
   const entry = await ready(f, 'ready');
-  expect(JSON.parse(await readFile(join(env.workspace.directory,'agent-evidence.json'),'utf8'))).toEqual({cwd:env.workspace.directory,environment:process.platform==='darwin'?['LANG','PATH','__CF_USER_TEXT_ENCODING']:['LANG','PATH'],method:'session/new'});
+  expect(JSON.parse(await readFile(join(env.workspace.directory,'agent-evidence.json'),'utf8'))).toMatchObject({cwd:env.workspace.directory,method:'session/new'});
+  const launched=JSON.parse(await readFile(join(env.workspace.directory,'agent-evidence.json'),'utf8')).environment as string[];
+  expect(launched).toEqual(expect.arrayContaining(process.platform==='darwin'?['LANG','PATH','__CF_USER_TEXT_ENCODING']:['LANG','PATH']));expect(launched.every(name=>launchEnvironmentNames.includes(name))).toBe(true);
   expect(entry.execution.runtime).toMatchObject({nodeVersion:'24.22.3',acpSdkVersion:'2.7.0',platform:process.platform});expect(entry.execution.processIdentity.pid).toBeGreaterThan(0);expect(entry.execution.processIdentity.group).toBe(entry.execution.processIdentity.pid);
   expect(entry.execution).toMatchObject({ runId: receipt.result.runId, nativeBound: true, protocolVersion: 1, agentVersion: '1.2.3', loadSession: false, directory: env.workspace.directory });expect(entry.execution).not.toHaveProperty('nativeSessionId');expect(entry.execution).not.toHaveProperty('stateReference');
   const write = () => fetch(`${f.host.url}/api/resources/workspace.text?workspaceId=${env.workspace.id}&path=output.txt`, {method:'POST',headers:{'Content-Type':'application/octet-stream',Cookie:f.cookie,Origin:f.host.url,'X-Aork-CSRF':f.bootstrap.access.csrfToken!,'X-Aork-Graph':f.bootstrap.pluginGraphHash},body:'accepted'});
@@ -62,7 +65,7 @@ test('Host close aborts a hanging initialize and confirms process stop before re
   await writeFile(join(f.directory,'controlled-agent.mjs'),agent.replace("if (request.method === 'initialize') result", "if (request.method === 'initialize') {writeFileSync('initialize-attempted','yes');await new Promise(()=>{});} if (request.method === 'initialize') result"));
   const env=await sessionEnvironment(f);const session=(await(await f.command('sessions.create',env.input)).json()).result;
   expect((await f.command('sessions.startRun',{sessionId:session.id})).status).toBe(200);
-  const deadline=Date.now()+5000;while(Date.now()<deadline){try{await readFile(join(env.workspace.directory,'initialize-attempted'));break;}catch{await new Promise(resolve=>setTimeout(resolve,20));}}
+  await waitUntil(() => readFile(join(env.workspace.directory,'initialize-attempted')).catch(() => undefined), marker => marker !== undefined);
   expect(await readFile(join(env.workspace.directory,'initialize-attempted'),'utf8')).toBe('yes');
   await f.restart();await ready(f,'stopped');
 });
@@ -146,7 +149,7 @@ test('setup RPC failures and stop during session creation never release before a
   }
   const f=await sessionHost();cleanup.push(()=>f.close());await writeFile(join(f.directory,'controlled-agent.mjs'),agent.replace("else if (request.method === 'session/new') {", "else if (request.method === 'session/new') {writeFileSync('new-attempted','yes');await new Promise(()=>{});"));
   const env=await sessionEnvironment(f);const session=(await(await f.command('sessions.create',env.input)).json()).result;const started=await(await f.command('sessions.startRun',{sessionId:session.id})).json();
-  const deadline=Date.now()+5000;while(Date.now()<deadline){try{await readFile(join(env.workspace.directory,'new-attempted'));break;}catch{await new Promise(resolve=>setTimeout(resolve,20));}}
+  await waitUntil(() => readFile(join(env.workspace.directory,'new-attempted')).catch(() => undefined), marker => marker !== undefined);
   expect(await readFile(join(env.workspace.directory,'new-attempted'),'utf8')).toBe('yes');expect((await f.command('sessions.endRun',{runId:started.result.runId})).status).toBe(200);await ready(f,'stopped');
 });
 
@@ -157,7 +160,7 @@ test('saved Profile revisions are enforced and resolved Host secrets never enter
   const {id,revision,stateDirectory:_state,...input}=env.profile;expect((await f.command('agents.editProfile',{...input,id,expectedRevision:revision,parameters:{model:'changed-model'}})).status).toBe(200);
   const commandId=crypto.randomUUID();const rejected=await f.command('sessions.startRun',{sessionId:old.id},commandId);expect(rejected.status).toBe(409);expect(await rejected.json()).toMatchObject({error:{code:'PROFILE_REVISION_CHANGED'}});expect((await fetch(`${f.host.url}/api/receipts/${commandId}`,{headers:{Cookie:f.cookie}})).status).toBe(404);
   const current=(await(await f.command('sessions.create',{...env.input,name:'Current revision'})).json()).result;const started=await(await f.command('sessions.startRun',{sessionId:current.id})).json();const entry=await ready(f,'ready',current.id);expect(entry.execution.profileRevision).toBe(2);
-  const evidence=JSON.parse(await readFile(join(env.workspace.directory,'agent-evidence.json'),'utf8'));expect(evidence.environment).not.toContain('AORK_SYNTHETIC_SECRET');expect(evidence.environment).not.toContain('HOME');expect(evidence.environment).not.toContain('CODEX_HOME');
+  const evidence=JSON.parse(await readFile(join(env.workspace.directory,'agent-evidence.json'),'utf8'));expect(evidence.environment).not.toContain('AORK_SYNTHETIC_SECRET');expect(evidence.environment).not.toContain('CODEX_HOME');
   const {readdir}=await import('node:fs/promises');async function absent(directory:string){for(const entry of await readdir(directory,{withFileTypes:true})){const path=join(directory,entry.name);if(entry.isDirectory())await absent(path);else expect((await readFile(path)).includes(Buffer.from(secret))).toBe(false);}}await absent(f.options.dataDir);
   expect((await f.command('sessions.endRun',{runId:started.result.runId})).status).toBe(200);await ready(f,'stopped',current.id);
 });
@@ -185,7 +188,7 @@ test('a delayed actual Files upload and Run acceptance use the same gate around 
   const headers={'Content-Type':'application/octet-stream',Cookie:f.cookie,Origin:f.host.url,'X-Aork-CSRF':f.bootstrap.access.csrfToken!,'X-Aork-Graph':f.bootstrap.pluginGraphHash};
   const pending=Promise.allSettled([fetch(`${f.host.url}/api/resources/workspace.file?workspaceId=${env.workspace.id}&path=delayed.txt`,{method:'POST',headers,body:'actual delayed upload'})]);
   try{
-    const deadline=Date.now()+5000;while(Date.now()<deadline){try{await readFile(join(f.directory,'upload-waiting'));break;}catch{await new Promise(resolve=>setTimeout(resolve,20));}}
+    await waitUntil(() => readFile(join(f.directory,'upload-waiting')).catch(() => undefined), marker => marker !== undefined);
     expect(await readFile(join(f.directory,'upload-waiting'),'utf8')).toBe('waiting');
     const commandId=crypto.randomUUID();expect((await f.command('sessions.startRun',{sessionId:session.id},commandId)).status).toBe(409);expect((await fetch(`${f.host.url}/api/receipts/${commandId}`,{headers:{Cookie:f.cookie}})).status).toBe(404);
     expect((await f.query('workspace.overview')).status).toBe(200);
@@ -199,7 +202,7 @@ test('Host shutdown joins an automatic stop already escalated after Agent connec
   const automatic=agent.replace('writeFileSync, appendFileSync','writeFileSync, appendFileSync, existsSync').replace('const lines = createInterface',"let closed=false;process.on('SIGTERM',()=>writeFileSync('automatic-stop-term','received'));setInterval(()=>{if(!closed&&existsSync('close-agent-stdout')){closed=true;process.stdout.end();}},20);const lines = createInterface");
   await writeFile(join(f.directory,'controlled-agent.mjs'),automatic);const env=await sessionEnvironment(f);const session=(await(await f.command('sessions.create',env.input)).json()).result;
   expect((await f.command('sessions.startRun',{sessionId:session.id})).status).toBe(200);const entry=await ready(f,'ready');await writeFile(join(env.workspace.directory,'close-agent-stdout'),'close');
-  const deadline=Date.now()+5000;while(Date.now()<deadline){try{await readFile(join(env.workspace.directory,'automatic-stop-term'));break;}catch{await new Promise(resolve=>setTimeout(resolve,20));}}
+  await waitUntil(() => readFile(join(env.workspace.directory,'automatic-stop-term')).catch(() => undefined), marker => marker !== undefined);
   expect(await readFile(join(env.workspace.directory,'automatic-stop-term'),'utf8')).toBe('received');expect(()=>process.kill(entry.execution.processIdentity.pid,0)).not.toThrow();
   await f.restart();const stopped=await ready(f,'stopped');expect(stopped.execution.runId).toBe(entry.execution.runId);
 });
@@ -214,9 +217,52 @@ test('checking a lifecycle change does not abort an already admitted ACP initial
   const f=await sessionHost(false,async({distributionDir,profile})=>{const directory=join(distributionDir,'plugins/early-guard/0.1.0');await mkdir(directory,{recursive:true});await writeFile(join(directory,'aork.plugin.json'),JSON.stringify({manifestVersion:1,id:'early-guard',version:'0.1.0',sdkRange:'^0.1.0',server:'server.js',ui:{providers:[]}}));await writeFile(join(directory,'server.js'),`export function activate(c){let held=false,release;c.lifecycleGuard({acquireChange(ids){if(!ids.includes('runtime-acp'))return{state:'idle',release(){}};held=true;return new Promise(resolve=>{release=()=>{held=false;resolve({state:'idle',release(){}});};});}});c.query('guard.state',{access:'authenticated',execute:()=>({held})});c.command('guard.release',{access:'authenticated',execute(){release?.();return{released:true};}});}`);profile.plugins.unshift({id:'early-guard',version:'0.1.0',enabled:true});});cleanup.push(()=>f.close());
   const delayed=agent.replace('writeFileSync, appendFileSync','writeFileSync, appendFileSync, existsSync').replace("if (request.method === 'initialize') result", "if(request.method==='initialize'){writeFileSync('initialize-wait',String(process.pid));while(!existsSync('release-initialize'))await new Promise(resolve=>setTimeout(resolve,20));} if (request.method === 'initialize') result");await writeFile(join(f.directory,'controlled-agent.mjs'),delayed);
   const env=await sessionEnvironment(f);const session=(await(await f.command('sessions.create',env.input)).json()).result;const started=await(await f.command('sessions.startRun',{sessionId:session.id})).json();
-  async function marker(name:string){const deadline=Date.now()+5000;while(Date.now()<deadline){try{return await readFile(join(env.workspace.directory,name),'utf8');}catch{await new Promise(resolve=>setTimeout(resolve,20));}}throw new Error(`Agent did not publish ${name}`);}
+  async function marker(name:string){const published=await waitUntil(() => readFile(join(env.workspace.directory,name),'utf8').catch(() => undefined), published => published !== undefined);return published as string;}
   const pid=Number(await marker('initialize-wait'));const changing=Promise.allSettled([f.command('plugins.configure',{pluginId:'runtime-acp',config:{}})]);
-  try{const deadline=Date.now()+5000;while(Date.now()<deadline){if((await(await f.query('guard.state')).json()).held)break;await new Promise(resolve=>setTimeout(resolve,20));}expect(await(await f.query('guard.state')).json()).toEqual({held:true});await writeFile(join(env.workspace.directory,'release-initialize'),'continue');expect(JSON.parse(await marker('agent-evidence.json')).method).toBe('session/new');expect(()=>process.kill(-pid,0)).not.toThrow();}
+  try{await waitUntil(async () => await (await f.query('guard.state')).json(),guard=>guard.held);expect(await(await f.query('guard.state')).json()).toEqual({held:true});await writeFile(join(env.workspace.directory,'release-initialize'),'continue');expect(JSON.parse(await marker('agent-evidence.json')).method).toBe('session/new');expect(()=>process.kill(-pid,0)).not.toThrow();}
   finally{await f.command('guard.release',{});}
   const result=(await changing)[0]!;expect(result.status).toBe('fulfilled');if(result.status==='fulfilled')expect(result.value.status).toBe(409);await ready(f,'ready');expect((await f.command('sessions.endRun',{runId:started.result.runId})).status).toBe(200);await ready(f,'stopped');
 });
+
+test('an Agent that answers -32000 is authenticated once and its Session open retried once', async () => {
+  const f = await sessionHost(); cleanup.push(() => f.close());
+  await writeFile(join(f.directory, 'controlled-agent.mjs'), controlledAgent({ requiresAuthentication: true, authMethods: [{ id: 'agent-login', name: 'Sign in' }] }));
+  const env = await sessionEnvironment(f);
+  const session = (await (await f.command('sessions.create', env.input)).json()).result;
+  expect((await f.command('sessions.startRun', { sessionId: session.id })).status).toBe(200);
+  const entry = await ready(f, 'ready');
+  expect(entry.execution.state).toBe('ready');
+  const requests = await agentRequests(env.workspace.directory);
+  expect(requests.filter(method => method === 'authenticate')).toHaveLength(1);
+  expect(requests.filter(method => method === 'session/new')).toHaveLength(2);
+  await f.command('sessions.endRun', { runId: entry.execution.runId });
+}, 30_000);
+
+test('an Agent that only offers a terminal sign-in is reported to the maintainer instead of being authenticated', async () => {
+  const f = await sessionHost(); cleanup.push(() => f.close());
+  await writeFile(join(f.directory, 'controlled-agent.mjs'), controlledAgent({ requiresAuthentication: true, authMethods: [{ id: 'terminal-login', name: 'Sign in', type: 'terminal', args: ['login'] }] }));
+  const env = await sessionEnvironment(f);
+  const session = (await (await f.command('sessions.create', env.input)).json()).result;
+  expect((await f.command('sessions.startRun', { sessionId: session.id })).status).toBe(200);
+  const entry = await ready(f, 'stopped');
+  expect(entry.execution.reason).toContain('Agent 需要登录后才能开始');
+  // Nothing was authenticated and the Session was opened only once.
+  const requests = await agentRequests(env.workspace.directory);
+  expect(requests.filter(method => method === 'authenticate')).toHaveLength(0);
+  expect(requests.filter(method => method === 'session/new')).toHaveLength(1);
+}, 30_000);
+
+test('an Agent that still answers -32000 after authentication stops without a third Session open', async () => {
+  const f = await sessionHost(); cleanup.push(() => f.close());
+  await writeFile(join(f.directory, 'controlled-agent.mjs'), controlledAgent({ requiresAuthentication: true, authentication: 'always', authMethods: [{ id: 'agent-login', name: 'Sign in' }] }));
+  const env = await sessionEnvironment(f);
+  const session = (await (await f.command('sessions.create', env.input)).json()).result;
+  expect((await f.command('sessions.startRun', { sessionId: session.id })).status).toBe(200);
+  const entry = await ready(f, 'stopped');
+  expect(entry.execution.reason).toContain('native Session creation failed or was interrupted; managed execution was stopped.');
+  // Exactly one authentication and one retried open; the adapter's own message stays private.
+  const requests = await agentRequests(env.workspace.directory);
+  expect(requests.filter(method => method === 'authenticate')).toHaveLength(1);
+  expect(requests.filter(method => method === 'session/new')).toHaveLength(2);
+  expect(JSON.stringify(await (await f.query()).json())).not.toContain('authentication required');
+}, 30_000);

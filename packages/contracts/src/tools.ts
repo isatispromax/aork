@@ -3,6 +3,13 @@ import type { RuntimeSchema, SyncTransaction } from '@aork/sdk/server';
 import type { WorkspaceRunAuthority, WorkspaceRunFileFacade } from './workspace.js';
 export const TOOLS_SERVICE = 'aork.tools@1';
 export const TOOL_SELECTION = 'aork.tools.selection@1';
+/** The selection view without a Session: a creation surface drafts the refs itself and
+ * submits them through `sessions.create`; the view only lists the catalog and reports
+ * changes back, never reading or writing a saved Session selection. */
+export interface ToolSelectionDraftContext {
+  version:1;draft:true;value:readonly ToolRef[];disabled:boolean;
+  onChange(refs:ToolRef[]):void;
+}
 export const TOOL_LIMITS = { registrations: 256, perOwner: 64, selection: 8, schemaBytes: 16384, frameBytes: 1048576, argumentBytes: 327680, resultBytes: 524288, inFlight: 4, totalInFlight: 64 } as const;
 export const toolRefSchema = z.object({ id: z.string().regex(/^[a-z][a-z0-9.-]*\.[a-z][a-z0-9_]*$/).max(160), definitionVersion: z.string().min(1).max(64) }).strict();
 export type ToolRef = z.infer<typeof toolRefSchema>;

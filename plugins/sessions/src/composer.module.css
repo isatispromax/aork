@@ -1,0 +1,260 @@
+/* The composer, after deepseek-harness's InputBar.module.css (MIT): the card's width follows the
+   conversation's content column plus its side clearance, the text surface grows to fourteen lines,
+   and the attachment and primary controls share one 32px circle. */
+.root {
+  --composer-clearance: 16px;
+  --composer-card-max: calc(var(--content-width, 680px) + 32px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0 var(--composer-clearance) 4px;
+}
+
+/* No bottom pad in the centred hero: the stack's own gap owns the space below. */
+.hero {
+  padding: 0 var(--composer-clearance);
+}
+
+.above {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  max-width: var(--composer-card-max);
+  min-width: 0;
+}
+
+.above:empty {
+  display: none;
+}
+
+.card {
+  --composer-input-floor: 36px;
+  box-sizing: border-box;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  max-width: var(--composer-card-max);
+  padding-top: 8px;
+  border: 0;
+  border-radius: var(--aork-radius-panel);
+  background: var(--aork-composer);
+  box-shadow: var(--aork-shadow-composer);
+  font-size: 14px;
+  line-height: 24px;
+}
+
+.hero .card {
+  --composer-input-floor: 52px;
+}
+
+/* The Workspace-picker trigger state: an inset dashed outline marks the card as a picker, and
+   its disabled controls let the press through to the card's own activation. */
+.trigger {
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.trigger::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border: 1px dashed var(--aork-border-strong);
+  border-radius: inherit;
+  color: var(--aork-primary);
+  transition: border-color 100ms ease;
+  pointer-events: none;
+}
+
+.trigger :disabled {
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .trigger:hover::after {
+    border-color: var(--aork-primary);
+  }
+}
+
+.trigger:focus-visible {
+  outline: 2px solid var(--aork-accent);
+  outline-offset: 2px;
+}
+
+.scroll {
+  max-height: 336px;
+  margin-right: 4px;
+  overflow-y: auto;
+}
+
+.docked .scroll {
+  max-height: min(336px, 30dvh);
+}
+
+.input {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--composer-input-floor);
+  margin: 0;
+  padding: 4px 8px 0 14px;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--aork-text);
+  caret-color: var(--aork-primary);
+  font: inherit;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.input::placeholder {
+  color: var(--aork-text-caption);
+}
+
+.input:disabled {
+  color: var(--aork-text-tertiary);
+  cursor: inherit;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 4px 8px 8px;
+  container-type: inline-size;
+}
+
+.tools,
+.trailing {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 12px;
+}
+
+/* The auto margin re-anchors the trailing group right when the row wraps. */
+.trailing {
+  flex: none;
+  margin-left: auto;
+}
+
+@container (max-width: 560px) {
+  .tools,
+  .trailing {
+    gap: 8px;
+  }
+}
+
+.add {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: var(--aork-selected);
+  color: var(--aork-text);
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+@media (hover: hover) {
+  .add:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--aork-text) 13%, transparent);
+  }
+}
+
+.add:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.add:focus-visible,
+.primary:focus-visible {
+  outline: 2px solid var(--aork-accent);
+  outline-offset: 2px;
+}
+
+/* The primary control keeps its fill in both palettes; the arrow stays white on the blue. */
+.primary {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: var(--aork-primary-fill);
+  color: var(--aork-on-primary);
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+@media (hover: hover) {
+  .primary:hover:not(:disabled) {
+    background: var(--aork-primary-hover);
+  }
+}
+
+.primary:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* Sending waits for the Host to accept the message: the circle keeps its fill and an arc turns. */
+.primary[data-sending] {
+  opacity: 1;
+  cursor: progress;
+}
+
+.spinner {
+  animation: composer-sending 800ms linear infinite;
+}
+
+@keyframes composer-sending {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 2400ms;
+  }
+}
+
+.dock {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  max-width: var(--composer-card-max);
+  min-height: 22px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--aork-text-tertiary);
+}
+
+.dock:empty {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .card {
+    font-size: max(16px, 14px);
+  }
+}

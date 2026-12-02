@@ -91,6 +91,10 @@ test('sendHandoff delivers only the selected carry as the first input of a fresh
   expect(wireB.filter(value => value.method === 'session/new')).toHaveLength(1);
   const timeline = await (await resource(f, 'sessions.timeline', `sessionId=${linked.id}`)).json();
   expect(timeline.messages.filter((message: any) => message.role === 'user').map((message: any) => message.text)).toEqual(['Continue with these materials.']);
+  // The fresh linked Session has no earlier records: the handoff input arrives at order 0,
+  // the Agent's reply takes the next arrival order.
+  expect(timeline.messages.find((message: any) => message.role === 'user')!.order).toBe(0);
+  expect(timeline.messages.find((message: any) => message.role === 'agent')!.order).toBe(1);
   expect(timeline.turns[0].attachments).toEqual([
     { path: 'carry-file.md', kind: 'text', size: 23, sha256: timeline.turns[0].attachments[0].sha256 },
     { artifactVersionId: artifact.versionId, kind: 'text', size: 23, sha256: timeline.turns[0].attachments[1].sha256 },

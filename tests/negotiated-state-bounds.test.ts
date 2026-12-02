@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'vitest';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionEnvironment, sessionHost } from './fixtures/session-host.js';
+import { waitUntil as waitFor } from './fixtures/wait-until.js';
 
 type Cause='options-notify'|'options-response'|'mode-notify'|'mode-response';
 const cleanup:Array<()=>Promise<void>>=[];
@@ -10,7 +11,6 @@ afterEach(async()=>{for(const close of cleanup.splice(0).reverse())await close()
 const prompt={image:true,audio:false,embeddedContext:true};
 const modes={currentModeId:'m0-'+'a'.repeat(190),availableModes:Array.from({length:38},(_,index)=>({id:`m${index}-`+'a'.repeat(190),name:'M'.repeat(198)}))};
 const options=[{id:'engine',name:'Research model',category:'model',type:'select',currentValue:'v0-'+'b'.repeat(190),options:Array.from({length:38},(_,index)=>({value:`v${index}-`+'b'.repeat(190),name:'V'.repeat(194)}))}];
-async function waitFor<T>(read:()=>Promise<T>,accept:(value:T)=>boolean){const until=Date.now()+10000;let value:T;do{value=await read();if(accept(value))return value;await new Promise(resolve=>setTimeout(resolve,20));}while(Date.now()<until);throw Error('Expected state not reached: '+JSON.stringify(value!));}
 function boundsAgent(cause:Cause){
  const initialModes=cause.startsWith('mode-')?{currentModeId:'s',availableModes:[{id:'s',name:'Short'},{id:'L'.repeat(200),name:'Long'}]}:structuredClone(modes);
  const initialOptions=cause==='options-notify'?[]:cause==='options-response'?[{id:'toggle',name:'Feature',type:'boolean',currentValue:false}]:structuredClone(options);

@@ -2,15 +2,14 @@ import { afterEach, expect, test } from 'vitest';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionEnvironment, sessionHost } from './fixtures/session-host.js';
+import { waitUntil } from './fixtures/wait-until.js';
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 const wait = () => new Promise(resolve => setTimeout(resolve, 20));
 async function entry(f: Awaited<ReturnType<typeof sessionHost>>, sessionId: string, state: string) {
-  const end = Date.now() + 10000;
-  while (Date.now() < end) { const item = (await (await f.query()).json()).sessions.find((item: any) => item.session.id === sessionId); if (item?.execution.state === state) return item; await wait(); }
-  throw new Error(`Run did not reach ${state}`);
+  return (await waitUntil(async () => await (await f.query()).json(), value => value.sessions.find((item: any) => item.session.id === sessionId)?.execution.state === state)).sessions.find((item: any) => item.session.id === sessionId);
 }
-async function marker(path: string) { const end = Date.now() + 5000; while (Date.now() < end) { try { return await readFile(path, 'utf8'); } catch { await wait(); } } throw new Error('External fixture did not reach fault boundary'); }
+async function marker(path: string) { return waitUntil(() => readFile(path, 'utf8').catch(() => undefined), content => content !== undefined); }
 /** Actual ACP process stays alive after losing its Host until its own file gate opens. */
 const agent = `import {createInterface} from 'node:readline';import {appendFileSync,writeFileSync,existsSync} from 'node:fs';
 if(process.argv[2]==='--version'){console.log('1.2.3');process.exit(0);}
@@ -38,8 +37,7 @@ test('crash retains attempted input and paused queue; check-again never resends 
   const write = () => fetch(`${f.host.url}/api/resources/workspace.text?workspaceId=${env.workspace.id}&path=retained.txt`, { method: 'POST', headers: { 'Content-Type':'application/octet-stream', Cookie: f.cookie, Origin: f.host.url, 'X-Aork-CSRF': f.bootstrap.access.csrfToken!, 'X-Aork-Graph': f.bootstrap.pluginGraphHash }, body: 'write after verification' });
   expect((await write()).status).toBe(409);
   await writeFile(join(env.workspace.directory, 'agent-self-exit'), 'exit');
-  const deadline = Date.now() + 5000; let receipt: any;
-  while (Date.now() < deadline) { receipt = await (await f.command('sessions.recheckRun', { runId: run.runId })).json(); if (receipt.result?.status === 'verified-stopped') break; await wait(); }
+  const receipt = await waitUntil(async () => await (await f.command('sessions.recheckRun', { runId: run.runId })).json(), receipt => receipt.result?.status === 'verified-stopped');
   expect(receipt.result).toMatchObject({ status: 'verified-stopped', reason: 'covered-group-absent' });
   expect((await entry(f, session.id, 'stopped')).dispatchPaused).toBe(true); expect((await write()).status).toBe(200);
   const saved = await timeline(); expect(saved.messages[0].text).toBe('Preserve original input and link https://example.org/source');
@@ -55,7 +53,7 @@ test('restart publishes terminal invalidation for both projected permission and 
   const session = (await (await f.command('sessions.create', env.input)).json()).result;
   await f.command('sessions.startRun', { sessionId: session.id }); await entry(f, session.id, 'ready');
   await f.command('sessions.sendText', { sessionId: session.id, text: 'Retain waiting work' });
-  async function pending(name:string) { const end=Date.now()+5000;while(Date.now()<end){const result=await(await f.query(name)).json();if(result.pending?.length)return result.pending[0];await wait();}throw new Error('Pending channel did not appear'); }
+  async function pending(name:string) { return (await waitUntil(async () => await (await f.query(name)).json(), result => result.pending?.length > 0)).pending[0]; }
   const permission=await pending('interactions.pending'); const form=await pending('interactions.inputPending');
   await f.crashAndRestart();
   expect(await(await f.query('interactions.pending')).json()).toEqual({pending:[]}); expect(await(await f.query('interactions.inputPending')).json()).toEqual({pending:[]});
@@ -73,12 +71,12 @@ test('a missing old leader never authorizes cleanup of its surviving group; unre
   cleanup.push(async()=>{await writeFile(join(env.workspace.directory,'leader-self-exit'),'exit');await writeFile(join(env.workspace.directory,'child-self-exit'),'exit');await wait();});
   const session=(await(await f.command('sessions.create',env.input)).json()).result;const run=(await(await f.command('sessions.startRun',{sessionId:session.id})).json()).result;const ready=await entry(f,session.id,'ready');await marker(join(env.workspace.directory,'child-ready'));
   await f.crashAndRestart();await writeFile(join(env.workspace.directory,'leader-self-exit'),'exit');
-  const end=Date.now()+5000;while(Date.now()<end){try{process.kill(ready.execution.processIdentity.pid,0);await wait();}catch{break;}}
+  await waitUntil(async () => { try { process.kill(ready.execution.processIdentity.pid, 0); return false; } catch { return true; } }, dead => dead);
   expect(()=>process.kill(ready.execution.processIdentity.pid,0)).toThrow();
   expect((await(await f.command('sessions.recheckRun',{runId:run.runId})).json()).result).toMatchObject({status:'blocked',reason:'group-present'});
   expect((await f.command('sessions.startRun',{sessionId:session.id})).status).toBe(409);
   const other=await sessionEnvironment(f);const response=await fetch(`${f.host.url}/api/resources/workspace.text?workspaceId=${other.workspace.id}&path=independent.txt`,{method:'POST',headers:{'Content-Type':'application/octet-stream',Cookie:f.cookie,Origin:f.host.url,'X-Aork-CSRF':f.bootstrap.access.csrfToken!,'X-Aork-Graph':f.bootstrap.pluginGraphHash},body:'unrelated root healthy'});expect(response.status).toBe(200);
-  await writeFile(join(env.workspace.directory,'child-self-exit'),'exit');let result:any;const deadline=Date.now()+5000;while(Date.now()<deadline){result=await(await f.command('sessions.recheckRun',{runId:run.runId})).json();if(result.result?.status==='verified-stopped')break;await wait();}expect(result.result).toMatchObject({status:'verified-stopped',reason:'covered-group-absent'});
+  await writeFile(join(env.workspace.directory,'child-self-exit'),'exit');const result=await waitUntil(async () => await (await f.command('sessions.recheckRun',{runId:run.runId})).json(), result => result.result?.status==='verified-stopped');expect(result.result).toMatchObject({status:'verified-stopped',reason:'covered-group-absent'});
 });
 
 test('recheck authenticates reads and accepts no browser process identity, owner or confirmation authority; immutable receipts survive restart', async () => {

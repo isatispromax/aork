@@ -9,7 +9,13 @@ import {promisify}from'node:util';
 
 async function launch(mutate?: (directory: string) => Promise<void>) {
   const directory = await mkdtemp(join(tmpdir(), 'aork-token-browser-'));
-  const distribution = join(directory, 'dist'); await cp('dist', distribution, { recursive: true }); if (mutate) await mutate(distribution);
+  const distribution = join(directory, 'dist'); await cp('dist', distribution, { recursive: true });
+  // Agent providers are irrelevant to token authorization, but their registered detectors run a
+  // login-shell capture and adapter version probes on the workbench overview poll; a SIGTERM that
+  // lands on such an in-flight read-only query waits it out and misses the shutdown step's budget.
+  const profilePath = join(distribution, 'profiles/personal-server.json'); const profile = JSON.parse(await readFile(profilePath, 'utf8'));
+  profile.plugins = profile.plugins.filter((plugin: { id: string }) => plugin.id !== 'providers-acp'); await writeFile(profilePath, JSON.stringify(profile));
+  if (mutate) await mutate(distribution);
   const child = spawn(process.execPath, ['dist/server/main.mjs', '--data-dir', join(directory, 'data'), '--distribution-dir', distribution, '--port', '0', '--insecure-loopback']);
   const exited = once(child, 'exit');
   const info = await test.step('Read the local Host launch entry', () => new Promise<{ url: string; accessUrl: string }>((resolve, reject) => {
@@ -21,7 +27,8 @@ async function launch(mutate?: (directory: string) => Promise<void>) {
 }
 
 test('a printed token link authorizes the browser, cleans the URL, survives reload and durably exits without an input form', async ({ page, context }) => {
-  const host = await launch(); const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
+  const host = await launch();
+  const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   try {
     await page.goto(host.url); await expect(page.getByRole('heading', { name: '需要工作台访问链接' })).toBeVisible(); await expect(page.getByRole('textbox')).toHaveCount(0);
     expect((await page.goto(`${host.url}/?token=wrong`))!.status()).toBe(401);

@@ -1,0 +1,384 @@
+/* An Agent's reply as Markdown, after deepseek-harness ui-primitives markdown/MarkdownText.module.css
+   and CodeBlock.module.css (MIT). Cite pills and header anchors are absent (no matching DOM); the
+   fenced block's card is marked up by Markdown.tsx once React owns the HTML. */
+
+.body {
+  /* Highlight colours: hue from a fixed base, lightness from the theme's text, so one sheet serves
+     both themes. */
+  --kit-md-keyword: color-mix(in srgb, var(--aork-primary) 80%, var(--aork-text));
+  --kit-md-string: color-mix(in srgb, #2f8f5b 62%, var(--aork-text));
+  --kit-md-number: color-mix(in srgb, #a5552d 68%, var(--aork-text));
+  --kit-md-title: color-mix(in srgb, #6a4fbf 58%, var(--aork-text));
+  --kit-md-attribute: color-mix(in srgb, #1f6f8b 72%, var(--aork-text));
+  --kit-md-comment: var(--aork-text-tertiary);
+  --kit-md-meta: var(--aork-accent);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font: 14px/24px var(--aork-font);
+  color: var(--aork-text);
+}
+
+.body strong {
+  font-weight: 600;
+}
+
+.body h1 {
+  font: 700 21px/30px var(--aork-font);
+  margin: 32px 0 16px;
+}
+
+.body h2 {
+  font: 700 19px/28px var(--aork-font);
+  margin: 32px 0 16px;
+}
+
+.body h3 {
+  font: 700 18px/26px var(--aork-font);
+  margin: 32px 0 16px;
+}
+
+.body h4 {
+  font: 600 14px/24px var(--aork-font);
+  margin: 16px 0;
+}
+
+.body :where(h5, h6) {
+  font: 600 14px/24px var(--aork-font);
+  margin: 16px 0;
+}
+
+.body :where(h1, h2, h3, h4, h5, h6) strong {
+  font-weight: inherit;
+}
+
+.body p {
+  margin: 16px 0;
+}
+
+/* Tighten h4–h6 against a following list (design: 8px gap). */
+.body :where(h4, h5, h6) + :where(ul, ol) {
+  margin-top: 8px;
+}
+
+.body :where(h4, h5, h6):has(+ :where(ul, ol)) {
+  margin-bottom: 8px;
+}
+
+/* A link paints nothing at rest. Its transparent border is a hit area that the
+   negative inline margin takes back, so prose keeps its rhythm. */
+.body a {
+  position: relative;
+  color: var(--aork-primary);
+  font-weight: 500;
+  text-decoration: none;
+  border: 2px solid rgb(255 255 255 / 0);
+  border-inline-width: 3px;
+  margin-inline: -3px;
+}
+
+.body a:focus {
+  outline: none;
+  text-decoration: underline dotted var(--aork-primary);
+  text-underline-offset: 3px;
+}
+
+@media (hover: hover) {
+  .body a:hover {
+    outline: none;
+    text-decoration: underline dotted var(--aork-primary);
+    text-underline-offset: 3px;
+  }
+}
+
+.body a:focus-visible {
+  box-shadow: 0 0 0 2px var(--aork-accent);
+}
+
+.body :where(ul, ol) {
+  margin: 16px 0;
+  padding-left: 18px;
+}
+
+.body li:not(:first-child) {
+  margin-top: 6px;
+}
+
+.body li > :where(ul, ol) {
+  margin-top: 4px;
+}
+
+.body li::marker {
+  line-height: 24px;
+  color: var(--aork-text-secondary);
+}
+
+/* A task's row has its checkbox for a marker; the list keeps a plain list's inset. */
+.body li:has(> input[type='checkbox']) {
+  list-style: none;
+}
+
+.body input[type='checkbox'] {
+  margin: 0 8px 0 0;
+  accent-color: var(--aork-text-secondary);
+}
+
+/* Nested ol under ul/ol: markers inside (models sometimes emit this shape). */
+.body :where(ul, ol) ol {
+  list-style-position: inside;
+  padding-left: 0;
+}
+
+.body :where(ul, ol) ol li p {
+  display: inline;
+}
+
+.body li > p {
+  margin: 8px 0;
+}
+
+.body li > *:first-child {
+  margin-top: 0;
+}
+
+/* Keep list-nested code-block vertical margins (design: +4px vs other last children). */
+.body li > *:last-child:not(.codeBlock, .tableScroll) {
+  margin-bottom: 0;
+}
+
+.body hr {
+  display: block;
+  border: none;
+  height: 0.5px;
+  margin: 32px 0;
+  background: var(--aork-border);
+}
+
+.body blockquote {
+  border-left: 2px solid var(--aork-text-caption);
+  margin: 16px 0 0;
+  padding-left: 14px;
+}
+
+.body img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  margin: 0;
+  border-radius: var(--aork-radius-md);
+  background: var(--aork-background);
+  object-fit: contain;
+}
+
+/* Inline code: a chip on the code surface. */
+.body :not(pre) > code {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  font: 12px/19px var(--aork-font-code);
+  font-size: 0.875em !important;
+  background-color: var(--aork-code);
+  border: 0.5px solid var(--aork-border);
+  border-radius: var(--aork-radius-sm);
+  padding: 0 5px;
+}
+
+.body :where(h1, h2, h3, h4, h5, h6) code {
+  font: inherit;
+  font-family: var(--aork-font-code);
+}
+
+/* Tables under four columns, and any table inside a blockquote, fill the column instead: cells wrap
+   down to their minimum readable width. Many-column tables keep their natural width and scroll
+   inside the wrapper. Chromium keyboard-focuses scrollable containers; the ring is the link's. */
+.tableScroll {
+  max-width: 100%;
+  margin: 16px 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.tableScroll:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--aork-accent);
+}
+
+.tableScroll table {
+  border-collapse: collapse;
+  width: max-content;
+  max-width: max-content;
+}
+
+.tableFill table {
+  width: 100%;
+  max-width: none;
+}
+
+.tableScroll th {
+  text-align: start;
+  padding: 10px 16px;
+  border-bottom: 0.5px solid var(--aork-border-strong);
+  border-top: none;
+  font: 500 13px/22px var(--aork-font);
+  max-width: min(30vw, 320px);
+  min-width: 100px;
+}
+
+.tableScroll td {
+  padding: 10px 16px;
+  border-bottom: 0.5px solid var(--aork-border);
+  font: 13px/22px var(--aork-font);
+  max-width: min(30vw, 320px);
+  min-width: 100px;
+}
+
+.tableScroll th:first-child,
+.tableScroll td:first-child {
+  padding-left: 0;
+}
+
+.tableScroll td:last-child {
+  padding-right: 0;
+}
+
+.tableScroll table code {
+  font-size: 11px;
+}
+
+.body > *:first-child,
+.body p:first-child {
+  margin-top: 0 !important;
+}
+
+.body > *:last-child,
+.body p:last-child {
+  margin-bottom: 0 !important;
+}
+
+/* A fenced block, before and after its card is marked up: the bare pre already wears the card, so
+   enhancement adds the bar without a flash of unstyled code. */
+.body pre {
+  margin: 16px 0;
+  padding: 16px;
+  font: 11px/19px var(--aork-font-code);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: var(--aork-code);
+  border-radius: var(--aork-radius-lg);
+}
+
+.body pre code,
+.codeBlock pre code {
+  display: inline;
+  font: inherit;
+  padding: 0;
+  background: none;
+  border: 0;
+}
+
+.codeBlock {
+  margin: 16px 0;
+  color: var(--aork-text);
+  background: var(--aork-code);
+  border-radius: var(--aork-radius-lg);
+}
+
+.codeBlock:not(:last-child) {
+  margin-bottom: 11px;
+}
+
+.codeBlock pre {
+  margin: 0;
+  padding: 12px 16px 16px;
+  border-radius: 0 0 var(--aork-radius-lg) var(--aork-radius-lg);
+}
+
+/* The bar: language at the start, copy at the end. Its fill is the card's, one step apart. */
+.codeBar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 8px 6px 14px;
+  font: 11px/18px var(--aork-font);
+  background: color-mix(in srgb, var(--aork-text) 4%, var(--aork-code));
+  border-top-left-radius: var(--aork-radius-lg);
+  border-top-right-radius: var(--aork-radius-lg);
+}
+
+.codeLanguage {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--aork-text-secondary);
+  font-family: var(--aork-font-code);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+/* Named under .body: the workbench layout resets every button it contains. */
+.body .codeCopy {
+  flex: none;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: var(--aork-radius-sm);
+  background: transparent;
+  color: var(--aork-text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .body .codeCopy:hover {
+    background: var(--aork-hover);
+    color: var(--aork-text);
+  }
+}
+
+.body .codeCopy:focus-visible {
+  outline: 2px solid var(--aork-accent);
+  outline-offset: 2px;
+}
+
+.body .codeCopy:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* highlight.js writes these class names into the DOM itself, so they are global; .body keeps each
+   rule inside a reply. */
+.body :global(.hljs-keyword), .body :global(.hljs-selector-tag), .body :global(.hljs-literal), .body :global(.hljs-doctag), .body :global(.hljs-formula) { color: var(--kit-md-keyword); }
+.body :global(.hljs-string), .body :global(.hljs-regexp), .body :global(.hljs-addition) { color: var(--kit-md-string); }
+.body :global(.hljs-number), .body :global(.hljs-symbol), .body :global(.hljs-bullet), .body :global(.hljs-link) { color: var(--kit-md-number); }
+.body :global(.hljs-title), .body :global(.hljs-section), .body :global(.hljs-name), .body :global(.hljs-selector-id), .body :global(.hljs-selector-class) { color: var(--kit-md-title); }
+.body :global(.hljs-attr), .body :global(.hljs-attribute), .body :global(.hljs-variable), .body :global(.hljs-template-variable), .body :global(.hljs-type), .body :global(.hljs-selector-attr), .body :global(.hljs-selector-pseudo), .body :global(.hljs-built_in) { color: var(--kit-md-attribute); }
+.body :global(.hljs-comment), .body :global(.hljs-quote), .body :global(.hljs-deletion) { color: var(--kit-md-comment); }
+.body :global(.hljs-meta) { color: var(--kit-md-meta); }
+.body :global(.hljs-emphasis) { font-style: italic; }
+.body :global(.hljs-strong) { font-weight: 600; }
+
+/* While streaming the caret rides the last block. A fenced block gets none — enhanced or bare
+   (a streaming block has not been carded yet), its own bottom edge ends the reply. */
+.body[data-streaming] > :last-child:not(.codeBlock, pre)::after {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 16px;
+  margin-left: 2px;
+  border-radius: 1px;
+  background: var(--aork-text);
+  vertical-align: -3px;
+  animation: kit-md-caret 1s steps(2, start) infinite;
+}
+
+@keyframes kit-md-caret {
+  to { visibility: hidden; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .body[data-streaming] > :last-child:not(.codeBlock, pre)::after {
+    animation: none;
+  }
+}

@@ -1,0 +1,101 @@
+import { afterEach, expect, test, vi } from 'vitest';
+import { clearFirstSend, offeredAgentOptions, readAgentConfiguration, readAgentOptions, readFirstSend, writeAgentConfiguration, writeAgentOptions, writeFirstSend } from '../plugins/sessions/src/first-send.ts';
+import type { FirstSend } from '../plugins/sessions/src/first-send.ts';
+import type { NegotiatedInput } from '@aork/contracts/input';
+
+/** An in-memory sessionStorage stand-in: the module reaches browser storage only through this global. */
+function storage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() { return map.size; },
+    clear() { map.clear(); },
+    getItem(key) { return map.get(key) ?? null; },
+    key(index) { return [...map.keys()][index] ?? null; },
+    removeItem(key) { map.delete(key); },
+    setItem(key, value) { map.set(key, value); },
+  };
+}
+const identity = 'reader-1';
+afterEach(() => vi.unstubAllGlobals());
+
+const negotiated: NegotiatedInput = {
+  revision: 3,
+  prompt: { image: true, audio: false, embeddedContext: true },
+  modes: { currentModeId: 'plan', availableModes: [{ id: 'plan', name: '计划' }, { id: 'default', name: '默认' }] },
+  configOptions: [{ id: 'model', name: '模型', category: 'model', type: 'select', currentValue: 'sonnet', options: [{ value: 'sonnet', name: 'Sonnet' }, { value: 'opus', name: 'Opus' }] }],
+};
+const first: FirstSend = { text: '第一句话', attachments: [{ path: 'notes.md', kind: 'text' }], configuration: { modeId: 'plan', options: { model: 'opus' } }, startCommandId: crypto.randomUUID(), sendCommandId: crypto.randomUUID() };
+
+test('a negotiation is cached per identity and type and read back as offered', () => {
+  vi.stubGlobal('sessionStorage', storage());
+  expect(readAgentOptions(identity, 'claude')).toBeUndefined();
+  writeAgentOptions(identity, 'claude', negotiated);
+  expect(readAgentOptions(identity, 'claude')).toEqual(negotiated);
+  expect(readAgentOptions(identity, 'codex')).toBeUndefined();
+  expect(readAgentOptions('other-identity', 'claude')).toBeUndefined();
+});
+
+test('a type is offered what the Sessions owner kept of its latest Run, under the adapter it now shows; otherwise this tab\'s own cache', () => {
+  vi.stubGlobal('sessionStorage', storage());
+  const own = { ...negotiated, revision: 1 };
+  writeAgentOptions(identity, 'claude', own);
+  const kept = [{ providerId: 'claude', adapterVersion: '0.113.0', negotiated: { ...negotiated, revision: 7 } }];
+  const detected = { status: 'available' as const, version: '0.113.0' };
+  expect(offeredAgentOptions(identity, undefined, kept, detected)).toBeUndefined();
+  expect(offeredAgentOptions(identity, { providerId: 'claude' }, kept, detected)).toEqual(kept[0]!.negotiated);
+  expect(offeredAgentOptions(identity, { providerId: 'codex' }, kept, detected)).toBeUndefined();
+  // A kept record of another adapter version is not offered: the choices may have changed with it.
+  expect(offeredAgentOptions(identity, { providerId: 'claude' }, kept, { status: 'available', version: '0.114.0' })).toEqual(own);
+  expect(offeredAgentOptions(identity, { providerId: 'claude' }, kept, { status: 'unavailable', reason: 'adapter-missing' })).toEqual(own);
+  expect(offeredAgentOptions(identity, { providerId: 'claude' }, undefined, undefined)).toEqual(own);
+  expect(offeredAgentOptions(identity, { providerId: 'claude' }, [], detected)).toEqual(own);
+});
+
+test('corrupt or mistyped caches read back as nothing rather than as an offer or choices', () => {
+  const fake = storage(); vi.stubGlobal('sessionStorage', fake);
+  fake.setItem(`aork.agentOptions:${identity}:claude`, '{broken');
+  expect(readAgentOptions(identity, 'claude')).toBeUndefined();
+  fake.setItem(`aork.agentOptions:${identity}:claude`, JSON.stringify({ revision: 'nope' }));
+  expect(readAgentOptions(identity, 'claude')).toBeUndefined();
+  fake.setItem(`aork.agentConfiguration:${identity}:claude`, '{broken');
+  expect(readAgentConfiguration(identity, 'claude')).toEqual({ options: {} });
+  fake.setItem(`aork.agentConfiguration:${identity}:claude`, JSON.stringify({ modeId: 7, options: { model: 3, effort: 'high' } }));
+  expect(readAgentConfiguration(identity, 'claude')).toEqual({ options: { effort: 'high' } });
+});
+
+test('the choices of a type are stored and restored, isolated from other types', () => {
+  vi.stubGlobal('sessionStorage', storage());
+  writeAgentConfiguration(identity, 'claude', { modeId: 'plan', options: { model: 'opus' } });
+  expect(readAgentConfiguration(identity, 'claude')).toEqual({ modeId: 'plan', options: { model: 'opus' } });
+  writeAgentConfiguration(identity, 'codex', { options: {} });
+  expect(readAgentConfiguration(identity, 'codex')).toEqual({ options: {} });
+  expect(readAgentConfiguration(identity, 'claude')).toEqual({ modeId: 'plan', options: { model: 'opus' } });
+});
+
+test('a first input is stored for its Session, read back whole, and cleared', () => {
+  vi.stubGlobal('sessionStorage', storage());
+  expect(readFirstSend(identity, 's1')).toBeUndefined();
+  writeFirstSend(identity, 's1', first);
+  expect(readFirstSend(identity, 's1')).toEqual(first);
+  clearFirstSend(identity, 's1');
+  expect(readFirstSend(identity, 's1')).toBeUndefined();
+});
+
+test('a first input whose text or attachments are invalid is dropped on read', () => {
+  const fake = storage(); vi.stubGlobal('sessionStorage', fake);
+  const key = `aork.firstSend:${identity}:s1`;
+  fake.setItem(key, 'not json');
+  expect(readFirstSend(identity, 's1')).toBeUndefined();
+  fake.setItem(key, JSON.stringify({ ...first, text: '   ' }));
+  expect(readFirstSend(identity, 's1')).toBeUndefined();
+  fake.setItem(key, JSON.stringify({ ...first, attachments: [{ path: 3, kind: 'text' }] }));
+  expect(readFirstSend(identity, 's1')).toBeUndefined();
+});
+
+test('storage that throws reads back as empty and drops writes instead of failing', () => {
+  vi.stubGlobal('sessionStorage', { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); }, removeItem: () => { throw new Error('denied'); } });
+  expect(readAgentOptions(identity, 'claude')).toBeUndefined();
+  expect(readFirstSend(identity, 's1')).toBeUndefined();
+  expect(() => writeFirstSend(identity, 's1', first)).not.toThrow();
+  expect(readFirstSend(identity, 's1')).toBeUndefined();
+});

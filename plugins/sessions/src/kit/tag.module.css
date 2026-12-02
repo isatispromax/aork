@@ -1,0 +1,57 @@
+/* The capsule badge, after deepseek-harness ui-primitives Tag.module.css (MIT). Capsule geometry is
+   fixed: a tag reads as one size everywhere, and only its palette varies. Tone colors ride
+   background/border/color so a render site can still position the tag with its own class. */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  corner-shape: round;
+  padding: 1px 8px;
+  font-size: 11px;
+  line-height: 17px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.tag[data-tone='outline'] {
+  border: 0.5px solid var(--aork-border-strong);
+  color: var(--aork-text-tertiary);
+}
+
+.tag[data-tone='solid'] {
+  background: var(--aork-text);
+  color: var(--aork-surface);
+}
+
+.tag[data-tone='neutral'] {
+  background: var(--aork-selected);
+  color: var(--aork-text-secondary);
+}
+
+.tag[data-tone='quiet'] {
+  color: var(--aork-text-tertiary);
+}
+
+/* Status tones tint their own color for the fill, so a palette change moves
+   fill and text together and neither needs a second token. The tint is 10%,
+   except `warning`, which keeps the 12% the plugin inventory's conditional
+   tag shipped with — matching it is what makes this a pure consolidation. */
+.tag[data-tone='success'] {
+  background: color-mix(in srgb, var(--aork-success) 10%, transparent);
+  color: var(--aork-success);
+}
+
+.tag[data-tone='info'] {
+  background: color-mix(in srgb, var(--aork-primary) 10%, transparent);
+  color: var(--aork-primary);
+}
+
+.tag[data-tone='warning'] {
+  background: color-mix(in srgb, var(--aork-warning) 12%, transparent);
+  color: var(--aork-warning);
+}
+
+.tag[data-tone='danger'] {
+  background: color-mix(in srgb, var(--aork-error) 10%, transparent);
+  color: var(--aork-error);
+}

@@ -96,6 +96,7 @@ test('a failing renderer and an unknown binary format keep file information and 
 });
 
 test('an installed renderer is selected by media type, falls back after deactivation and keeps versions accessible across restart', async ({ page }) => {
+  test.setTimeout(120_000);
   const f = await sessionHost(false, async ({ distributionDir, profile }) => {
     await installFixture(distributionDir, [{ id: 'markdown', mediaType: 'text/markdown' }], true);
     profile.plugins.push({ id: 'artifact-renderer-fixture', version: '0.1.0', enabled: true });

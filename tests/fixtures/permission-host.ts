@@ -3,6 +3,8 @@ import { promisify } from 'node:util';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionEnvironment, sessionHost } from './session-host.js';
+import { waitUntil as waitPermission } from './wait-until.js';
+export { waitPermission };
 /** The normal path uses the actual default Session Detail. Replacement archives
  * select public permission contracts without replacing that parent view. */
 export async function permissionHost(replacement:boolean|'cards'=false){if(!replacement)return sessionHost();return sessionHost(false,async({directory,distributionDir,profile})=>{
@@ -24,6 +26,5 @@ if(r.method==='session/prompt'){prompt=r;send({id:0,method:'session/request_perm
 if(r.id===0&&r.result?.outcome?.outcome==='selected')selected=true;
 if(r.method==='session/cancel')send({id:prompt.id,result:{stopReason:'cancelled'}});
 });`;
-export async function startPermission(f:Awaited<ReturnType<typeof sessionHost>>){await writeFile(join(f.directory,'controlled-agent.mjs'),permissionAgent);const env=await sessionEnvironment(f);const created=await f.command('sessions.create',env.input);if(created.status!==200)throw Error(await created.text());const session=(await created.json()).result;const started=await f.command('sessions.startRun',{sessionId:session.id});if(started.status!==200)throw Error(await started.text());await waitPermission(async()=>await(await f.query()).json(),value=>value.sessions.find((entry:{session:{id:string}})=>entry.session.id===session.id)?.execution.state==='ready');await f.command('sessions.sendText',{sessionId:session.id,text:'Please ask permission'});const pending=await waitPermission(async()=>await(await f.query('interactions.pending')).json(),value=>value.pending.length===1);return{env,session,interaction:pending.pending[0]};}
-export async function waitPermission<T>(read:()=>Promise<T>,accept:(value:T)=>boolean){const deadline=Date.now()+10000;let value:T;do{value=await read();if(accept(value))return value;await new Promise(resolve=>setTimeout(resolve,20));}while(Date.now()<deadline);throw Error('Expected permission state not reached: '+JSON.stringify(value!));}
+export async function startPermission(f:Awaited<ReturnType<typeof sessionHost>>,source:string=permissionAgent){await writeFile(join(f.directory,'controlled-agent.mjs'),source);const env=await sessionEnvironment(f);const created=await f.command('sessions.create',env.input);if(created.status!==200)throw Error(await created.text());const session=(await created.json()).result;const started=await f.command('sessions.startRun',{sessionId:session.id});if(started.status!==200)throw Error(await started.text());await waitPermission(async()=>await(await f.query()).json(),value=>value.sessions.find((entry:{session:{id:string}})=>entry.session.id===session.id)?.execution.state==='ready');await f.command('sessions.sendText',{sessionId:session.id,text:'Please ask permission'});const pending=await waitPermission(async()=>await(await f.query('interactions.pending')).json(),value=>value.pending.length===1);return{env,session,interaction:pending.pending[0]};}
 export async function permissionWire(directory:string){return(await readFile(join(directory,'permission-wire'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));}

@@ -3,10 +3,10 @@ import { readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionEnvironment, sessionHost } from './fixtures/session-host.js';
 import { negotiatedAgent } from './fixtures/negotiated-agent.js';
+import { waitUntil as eventually } from './fixtures/wait-until.js';
 
 const cleanup:Array<()=>Promise<void>>=[];
 afterEach(async()=>{for(const close of cleanup.splice(0).reverse())await close();});
-async function eventually<T>(read:()=>Promise<T>,accept:(value:T)=>boolean){const until=Date.now()+10000;let value:T;do{value=await read();if(accept(value))return value;await new Promise(resolve=>setTimeout(resolve,2));}while(Date.now()<until);throw Error('Expected state: '+JSON.stringify(value!));}
 async function records(directory:string,name:string){try{return(await readFile(join(directory,name),'utf8')).trim().split('\n').filter(Boolean).map(line=>JSON.parse(line));}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return[];throw error;}}
 /** Files control only this external ACP peer. Native requests and effective modes are recorded independently. */
 function revisionAgent(){return negotiatedAgent()

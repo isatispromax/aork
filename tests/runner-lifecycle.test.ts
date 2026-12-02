@@ -2,21 +2,11 @@ import { afterEach, expect, test } from 'vitest';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionEnvironment, sessionHost } from './fixtures/session-host.js';
+import { waitUntil as eventually } from './fixtures/wait-until.js';
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 type Host = Awaited<ReturnType<typeof sessionHost>>;
-
-async function eventually<T>(inspect: () => Promise<T>, accepted: (value: T) => boolean): Promise<T> {
-  const deadline = Date.now() + 8000;
-  let value: T;
-  do {
-    value = await inspect();
-    if (accepted(value)) return value;
-    await new Promise(resolve => setTimeout(resolve, 20));
-  } while (Date.now() < deadline);
-  throw new Error(`Expected public state was not reached: ${JSON.stringify(value)}`);
-}
 
 async function execution(f: Host, state: string) {
   return eventually(async () => (await (await f.query()).json()).sessions[0]?.execution, value => value?.state === state);

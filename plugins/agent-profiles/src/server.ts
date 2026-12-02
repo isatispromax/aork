@@ -2,47 +2,96 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import semver from 'semver';
-import { AorkError } from '@aork/sdk';
+import { AorkError, isAorkError } from '@aork/sdk';
+import { pickEnvironment, resolveLoginShellEnvironment } from '@aork/sdk/server';
 import type { ServerPluginContext, SyncTransaction } from '@aork/sdk/server';
-import { AGENT_PROVIDER_REGISTRY, AGENT_PROFILES_SERVICE, CREDENTIAL_BROKER, LAUNCH_ENVIRONMENT, PROVIDER_LAUNCH_ENVIRONMENT_NAMES, credentialSchema, detectionSchema, editProfileSchema, overviewSchema, profileInputSchema, profileSchema, providerLaunchEnvironmentPlanSchema, providerMetadataSchema, storeCredentialSchema } from '@aork/contracts/agent';
-import type { AgentLaunchSnapshot, AgentProfile, AgentProfileInput, AgentProvider, AgentProviderRegistry, AgentProfilesService, CredentialBroker, AgentsOverview, LaunchEnvironmentGrant, LaunchEnvironmentService, ProviderLaunchEnvironmentPlan } from '@aork/contracts/agent';
+import { z } from 'zod';
+import { AGENT_PROVIDER_REGISTRY, AGENT_PROFILES_SERVICE, CREDENTIAL_BROKER, LAUNCH_ENVIRONMENT, HOST_LAUNCH_ENVIRONMENT_NAMES, PROVIDER_LAUNCH_ENVIRONMENT_NAMES, credentialSchema, detectionSchema, editProfileSchema, overviewSchema, profileInputSchema, profileSchema, providerLaunchEnvironmentPlanSchema, providerMetadataSchema, storeCredentialSchema } from '@aork/contracts/agent';
+import type { AgentLaunchDescription, AgentLaunchSnapshot, AgentProfile, AgentProfileInput, AgentProfileSnapshot, AgentProvider, AgentProviderRegistry, AgentProfilesService, AuthenticationMethod, CredentialBroker, AgentsOverview, LaunchEnvironmentGrant, LaunchEnvironmentService, ProviderLaunchEnvironmentPlan } from '@aork/contracts/agent';
 import { agentRepository } from './persistence/repository.js';
 import { credentialCipher, loadMasterKey } from './credentials.js';
 export { persistence } from './persistence/repository.js';
+export const installAdapterSchema = z.object({ providerId: z.string().regex(/^[a-z][a-z0-9.-]*$/).max(100) }).strict();
+const installTimeoutMilliseconds = 10 * 60 * 1000;
+/** Discovery reads the login shell's PATH and runs the program's own version command. */
+const detectionTimeoutMilliseconds = 8000;
+const loginObservationTimeoutMilliseconds = 3000;
 function frozen<T>(value: T): T { if (value && typeof value === 'object') { for (const child of Object.values(value)) frozen(child); Object.freeze(value); } return value; }
+function validLaunch(value: unknown): value is AgentLaunchDescription {
+  const launch = value as Partial<AgentLaunchDescription> | undefined;
+  return Boolean(launch && launch.protocol === 'acp-stdio' && typeof launch.executable === 'string' && launch.executable.length > 0 && !launch.executable.includes('\0') && Array.isArray(launch.arguments) && launch.arguments.every(argument => typeof argument === 'string' && !argument.includes('\0')));
+}
+function within<T>(work: Promise<T> | T, milliseconds: number, fallback: (error: unknown) => T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([Promise.resolve(work), new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('timeout')), milliseconds); })]).catch(error => fallback(error)).finally(() => { if (timer) clearTimeout(timer); });
+}
+/** The authentication a Profile gets when a Principal picked the Agent type alone: the method
+ * the Provider names as its default, else the account's own login first, then a login inside the
+ * Profile's directory, then none. A manual key is never chosen for someone: it needs a credential
+ * that only that person can store. */
+function implicitAuthentication(provider: AgentProvider): AuthenticationMethod {
+  const declared = provider.defaultAuthentication;
+  const method = declared !== undefined && provider.authentication.includes(declared) ? declared
+    : (['host-login', 'native-oauth', 'none'] as const).find(candidate => provider.authentication.includes(candidate)) ?? provider.authentication[0]!;
+  if (method === 'api-key') throw new AorkError('PROVIDER_AUTH_UNSUPPORTED', `${provider.label} 只支持手动 API 凭据；请为它保存一个选择凭据的配置`, 409);
+  return method;
+}
 export async function activate(context: ServerPluginContext) {
   const repository = agentRepository(context.repository);
   const key = await loadMasterKey(context.config.masterKeyFile); const cipher = credentialCipher(key);
   context.effect(() => () => { key?.fill(0); });
   const providers = new Map<string, AgentProvider>();
   const providerOwners = new Map<string, import('@aork/sdk/server').OwnerDescriptor>();
-  function validatedPlan(provider: Pick<AgentProvider,'id'|'launchEnvironment'>, method: 'api-key' | 'native-oauth'): ProviderLaunchEnvironmentPlan | undefined {
-    const plan = provider.launchEnvironment?.[method];
+  // Provider programs being fetched, by the Plugin that fetches them. A Plugin change waits for them.
+  const installs = new Map<AbortController, string>();
+  function validatedPlan(provider: Pick<AgentProvider,'id'|'launchEnvironment'>, method: AuthenticationMethod): ProviderLaunchEnvironmentPlan | undefined {
+    const plan = provider.launchEnvironment?.[method as 'api-key' | 'native-oauth' | 'host-login'];
     if (!plan) return undefined;
     let parsed: ProviderLaunchEnvironmentPlan;
     try { parsed = providerLaunchEnvironmentPlanSchema.parse(structuredClone(plan)); } catch { throw new AorkError('PROVIDER_INVALID', 'Provider launch environment plan is invalid'); }
     const allowed = new Set<string>(PROVIDER_LAUNCH_ENVIRONMENT_NAMES);
     for (const name of [...Object.keys(parsed.fixed), ...parsed.stateDirectoryNames, ...(parsed.credentialName ? [parsed.credentialName] : [])]) if (!allowed.has(name)) throw new AorkError('PROVIDER_INVALID', `Provider launch environment name ${name} is outside the fixed allowlist`);
     if (method === 'api-key' && !parsed.credentialName) throw new AorkError('PROVIDER_INVALID', 'API-key launch environments must declare their credential injection name');
-    if (method === 'native-oauth' && parsed.credentialName) throw new AorkError('PROVIDER_INVALID', 'Native OAuth launch environments must not inject a manual credential');
+    if (method !== 'api-key' && parsed.credentialName) throw new AorkError('PROVIDER_INVALID', `${method} launch environments must not inject a manual credential`);
     return frozen(parsed);
   }
   const register = (provider: AgentProvider, owner:import('@aork/sdk/server').OwnerDescriptor) => {
       context.verifyOwner(owner);
-      const metadata = providerMetadataSchema.parse({ id: provider.id, label: provider.label, version: provider.version, parameters: provider.parameters, authentication: provider.authentication });
-      if (!semver.valid(metadata.version) || typeof provider.parseParameters !== 'function' || typeof provider.detect !== 'function' || (provider.inspectNativeSession!==undefined&&typeof provider.inspectNativeSession!=='function') || (provider.observeNativeLogin!==undefined&&typeof provider.observeNativeLogin!=='function')) throw new AorkError('PROVIDER_INVALID', 'Provider definition is invalid');
-      if (provider.launch?.protocol !== 'acp-stdio' || typeof provider.launch.executable !== 'string' || !provider.launch.executable || !Array.isArray(provider.launch.arguments) || provider.launch.arguments.some(value => typeof value !== 'string')) throw new AorkError('PROVIDER_INVALID', 'Provider must declare a fixed server-owned ACP launch description');
+      const metadata = providerMetadataSchema.parse({ id: provider.id, label: provider.label, version: provider.version, authentication: provider.authentication, parameters: provider.parameters, ...(provider.defaultAuthentication !== undefined ? { defaultAuthentication: provider.defaultAuthentication } : {}), ...(provider.description !== undefined ? { description: provider.description } : {}), ...(provider.install !== undefined ? { install: provider.install } : {}), ...(provider.login !== undefined ? { login: provider.login } : {}) });
+      if (!semver.valid(metadata.version) || typeof provider.parseParameters !== 'function' || typeof provider.detect !== 'function' || (provider.inspectNativeSession!==undefined&&typeof provider.inspectNativeSession!=='function') || (provider.observeNativeLogin!==undefined&&typeof provider.observeNativeLogin!=='function') || (provider.observeHostLogin!==undefined&&typeof provider.observeHostLogin!=='function') || (provider.resolveLaunch!==undefined&&typeof provider.resolveLaunch!=='function') || (provider.installProgram!==undefined&&typeof provider.installProgram!=='function')) throw new AorkError('PROVIDER_INVALID', 'Provider definition is invalid');
+      if (provider.launch !== undefined && !validLaunch(provider.launch)) throw new AorkError('PROVIDER_INVALID', 'Provider must declare a fixed server-owned ACP launch description');
+      if (provider.launch === undefined && provider.resolveLaunch === undefined) throw new AorkError('PROVIDER_INVALID', 'Provider must declare a launch description or resolve one');
+      if (metadata.defaultAuthentication !== undefined && !metadata.authentication.includes(metadata.defaultAuthentication)) throw new AorkError('PROVIDER_INVALID', 'The default authentication must be one the Provider supports');
       if (provider.launchEnvironment !== undefined && (!provider.launchEnvironment || typeof provider.launchEnvironment !== 'object' || Array.isArray(provider.launchEnvironment))) throw new AorkError('PROVIDER_INVALID', 'Provider launch environment plans are invalid');
-      const plans: Partial<Record<'api-key' | 'native-oauth', ProviderLaunchEnvironmentPlan>> = {};
-      if (provider.launchEnvironment) for (const method of ['api-key', 'native-oauth'] as const) { const plan = validatedPlan(provider, method); if (plan) plans[method] = plan; }
+      const plans: Partial<Record<'api-key' | 'native-oauth' | 'host-login', ProviderLaunchEnvironmentPlan>> = {};
+      if (provider.launchEnvironment) for (const method of ['api-key', 'native-oauth', 'host-login'] as const) { const plan = validatedPlan(provider, method); if (plan) plans[method] = plan; }
       if (providers.has(metadata.id)) throw new AorkError('PROVIDER_CONFLICT', 'Provider ID is already registered', 409);
-      const registered = frozen({ ...metadata, launch: structuredClone(provider.launch), ...(Object.keys(plans).length ? { launchEnvironment: plans } : {}), parseParameters: provider.parseParameters.bind(provider), detect: provider.detect.bind(provider), ...(provider.inspectNativeSession?{inspectNativeSession:provider.inspectNativeSession.bind(provider)}:{}), ...(provider.observeNativeLogin?{observeNativeLogin:provider.observeNativeLogin.bind(provider)}:{}) }); providers.set(metadata.id, registered); providerOwners.set(metadata.id, owner);
+      const registered = frozen({ ...metadata, ...(provider.launch === undefined ? {} : { launch: structuredClone(provider.launch) }), ...(Object.keys(plans).length ? { launchEnvironment: plans } : {}), parseParameters: provider.parseParameters.bind(provider), detect: provider.detect.bind(provider), ...(provider.resolveLaunch?{resolveLaunch:provider.resolveLaunch.bind(provider)}:{}), ...(provider.installProgram?{installProgram:provider.installProgram.bind(provider)}:{}), ...(provider.inspectNativeSession?{inspectNativeSession:provider.inspectNativeSession.bind(provider)}:{}), ...(provider.observeNativeLogin?{observeNativeLogin:provider.observeNativeLogin.bind(provider)}:{}), ...(provider.observeHostLogin?{observeHostLogin:provider.observeHostLogin.bind(provider)}:{}) }); providers.set(metadata.id, registered); providerOwners.set(metadata.id, owner);
       return () => { if (providers.get(metadata.id) === registered) { providers.delete(metadata.id); providerOwners.delete(metadata.id); } };
     };
   const registry:Omit<AgentProviderRegistry,'register'>={
     owner(id) {const owner=providerOwners.get(id);if(!owner)throw new AorkError('PROVIDER_UNAVAILABLE','Agent Provider is unavailable',409);context.verifyOwner(owner);return Object.freeze({pluginId:owner.pluginId,version:owner.version});},
     get: id => providers.get(id), list: () => [...providers.values()].sort((a, b) => a.id.localeCompare(b.id)),
   };
+  async function detectProvider(provider: AgentProvider, signal?: AbortSignal): Promise<z.infer<typeof detectionSchema>> {
+    const controller = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const linked = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+      return detectionSchema.parse(await Promise.race([
+        Promise.resolve().then(() => provider.detect({ signal: linked })),
+        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { controller.abort(); reject(new Error('Provider detection timed out')); }, detectionTimeoutMilliseconds); }),
+      ]));
+    } catch { return { status: 'unavailable', reason: 'provider-failed' }; }
+    finally { if (timer) clearTimeout(timer); controller.abort(); }
+  }
+  function described(provider: AgentProvider, detection: z.infer<typeof detectionSchema>, hostLogin?: 'observed' | 'absent' | 'unknown') {
+    return { ...providerMetadataSchema.parse({ id: provider.id, label: provider.label, version: provider.version, authentication: provider.authentication, parameters: provider.parameters, ...(provider.defaultAuthentication !== undefined ? { defaultAuthentication: provider.defaultAuthentication } : {}), ...(provider.description !== undefined ? { description: provider.description } : {}), ...(provider.install !== undefined ? { install: provider.install } : {}), ...(provider.login !== undefined ? { login: provider.login } : {}), ...(hostLogin !== undefined ? { hostLogin } : {}) }), detection };
+  }
+  /** The command a maintainer runs to sign in for one authentication method, or a fixed fallback. */
+  function signInHint(provider: AgentProvider, method: AuthenticationMethod, stateDirectory?: string): string {
+    const command = provider.login?.find(entry => entry.authentication === method)?.command.join(' ').replaceAll('{stateDirectory}', stateDirectory ?? '');
+    return command ? `请先在服务器上运行：${command}` : `请先在服务器上完成 ${provider.label} 登录`;
+  }
   const broker: CredentialBroker = {
     resolveApiKey(reference, providerId, transaction) {
       const row = repository.credential(reference, transaction);
@@ -51,24 +100,54 @@ export async function activate(context: ServerPluginContext) {
     },
   };
   const launchBindings=new WeakMap<object,{provider:AgentProvider;owner:import('@aork/sdk/server').OwnerDescriptor;plan?:ProviderLaunchEnvironmentPlan;profile:AgentProfile}>();
+  const profileEvents = { 'agents.profileCreated': { version: 1, payload: profileSchema }, 'agents.profileEdited': { version: 1, payload: profileSchema } } as const;
+  // One default Profile per Agent type; a second request made while the first prepares waits for it.
+  const defaults = new Map<string, Promise<AgentProfileSnapshot>>();
   const service: AgentProfilesService = {
+    async ensureDefault(providerId, principal) {
+      const existing = repository.profiles().find(profile => profile.origin === 'default' && profile.providerId === providerId);
+      if (existing) return service.snapshot(existing.id);
+      let task = defaults.get(providerId);
+      if (!task) {
+        task = (async () => {
+          const provider = registry.get(providerId); if (!provider) throw new AorkError('PROVIDER_UNAVAILABLE','Choose a registered Agent Provider',409);
+          const profile = await prepareProfile({ name: provider.label, providerId, parameters: provider.parseParameters({}), versionRequirement: '*', authentication: implicitAuthentication(provider), credentialRef: null }, undefined, 'default');
+          // The directory was prepared outside any transaction; a Profile that landed meanwhile is the default.
+          const landed = repository.profiles().find(candidate => candidate.origin === 'default' && candidate.providerId === providerId && candidate.id !== profile.id);
+          if (landed) return service.snapshot(landed.id);
+          context.transactions.run(tx=>{repository.insertProfile(tx,profile);context.publishEvents(tx,principal,[{type:'agents.profileCreated',version:1,entityId:profile.id,payload:profile}],profileEvents);});
+          return service.snapshot(profile.id);
+        })().finally(() => { defaults.delete(providerId); });
+        defaults.set(providerId, task);
+      }
+      return task;
+    },
     async prepareLaunch(selection) {
       const profile=service.snapshot(selection.id); const provider=registry.get(profile.providerId)!;
       if(profile.revision!==selection.revision||profile.providerDefinitionVersion!==selection.providerDefinitionVersion)throw new AorkError('PROFILE_REVISION_CHANGED','Saved Session configuration changed. Create a Session with the current Profile explicitly.',409);
-      // Providers without a declared plan for the Profile's authentication method
-      // stay unlaunchable; 'none' uses only the Runtime base environment.
+      // Providers without a declared plan for the Profile's authentication method stay
+      // unlaunchable, except that no credentials at all ('none', and an account's own login)
+      // need only the Runtime's host environment.
       const plan=profile.authentication==='none'?undefined:provider.launchEnvironment?.[profile.authentication];
-      if(profile.authentication!=='none'&&!plan)throw new AorkError('PROVIDER_LAUNCH_AUTH_UNSUPPORTED','This Provider needs its explicit credential injection or native authentication integration before it can run',409);
+      if(profile.authentication!=='none'&&profile.authentication!=='host-login'&&!plan)throw new AorkError('PROVIDER_LAUNCH_AUTH_UNSUPPORTED','This Provider needs its explicit credential injection or native authentication integration before it can run',409);
       if(profile.authentication==='api-key'){try{broker.resolveApiKey(profile.credentialRef!,profile.providerId);}catch(error){if(error instanceof AorkError)throw error;throw new AorkError('CREDENTIAL_UNREADABLE','The Profile credential cannot be resolved for launch',503);}}
       if(!(await validDirectory(profile.stateDirectory)))throw new AorkError('AGENT_STATE_DIRECTORY_INVALID','Native state directory is unavailable',409);
       if(plan?.homeChildDirectory){const homeDirectory=join(profile.stateDirectory,plan.homeChildDirectory);try{await mkdir(homeDirectory,{recursive:true,mode:0o700});if(!(await validDirectory(homeDirectory)))throw new Error('Home directory unavailable');}catch{throw new AorkError('AGENT_STATE_DIRECTORY_INVALID','Agent state needs an owner-only, unredirected server directory',503);}}
       const controller=new AbortController(); let timer:ReturnType<typeof setTimeout>|undefined;
-      try {const detection=detectionSchema.parse(await Promise.race([Promise.resolve().then(()=>provider.detect({signal:controller.signal})),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new AorkError('PROVIDER_UNAVAILABLE','Provider detection did not finish',409));},2000);})]));
-        if(detection.status!=='available'||!semver.satisfies(detection.version,profile.versionRequirement))throw new AorkError('PROVIDER_UNAVAILABLE','Provider binary is unavailable or outside the saved version range',409);
+      try {const detection=detectionSchema.parse(await Promise.race([Promise.resolve().then(()=>provider.detect({signal:controller.signal})),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new AorkError('PROVIDER_UNAVAILABLE','Provider detection did not finish',409));},detectionTimeoutMilliseconds);})]));
+        if(detection.status!=='available'||!semver.satisfies(detection.version,profile.versionRequirement))throw new AorkError('PROVIDER_UNAVAILABLE',detection.status==='unavailable'&&detection.reason==='adapter-missing'?`${provider.label} 的 ACP 适配器未安装；请在 Agent 设置中安装`:'Provider binary is unavailable or outside the saved version range',409);
         if(!(await validDirectory(profile.stateDirectory)))throw new AorkError('AGENT_STATE_DIRECTORY_INVALID','Native state directory changed during launch validation',409);
+        // The program is looked up on the execution host now and frozen with the Run: a later
+        // install or PATH change never redirects a Run that was already accepted.
+        const launch=provider.resolveLaunch
+          ? await within(provider.resolveLaunch({parameters:profile.parameters,environment:pickEnvironment(await resolveLoginShellEnvironment(),HOST_LAUNCH_ENVIRONMENT_NAMES),signal:controller.signal}),detectionTimeoutMilliseconds,error=>{if(isAorkError(error))throw error;throw new AorkError('PROVIDER_UNAVAILABLE','Provider launch validation failed',409);})
+          : structuredClone(provider.launch!);
+        if(!validLaunch(launch))throw new AorkError('PROVIDER_INVALID','Provider resolved an invalid launch description',409);
+        if(profile.authentication==='host-login'&&provider.observeHostLogin&&await within(provider.observeHostLogin(),loginObservationTimeoutMilliseconds,()=> 'unknown' as const)==='absent')throw new AorkError('NATIVE_AUTHENTICATION_REQUIRED',`${provider.label}：服务器账号尚未登录。${signInHint(provider,'host-login')}`,409);
+        if(profile.authentication==='native-oauth'&&provider.observeNativeLogin&&await within(provider.observeNativeLogin({stateDirectory:profile.stateDirectory}),loginObservationTimeoutMilliseconds,()=> 'unknown' as const)==='absent')throw new AorkError('NATIVE_AUTHENTICATION_REQUIRED',`此配置尚未在隔离目录登录 ${provider.label}。${signInHint(provider,'native-oauth',profile.stateDirectory)}`,409);
         const environmentNames=plan?[...new Set([...Object.keys(plan.fixed),...plan.stateDirectoryNames,...(plan.homeChildDirectory?['HOME']:[]),...(plan.credentialName?[plan.credentialName]:[])])].sort():undefined;
-        const snapshot=frozen({profile,providerOwner:registry.owner(profile.providerId),launch:structuredClone(provider.launch),detectedVersion:detection.version,providerDefinitionVersion:provider.version,...(environmentNames?{environmentNames}:{})});launchBindings.set(snapshot,{provider,owner:providerOwners.get(profile.providerId)!,...(plan?{plan}:{}),profile});return snapshot;
-      } catch(error) {if(error instanceof AorkError)throw error;throw new AorkError('PROVIDER_UNAVAILABLE','Provider launch validation failed',409);} finally {if(timer)clearTimeout(timer);controller.abort();}
+        const snapshot=frozen({profile,providerOwner:registry.owner(profile.providerId),launch, detectedVersion:detection.version,providerDefinitionVersion:provider.version,...(environmentNames?{environmentNames}:{})});launchBindings.set(snapshot,{provider,owner:providerOwners.get(profile.providerId)!,...(plan?{plan}:{}),profile});return snapshot;
+      } catch(error) {if(error instanceof AorkError)throw error;throw new AorkError('PROVIDER_UNAVAILABLE','Provider launch validation failed',409);} finally{if(timer)clearTimeout(timer);controller.abort();}
     },
     validateLaunch(snapshot,tx) {const binding=launchBindings.get(snapshot);if(!binding)throw new AorkError('LAUNCH_SNAPSHOT_INVALID','Use an actual prepared launch snapshot',409);context.verifyOwner(binding.owner);const current=service.snapshot(snapshot.profile.id,tx);if(current.revision!==snapshot.profile.revision||current.providerDefinitionVersion!==snapshot.providerDefinitionVersion||providerOwners.get(current.providerId)!==binding.owner||registry.get(current.providerId)!==binding.provider)throw new AorkError('PROFILE_REVISION_CHANGED','The launch configuration changed before acceptance',409);},
     snapshot(id, transaction) {
@@ -121,7 +200,7 @@ export async function activate(context: ServerPluginContext) {
   async function validDirectory(directory: string) {
     try { const facts = await stat(directory); return await realpath(directory) === directory && facts.isDirectory() && (facts.mode & 0o077) === 0 && (!process.getuid || facts.uid === process.getuid()); } catch { return false; }
   }
-  async function prepareProfile(input: AgentProfileInput, existing?: AgentProfile): Promise<AgentProfile> {
+  async function prepareProfile(input: AgentProfileInput, existing?: AgentProfile, origin?: 'default') {
     const provider = registry.get(input.providerId); if (!provider) throw new AorkError('PROVIDER_UNAVAILABLE', 'Choose a registered Agent Provider', 409);
     if (!semver.validRange(input.versionRequirement)) throw new AorkError('PROVIDER_VERSION_INVALID', 'Version requirement must be a valid semantic version range');
     if (!provider.authentication.includes(input.authentication)) throw new AorkError('PROVIDER_AUTH_UNSUPPORTED', 'Provider does not support this authentication method');
@@ -146,10 +225,11 @@ export async function activate(context: ServerPluginContext) {
       await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
       if (!(await validDirectory(stateDirectory))) throw new Error('State directory unavailable');
     } catch { throw new AorkError('AGENT_STATE_DIRECTORY_INVALID', 'Agent state needs an owner-only, unredirected server directory', 503); }
-    return profileSchema.parse({ ...input, parameters, id, revision: (existing?.revision ?? 0) + 1, stateDirectory });
+    return profileSchema.parse({ ...input, parameters, id, revision: (existing?.revision ?? 0) + 1, stateDirectory, ...(origin ? { origin } : {}) });
   }
-  function credentialStatus(profile: Pick<AgentProfile, 'authentication' | 'credentialRef' | 'providerId'>, nativeLogin: 'observed' | 'absent' | 'unknown' = 'unknown'): AgentsOverview['profiles'][number]['credentialStatus'] {
+  function credentialStatus(profile: Pick<AgentProfile, 'authentication' | 'credentialRef' | 'providerId'>, nativeLogin: 'observed' | 'absent' | 'unknown' = 'unknown', hostLogin: 'observed' | 'absent' | 'unknown' = 'unknown'): AgentsOverview['profiles'][number]['credentialStatus'] {
     if (profile.authentication === 'none') return 'not-required';
+    if (profile.authentication === 'host-login') return hostLogin === 'observed' ? 'host-login-observed' : hostLogin === 'absent' ? 'host-login-absent' : 'native-directory-only';
     if (profile.authentication === 'native-oauth') return nativeLogin === 'observed' ? 'native-login-metadata' : 'native-directory-only';
     const row = profile.credentialRef ? repository.credential(profile.credentialRef) : undefined;
     if (!row || row.credential.providerId !== profile.providerId) return 'missing-reference';
@@ -157,39 +237,52 @@ export async function activate(context: ServerPluginContext) {
     try { broker.resolveApiKey(row.credential.id, profile.providerId); return 'ready'; } catch { return 'unreadable'; }
   }
   context.query('agents.overview', { access: 'authenticated', async execute() {
+    const saved = repository.profiles();
     const detected = await Promise.all(registry.list().map(async provider => {
-      let detection: ReturnType<typeof detectionSchema.parse>;
-      const controller = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const value = await Promise.race([
-          Promise.resolve().then(() => provider.detect({ signal: controller.signal })),
-          new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { controller.abort(); reject(new Error('Provider detection timed out')); }, 2000); }),
-        ]);
-        detection = detectionSchema.parse(value);
-      } catch { detection = { status: 'unavailable', reason: 'provider-failed' }; }
-      finally { if (timer) clearTimeout(timer); controller.abort(); }
-      return { ...providerMetadataSchema.parse({ id: provider.id, label: provider.label, version: provider.version, authentication: provider.authentication, parameters: provider.parameters }), detection };
+      // A type that auto-creates its default Profile with the account's own login — no parameters,
+      // default authentication host-login — is observed at the Provider level while no host-login
+      // Profile of it is saved yet; once one is saved, that Profile's own row carries the same
+      // observation. Failures fall back to 'unknown' and never fail the overview.
+      const observe = provider.observeHostLogin && provider.parameters.length === 0 && provider.defaultAuthentication === 'host-login' && !saved.some(profile => profile.providerId === provider.id && profile.authentication === 'host-login');
+      const [detection, hostLogin] = await Promise.all([
+        detectProvider(provider),
+        observe ? within(Promise.resolve().then(() => provider.observeHostLogin!()), loginObservationTimeoutMilliseconds, () => 'unknown' as const) : Promise.resolve(undefined),
+      ]);
+      return described(provider, detection, hostLogin);
     }));
-    const profiles = await Promise.all(repository.profiles().map(async profile => {
+    const profiles = await Promise.all(saved.map(async profile => {
       const provider = detected.find(candidate => candidate.id === profile.providerId);
       // Mere directory existence is never login proof; only Provider-owned,
-      // metadata-only observation can mark local login metadata as observed.
-      let nativeLogin: 'observed' | 'absent' | 'unknown' = 'unknown';
+      // metadata-only observation can mark a login as observed.
+      let nativeLogin: 'observed' | 'absent' | 'unknown' = 'unknown'; let hostLogin: 'observed' | 'absent' | 'unknown' = 'unknown';
       const registered = registry.get(profile.providerId);
-      if (registered?.observeNativeLogin && profile.authentication === 'native-oauth') {
-        const controller = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined;
-        try { nativeLogin = await Promise.race([Promise.resolve().then(() => registered.observeNativeLogin!({ stateDirectory: profile.stateDirectory })), new Promise<'unknown'>(resolve => { timer = setTimeout(() => { controller.abort(); resolve('unknown'); }, 2000); })]); }
-        catch { nativeLogin = 'unknown'; }
-        finally { if (timer) clearTimeout(timer); controller.abort(); }
-      }
-      const credential = credentialStatus(profile, nativeLogin);
-      let reason: AgentsOverview['profiles'][number]['reason'] = !provider ? 'provider-missing' : provider.detection.status === 'unavailable' ? provider.detection.reason : !semver.satisfies(provider.detection.version, profile.versionRequirement) ? 'unsupported-version' : !['ready', 'not-required', 'native-directory-only', 'native-login-metadata'].includes(credential) ? 'credential-unavailable' : null;
+      if (registered?.observeNativeLogin && profile.authentication === 'native-oauth') nativeLogin = await within(registered.observeNativeLogin({ stateDirectory: profile.stateDirectory }), loginObservationTimeoutMilliseconds, () => 'unknown');
+      if (registered?.observeHostLogin && profile.authentication === 'host-login') hostLogin = await within(registered.observeHostLogin(), loginObservationTimeoutMilliseconds, () => 'unknown');
+      const credential = credentialStatus(profile, nativeLogin, hostLogin);
+      let reason: AgentsOverview['profiles'][number]['reason'] = !provider ? 'provider-missing' : provider.detection.status === 'unavailable' ? provider.detection.reason : !semver.satisfies(provider.detection.version, profile.versionRequirement) ? 'unsupported-version' : profile.authentication !== 'host-login' && !['ready', 'not-required', 'native-directory-only', 'native-login-metadata'].includes(credential) ? 'credential-unavailable' : null;
+      // A login the account has not made yet is a distinct, actionable state: it names the sign-in command.
       if (!reason && profile.authentication === 'native-oauth' && nativeLogin !== 'observed') reason = 'native-authentication-required';
+      if (!reason && profile.authentication === 'host-login' && hostLogin !== 'observed') reason = 'native-authentication-required';
       if (!reason && !(await validDirectory(profile.stateDirectory))) reason = 'state-directory-unavailable';
       return { profile, availability: reason ? 'unavailable' : 'available', reason, credentialStatus: credential };
     }));
     return overviewSchema.parse({ providers: detected, profiles, credentials: repository.credentials().map(credential => ({ ...credential, status: credentialStatus({ authentication: 'api-key', providerId: credential.providerId, credentialRef: credential.id }) })), credentialStorage: { status: cipher.available ? 'ready' : 'missing-key', message: cipher.available ? 'Manual credentials use encrypted storage; readiness means local decryption only, not verified remote authentication. Native OAuth files use owner-only directory protection.' : 'Manual credentials require a separately configured, owner-only 32-byte master key file. Native OAuth files use directory protection only.' } });
   } });
+  // Fetching a Provider's program is explicit maintainer work outside any transaction: nothing
+  // durable changes, and a Plugin change that touches the fetching Plugin waits for it.
+  context.command('agents.installAdapter', { access: 'authenticated', async execute(payload) {
+    const { providerId } = installAdapterSchema.parse(payload);
+    const provider = registry.get(providerId);
+    if (!provider?.installProgram) throw new AorkError('ADAPTER_INSTALL_UNSUPPORTED', provider ? `${provider.label} 不支持自动安装；请按其说明在服务器上安装` : 'Agent Provider is not registered', 409);
+    const owner = providerOwners.get(providerId)!;
+    const controller = new AbortController(); installs.set(controller, owner.pluginId);
+    const timer = setTimeout(() => controller.abort(), installTimeoutMilliseconds);
+    try { await provider.installProgram({ signal: controller.signal }); }
+    catch (error) { if (isAorkError(error)) throw error; throw new AorkError('ADAPTER_INSTALL_FAILED', `${provider.label} 的适配器安装失败；请检查服务器网络与 npm 后重试`, 503); }
+    finally { clearTimeout(timer); installs.delete(controller); }
+    return described(provider, await detectProvider(provider));
+  } });
+  context.lifecycleGuard({ acquireChange(affected) { return { state: [...installs.values()].some(pluginId => affected.includes(pluginId)) ? 'busy' : 'idle', release() { /* an install holds nothing a release could end */ } }; } });
   context.durableCommand('agents.storeCredential', {
     version: 1, payload: storeCredentialSchema, result: credentialSchema, events: { 'agents.credentialStored': { version: 1, payload: credentialSchema } },
     prepare(payload) {
@@ -203,12 +296,12 @@ export async function activate(context: ServerPluginContext) {
     },
   });
   context.durableCommand('agents.createProfile', {
-    version: 1, payload: profileInputSchema, result: profileSchema, events: { 'agents.profileCreated': { version: 1, payload: profileSchema } },
+    version: 1, payload: profileInputSchema, result: profileSchema, events: profileEvents,
     prepare: payload => prepareProfile(payload),
     execute(_payload, profile, transaction) { repository.insertProfile(transaction, profile); return { result: profile, events: [{ type: 'agents.profileCreated', version: 1, entityId: profile.id, payload: profile }] }; },
   });
   context.durableCommand('agents.editProfile', {
-    version: 1, payload: editProfileSchema, result: profileSchema, events: { 'agents.profileEdited': { version: 1, payload: profileSchema } },
+    version: 1, payload: editProfileSchema, result: profileSchema, events: profileEvents,
     prepare(payload) {
       const existing = repository.profile(payload.id); if (!existing) throw new AorkError('PROFILE_UNAVAILABLE', 'Agent Profile is unavailable', 404);
       if (existing.revision !== payload.expectedRevision) throw new AorkError('PROFILE_REVISION_CONFLICT', 'Agent Profile changed; reload before editing', 409);

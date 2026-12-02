@@ -15,7 +15,7 @@ test('native form constraints remain repairable until one accepted response reac
     const pending = await waitInput(async () => await (await f.query('interactions.inputPending')).json(), value => value.pending.length === 1);
     const input = pending.pending[0];
     expect(input).toMatchObject({ kind: 'structured', title: 'Plan the research', source: { method: 'elicitation/create', providerId: 'session.test', toolCallId: 'research-1' }, requestedSchema: formRequest.requestedSchema, state: 'pending' });
-    expect((await inputWire(env.workspace.directory)).find(value => value.method === 'initialize').params.clientCapabilities).toEqual({ elicitation: { form: {} } });
+    expect((await inputWire(env.workspace.directory)).find(value => value.method === 'initialize').params.clientCapabilities).toEqual({ elicitation: { form: {} }, fs: { readTextFile: false, writeTextFile: false }, terminal: false, subagents: {} });
     for (const content of [{ ...answer, topic: 'x' }, { ...answer, style: 'invented' }, { ...answer, count: 2.5 }, { ...answer, count: 8 }, { ...answer, extra: 'authority' }])
         expect((await f.command('interactions.submit', { interactionId: input.id, action: 'accept', content })).status).toBe(400);
     expect((await (await f.query('interactions.inputPending')).json()).pending).toHaveLength(1);
@@ -220,4 +220,44 @@ export function activate(context) {
     expect((await inputWire(env.workspace.directory)).filter(value => value.id === 0 && value.result?.action === 'accept')).toHaveLength(0);
     await f.restart();
     expect(await (await f.query('interactions.inputHistory')).json()).toEqual(history);
+});
+
+test('a titled single choice and a multi-choice field are accepted, answered and delivered as the Agent asked', async () => {
+    const requestedSchema = {
+        type: 'object',
+        properties: {
+            mode: { type: 'string', title: '方式', oneOf: [{ const: 'chip', title: '芯片菜单', description: '工具栏里一个芯片' }, { const: 'tabs', title: '标签页' }] },
+            tags: { type: 'array', title: '标签', minItems: 1, maxItems: 2, items: { anyOf: [{ const: 'a', title: 'A' }, { const: 'b', title: 'B' }] } },
+            other: { type: 'string', title: '其他' },
+        },
+        required: ['mode', 'tags'],
+    };
+    const { f, env, input } = await openInput(structuredAgent({ ...formRequest, requestedSchema }));
+    expect(input.requestedSchema).toMatchObject({
+        properties: {
+            mode: { oneOf: [{ const: 'chip', title: '芯片菜单' }, { const: 'tabs', title: '标签页' }] },
+            tags: { type: 'array', minItems: 1, maxItems: 2, items: { anyOf: [{ const: 'a', title: 'A' }, { const: 'b', title: 'B' }] } },
+        },
+    });
+    // A constant the Agent did not offer, a repeated item, too many items and none at all are refused.
+    for (const content of [{ mode: 'invented', tags: ['a'] }, { mode: 'chip', tags: ['a', 'a'] }, { mode: 'chip', tags: ['a', 'b', 'a'] }, { mode: 'chip', tags: ['c'] }, { mode: 'chip', tags: [] }])
+        expect((await f.command('interactions.submit', { interactionId: input.id, action: 'accept', content })).status).toBe(400);
+    expect((await (await f.query('interactions.inputPending')).json()).pending).toHaveLength(1);
+    const content = { mode: 'chip', tags: ['a', 'b'], other: '也可以做成斜杠命令' };
+    expect((await f.command('interactions.submit', { interactionId: input.id, action: 'accept', content })).status).toBe(200);
+    await waitInput(() => inputWire(env.workspace.directory), value => value.some(item => item.result?.action === 'accept'));
+    expect((await inputWire(env.workspace.directory)).filter(value => value.id === 0 && value.result)).toEqual([{ jsonrpc: '2.0', id: 0, result: { action: 'accept', content } }]);
+});
+
+test('a question whose options carry option-level _meta and unknown keys is admitted, and the persisted schema keeps only const, title and description', async () => {
+    const requestedSchema = {
+        type: 'object',
+        properties: { mode: { type: 'string', title: '方式', oneOf: [{ const: 'chip', title: '芯片菜单', description: '工具栏里一个芯片', _meta: { preview: '一个预览' }, order: 2 }, { const: 'tabs', title: '标签页', _meta: null }] } },
+        required: ['mode'],
+    };
+    const { f, env, input } = await openInput(structuredAgent({ ...formRequest, requestedSchema }));
+    expect(input.requestedSchema.properties.mode.oneOf).toEqual([{ const: 'chip', title: '芯片菜单', description: '工具栏里一个芯片' }, { const: 'tabs', title: '标签页' }]);
+    expect(JSON.stringify(input.requestedSchema)).not.toContain('preview');
+    expect((await f.command('interactions.submit', { interactionId: input.id, action: 'accept', content: { mode: 'chip' } })).status).toBe(200);
+    await waitInput(() => inputWire(env.workspace.directory), value => value.some(item => item.result?.action === 'accept'));
 });

@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'vitest';
 import { writeFile, readFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionEnvironment, sessionHost } from './fixtures/session-host.js';
+import { waitUntil as waitFor } from './fixtures/wait-until.js';
 const cleanup:Array<()=>Promise<void>>=[];
 afterEach(async()=>{for(const close of cleanup.splice(0).reverse())await close();});
 const agent=`import {createInterface} from 'node:readline';import {appendFileSync} from 'node:fs';
@@ -11,7 +12,6 @@ createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line)
 if(r.method==='initialize')send({id:r.id,result:{protocolVersion:1,agentCapabilities:{},authMethods:[]}});
 if(r.method==='session/new')send({id:r.id,result:{sessionId:'native-turn'}});
 if(r.method==='session/prompt'){send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Hello 🌏'}}}});send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call',toolCallId:'display-only',title:'Read notes',status:'in_progress',kind:'read'}}});send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call_update',toolCallId:'display-only',status:'completed'}}});send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:' — saved'}}}});send({id:r.id,result:{stopReason:'end_turn'}});}});`;
-async function waitFor<T>(read:()=>Promise<T>,accept:(value:T)=>boolean){const deadline=Date.now()+10000;let value:T;do{value=await read();if(accept(value))return value;await new Promise(r=>setTimeout(r,20));}while(Date.now()<deadline);throw Error('Expected state not reached: '+JSON.stringify(value!));}
 async function open(source=agent,augment?:Parameters<typeof sessionHost>[1]){const f=await sessionHost(false,augment);cleanup.push(()=>f.close());await writeFile(join(f.directory,'controlled-agent.mjs'),source);const env=await sessionEnvironment(f);const session=(await(await f.command('sessions.create',env.input)).json()).result;const run=(await(await f.command('sessions.startRun',{sessionId:session.id})).json()).result;await waitFor(async()=>await(await f.query()).json(),v=>v.sessions[0]?.execution.state==='ready');return{f,env,session,run};}
 async function timeline(f:Awaited<ReturnType<typeof sessionHost>>,sessionId:string){return await(await fetch(`${f.host.url}/api/resources/sessions.timeline?sessionId=${sessionId}`,{headers:{Cookie:f.cookie}})).json();}
 test('text is accepted once with its whitespace, durable ordered chunks and display-only tools survive refresh and another Turn',async()=>{
@@ -38,6 +38,16 @@ test('pending permission does not block cancel; channels close before semantic c
 });
 test('ordinary Agent questions remain running without creating pending Interactions; cancelling never fabricates completion',async()=>{
  const {f,session}=await open(waitingAgent);const receipt=await(await f.command('sessions.sendText',{sessionId:session.id,text:'wait'})).json();await waitFor(()=>timeline(f,session.id),v=>v.messages?.length===2);const state=await timeline(f,session.id);expect(state.turns[0].state).toBe('running');expect(await(await f.query('interactions.pending')).json()).toEqual({pending:[]});expect((await f.command('sessions.cancelTurn',{turnId:receipt.result.id})).status).toBe(200);expect((await timeline(f,session.id)).turns[0].state).toBe('cancelling');await waitFor(()=>timeline(f,session.id),v=>v.turns[0].state==='cancelled');
+});
+test('a settled Turn records when it ended, an unsettled one carries no end, and both survive a restart',async()=>{
+ const {f,session}=await open(waitingAgent);await f.command('sessions.sendText',{sessionId:session.id,text:'wait'});await waitFor(()=>timeline(f,session.id),v=>v.turns[0]?.state==='running');
+ expect((await timeline(f,session.id)).turns[0].endedAt).toBeUndefined();
+ expect((await f.command('sessions.cancelTurn',{turnId:(await timeline(f,session.id)).turns[0].id})).status).toBe(200);
+ const value=await waitFor(()=>timeline(f,session.id),v=>v.turns[0]?.state==='cancelled');
+ expect(value.turns[0].endedAt).toBeDefined();
+ expect(Date.parse(value.turns[0].endedAt)).toBeGreaterThanOrEqual(Date.parse(value.turns[0].createdAt));
+ expect(await timeline(f,session.id)).toEqual(value);
+ await f.restart();expect((await timeline(f,session.id)).turns[0]).toEqual(value.turns[0]);
 });
 test('lost prompt delivery is unknown before progress and interrupted after attributable Agent progress, with no automatic resend',async()=>{
  for(const progress of [false,true]){const source=waitingAgent.replace("if(last==='permission')",`${progress?'':'if(false)'}if(last==='permission')`).replace("send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'May I read it?'}}}});",progress?"send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Observed progress'}}}});":"").replace("prompt=r;last=r.params.prompt[0].text;","prompt=r;last=r.params.prompt[0].text;setTimeout(()=>process.exit(0),100);");const {f,env,session}=await open(source);const accepted=await(await f.command('sessions.sendText',{sessionId:session.id,text:'disconnect'})).json();const value=await waitFor(()=>timeline(f,session.id),v=>v.turns?.[0]?.state===(progress?'interrupted':'delivery_unknown'));expect(value.turns[0].reason).toBeTruthy();await f.restart();expect((await timeline(f,session.id)).turns[0]).toEqual(value.turns[0]);const requests=(await readFile(join(env.workspace.directory,'turn-wire'),'utf8')).split('\n').filter(Boolean).map(x=>JSON.parse(x));expect(requests.filter(r=>r.method==='session/prompt')).toHaveLength(1);expect(accepted.result.state).toBe('queued');}
@@ -82,6 +92,15 @@ test('bounded ingestion overflow stops only its affected Run and leaves an unrel
 test('reported tool text and actual context usage are retained as display values without executing reports or exposing raw metadata',async()=>{
  const source=agent.replace("toolCallId:'display-only',status:'completed'", "toolCallId:'display-only',status:'completed',content:[{type:'content',content:{type:'text',text:'Read 3 notes'}}],rawInput:{command:'touch reported-tool-must-not-run'},rawOutput:{secret:'private-tool-value'},_meta:{token:'private-meta-value'}").replace("send({id:r.id,result:{stopReason:'end_turn'}});", "send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'usage_update',used:120,size:4096,cost:{amount:0.025,currency:'USD'}}}});send({id:r.id,result:{stopReason:'end_turn'}});");const {f,env,session}=await open(source);await f.command('sessions.sendText',{sessionId:session.id,text:'report'});const value=await waitFor(()=>timeline(f,session.id),v=>v.turns[0]?.state==='completed');expect(value.tools[0].text).toBe('Read 3 notes');expect(value.turns[0].usage).toEqual({used:120,size:4096,cost:{amount:0.025,currency:'USD'}});expect(JSON.stringify(value)).not.toContain('private-tool-value');expect(JSON.stringify(value)).not.toContain('private-meta-value');await expect(readFile(join(env.workspace.directory,'reported-tool-must-not-run'))).rejects.toMatchObject({code:'ENOENT'});
 });
+test('a read tool\'s path input is distilled into a bounded display value while its command key never projects',async()=>{
+ const source=agent.replace("toolCallId:'display-only',title:'Read notes',status:'in_progress',kind:'read'","toolCallId:'display-only',title:'Read notes',status:'in_progress',kind:'read',name:'Read',rawInput:{file_path:'/tmp/notes/契约.md',command:'rm -rf reported-tool-must-not-run'}");const {f,session}=await open(source);await f.command('sessions.sendText',{sessionId:session.id,text:'read'});const value=await waitFor(()=>timeline(f,session.id),v=>v.turns[0]?.state==='completed');expect(value.tools[0].input).toContain('/tmp/notes/契约.md');expect(value.tools[0].input).not.toContain('rm -rf');expect(JSON.stringify(value)).not.toContain('reported-tool-must-not-run');
+});
+test('a command-only tool carries no input display and its command string never reaches the timeline',async()=>{
+ const source=agent.replace("toolCallId:'display-only',status:'completed'","toolCallId:'display-only',status:'completed',rawInput:{command:'touch reported-tool-must-not-run'}");const {f,env,session}=await open(source);await f.command('sessions.sendText',{sessionId:session.id,text:'run'});const value=await waitFor(()=>timeline(f,session.id),v=>v.turns[0]?.state==='completed');expect(value.tools[0].input).toBeUndefined();expect(JSON.stringify(value)).not.toContain('reported-tool-must-not-run');await expect(readFile(join(env.workspace.directory,'reported-tool-must-not-run'))).rejects.toMatchObject({code:'ENOENT'});
+});
+test('a long path input clips inside the display bound instead of dumping the raw value',async()=>{
+ const source=agent.replace("toolCallId:'display-only',title:'Read notes',status:'in_progress',kind:'read'",`toolCallId:'display-only',title:'Read notes',status:'in_progress',kind:'read',rawInput:{file_path:${JSON.stringify('/very/'.repeat(400)+'研'.repeat(3000))}}`);const {f,session}=await open(source);await f.command('sessions.sendText',{sessionId:session.id,text:'clip'});const value=await waitFor(()=>timeline(f,session.id),v=>v.turns[0]?.state==='completed');expect(value.tools[0].input!.length).toBeLessThanOrEqual(400);expect(value.tools[0].input!.startsWith('file_path: /very/')).toBe(true);expect(value.tools[0].input).not.toContain('研');
+});
 test('simultaneous distinct inputs queue behind one active prompt and concurrent identical retries share the original receipt',async()=>{
  const {f,env,session}=await open(waitingAgent);const first={sessionId:session.id,text:'first'};const second={sessionId:session.id,text:'second'};const firstId=crypto.randomUUID();const secondId=crypto.randomUUID();const responses=await Promise.all([f.command('sessions.sendText',first,firstId),f.command('sessions.sendText',second,secondId)]);expect(responses.map(r=>r.status).sort()).toEqual([200,200]);const index=responses[0]!.status===200?0:1;const original=await responses[index]!.json();const payload=index===0?first:second;const id=index===0?firstId:secondId;const retries=await Promise.all([f.command('sessions.sendText',payload,id),f.command('sessions.sendText',payload,id)]);expect(await retries[0]!.json()).toEqual(original);expect(await retries[1]!.json()).toEqual(original);await waitFor(()=>timeline(f,session.id),v=>v.turns[0]?.state==='running');expect((await readFile(join(env.workspace.directory,'turn-wire'),'utf8')).match(/session\/prompt/g)).toHaveLength(1);
 });
@@ -94,3 +113,331 @@ test('control RPC floods with an unread response pipe stop their affected connec
 test('Runtime-disabled restart keeps attempted delivery uncertain when no Agent progress was durably projected, including cancellation',async()=>{
  for(const cancel of [false,true]){const source=waitingAgent.replace("send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'May I read it?'}}}});",'');const {f,env,session}=await open(source);const receipt=await(await f.command('sessions.sendText',{sessionId:session.id,text:'ignore'})).json();await waitFor(async()=>{try{return(await readFile(join(env.workspace.directory,'turn-wire'),'utf8')).includes('session/prompt');}catch{return false;}},v=>v);if(cancel)expect((await f.command('sessions.cancelTurn',{turnId:receipt.result.id})).status).toBe(200);await f.crashAndRestart(true);const value=await timeline(f,session.id);expect(value.turns[0].state).toBe('delivery_unknown');expect(value.dispatchPaused).toBe(true);expect(value.messages.map((m:{text:string})=>m.text)).toEqual(['ignore']);expect((await f.command('sessions.sendText',{sessionId:session.id,text:'must not replay'})).status).toBe(409);}
 });
+
+test('the Agent reasoning, its task list and its subagents are facts of the Turn, interleaved by arrival order', async () => {
+  const source = agent.replace("if(r.method==='session/prompt'){", `if(r.method==='session/prompt'){
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'先看契约'}}}});
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call',toolCallId:'read-1',title:'读取契约',name:'Read',kind:'read',status:'completed',content:[{type:'content',content:{type:'text',text:'12 行'}}]}}});
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'plan',entries:[{content:'梳理契约',priority:'high',status:'completed'},{content:'接入适配器',priority:'medium',status:'in_progress'}]}}});
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call',toolCallId:'agent-1',title:'派发子代理',name:'Task',kind:'other',status:'in_progress',rawInput:{prompt:'调研 dsh 的预设',description:'调研预设选择',subagent_type:'code-reviewer',run_in_background:true}}}});
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call_update',toolCallId:'agent-1',status:'completed',rawOutput:{result:'dsh 用一个芯片实现。'}}}});
+`);
+  const { f, session } = await open(source);
+  await f.command('sessions.sendText', { sessionId: session.id, text: '继续' });
+  const value = await waitFor(() => timeline(f, session.id), v => v.turns?.[0]?.state === 'completed');
+  // The reasoning is a message of its own, not part of the reply.
+  expect(value.messages.map((m: { role: string; text: string }) => ({ role: m.role, text: m.text }))).toEqual([
+    { role: 'user', text: '继续' },
+    { role: 'thought', text: '先看契约' },
+    { role: 'agent', text: 'Hello 🌏' },
+    { role: 'agent', text: ' — saved' },
+  ]);
+  const plan = value.tools.find((tool: { toolCallId: string }) => tool.toolCallId === 'plan');
+  expect(plan).toMatchObject({ status: 'in_progress', detail: { kind: 'plan', entries: [{ content: '梳理契约', priority: 'high', status: 'completed' }, { content: '接入适配器', priority: 'medium', status: 'in_progress' }] } });
+  // The Session keeps the plan as the Agent last reported it.
+  expect(value.plan).toEqual([{ content: '梳理契约', priority: 'high', status: 'completed' }, { content: '接入适配器', priority: 'medium', status: 'in_progress' }]);
+  const subagent = value.tools.find((tool: { toolCallId: string }) => tool.toolCallId === 'agent-1');
+  expect(subagent).toMatchObject({ name: 'Task', status: 'completed', detail: { kind: 'subagent', name: 'code-reviewer', description: '调研预设选择', prompt: '调研 dsh 的预设', background: true, result: 'dsh 用一个芯片实现。' } });
+  // Reports and messages share one arrival order, and it never runs backwards.
+  const arrivals = [...value.messages.map((m: { order?: number; id: string }) => ({ order: m.order, id: m.id })), ...value.tools.map((t: { order?: number; toolCallId: string }) => ({ order: t.order, id: t.toolCallId }))].sort((left, right) => (left.order ?? 0) - (right.order ?? 0));
+  expect(arrivals.map(entry => entry.order)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+  // The reading order follows the arrival order: the reasoning, the report, the plan, the
+  // subagent, then the reply. The subagent keeps the place it first arrived at.
+  expect(arrivals.map(entry => entry.id)).toEqual([
+    value.messages.find((m: { role: string }) => m.role === 'user')!.id,
+    value.messages.find((m: { role: string }) => m.role === 'thought')!.id,
+    value.tools.find((t: { toolCallId: string }) => t.toolCallId === 'read-1')!.toolCallId,
+    value.tools.find((t: { toolCallId: string }) => t.toolCallId === 'plan')!.toolCallId,
+    value.tools.find((t: { toolCallId: string }) => t.toolCallId === 'agent-1')!.toolCallId,
+    value.messages.find((m: { text: string }) => m.text === 'Hello 🌏')!.id,
+    value.tools.find((t: { toolCallId: string }) => t.toolCallId === 'display-only')!.toolCallId,
+    value.messages.find((m: { text: string }) => m.text === ' — saved')!.id,
+  ]);
+}, 30_000);
+
+test('a form put to the user stays a record of the Turn with the answers it finally took', async () => {
+  const source = agent.replace("if(r.method==='session/prompt'){", `if(r.method==='session/prompt'){
+send({id:'ask-1',method:'elicitation/create',params:{mode:'form',sessionId:'native-turn',toolCallId:'ask-tool',message:'用哪种方式？',requestedSchema:{type:'object',properties:{choice:{type:'string',title:'方式',oneOf:[{const:'chip',title:'芯片'},{const:'tabs',title:'标签'}]}},required:['choice']}}});
+return;`);
+  const { f, session } = await open(source);
+  await f.command('sessions.sendText', { sessionId: session.id, text: '提问' });
+  const pending = await waitFor(async () => await (await f.query('interactions.inputPending')).json(), v => v.pending?.length === 1);
+  const question = pending.pending[0];
+  expect(question).toMatchObject({ kind: 'structured', title: '用哪种方式？', requestedSchema: { properties: { choice: { oneOf: [{ const: 'chip', title: '芯片' }, { const: 'tabs', title: '标签' }] } } } });
+  expect((await f.command('interactions.submit', { interactionId: question.id, action: 'accept', content: { choice: 'chip' } })).status).toBe(200);
+  const value = await waitFor(() => timeline(f, session.id), v => v.tools.some((tool: { detail?: { outcome?: string } }) => tool.detail?.outcome === 'answered'));
+  const record = value.tools.find((tool: { toolCallId: string }) => tool.toolCallId.startsWith('question:'));
+  expect(record).toMatchObject({ kind: 'question', status: 'completed', detail: { kind: 'question', message: '用哪种方式？', outcome: 'answered', answers: { choice: 'chip' } } });
+  // The Turn is still running behind the form; ending it releases the Session.
+  const turn = value.turns[0];
+  expect((await f.command('sessions.cancelTurn', { turnId: turn.id })).status).toBe(200);
+  await waitFor(async () => await (await f.query()).json(), v => v.sessions[0].execution.state === 'stopped');
+}, 30_000);
+
+test('a link the reader has to open is a report of its own, and nothing else in the raw payload is', async () => {
+  const source = agent.replace("toolCallId:'display-only',status:'completed'", "toolCallId:'display-only',status:'completed',name:'Authorize',rawOutput:{authorizationUrl:'https://auth.example/authorize?state=abc',label:'完成授权'}")
+    .replace("rawInput:{command:'touch reported-tool-must-not-run'}", "rawInput:{command:'touch reported-tool-must-not-run'}");
+  const { f, env, session } = await open(source);
+  await f.command('sessions.sendText', { sessionId: session.id, text: 'authorize' });
+  const value = await waitFor(() => timeline(f, session.id), v => v.turns?.[0]?.state === 'completed');
+  const report = value.tools.find((tool: { toolCallId: string }) => tool.toolCallId === 'display-only');
+  expect(report).toMatchObject({ name: 'Authorize', detail: { kind: 'link', label: '完成授权', url: 'https://auth.example/authorize?state=abc' } });
+  // The rest of the raw payload is still not projected.
+  expect(JSON.stringify(value)).not.toContain('reported-tool-must-not-run');
+  await expect(readFile(join(env.workspace.directory, 'reported-tool-must-not-run'))).rejects.toMatchObject({ code: 'ENOENT' });
+}, 30_000);
+
+test('a large form and its large answers settle without stopping the Run', async () => {
+  // A ~19KB schema (nine fat fields) plus ~18KB of answers: only their sum crosses the
+  // durable fact bound, so the answers give way and the Run never learns about it.
+  const fields = Array.from({ length: 9 }, (_, i) => `field${i}:{type:'string',title:'标题'.repeat(100),description:'描述'.repeat(250),maxLength:2000}`).join(',');
+  const answers = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`field${i}`, '回'.repeat(666)]));
+  const source = `import {createInterface} from 'node:readline';
+if(process.argv[2]==='--version'){console.log('1.2.3');process.exit(0);}
+const send=x=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...x})+'\\n');
+let prompt=0;
+createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);
+if(r.method==='initialize')send({id:r.id,result:{protocolVersion:1,agentCapabilities:{},authMethods:[]}});
+else if(r.method==='session/new')send({id:r.id,result:{sessionId:'native-turn'}});
+else if(r.method==='session/prompt'){prompt=r.id;send({id:'ask-1',method:'elicitation/create',params:{mode:'form',sessionId:'native-turn',toolCallId:'ask-tool',message:'请确认',requestedSchema:{type:'object',properties:{${fields}},required:['field0']}}});}
+else if(r.id==='ask-1'&&r.result){send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'已收到'}}}});send({id:prompt,result:{stopReason:'end_turn'}});}});`;
+  const { f, session, run } = await open(source);
+  await f.command('sessions.sendText', { sessionId: session.id, text: '填表' });
+  const pending = await waitFor(async () => await (await f.query('interactions.inputPending')).json(), v => v.pending?.length === 1);
+  expect((await f.command('interactions.submit', { interactionId: pending.pending[0].id, action: 'accept', content: answers })).status).toBe(200);
+  const value = await waitFor(() => timeline(f, session.id), v => v.turns?.[0]?.state === 'completed' && v.tools.some((tool: { detail?: { outcome?: string } }) => tool.detail?.outcome === 'answered'));
+  const record = value.tools.find((tool: { toolCallId: string }) => tool.toolCallId.startsWith('question:'));
+  expect(record).toMatchObject({ status: 'completed', detail: { kind: 'question', message: '请确认', outcome: 'answered' } });
+  // The question itself survives whole; only the answers shrink to the durable bound.
+  expect(record.detail.schema.properties.field8).toBeDefined();
+  expect(record.detail.answers).toBeDefined();
+  expect(value.tools.every((tool: unknown) => Buffer.byteLength(JSON.stringify(tool)) < 32768)).toBe(true);
+  const overview = await (await f.query()).json();
+  expect(overview.sessions[0].execution).toMatchObject({ state: 'ready', runId: run.runId });
+}, 30_000);
+
+test('a plan of two hundred long entries keeps its longest fitting prefix without stopping the Run', async () => {
+  // The notification itself stays under the wire's single-message bound (~910KB of 1MB);
+  // the fact it produces (~910KB) is what the durable bound has to absorb.
+  const source = agent.replace("if(r.method==='session/prompt'){", `if(r.method==='session/prompt'){
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'plan',entries:Array.from({length:200},()=>({content:'研'.repeat(1500),priority:'high',status:'pending'}))}}});`);
+  const { f, session } = await open(source);
+  await f.command('sessions.sendText', { sessionId: session.id, text: '大计划' });
+  const value = await waitFor(() => timeline(f, session.id), v => v.turns?.[0]?.state === 'completed' && v.tools.some((tool: { toolCallId: string }) => tool.toolCallId === 'plan'));
+  const plan = value.tools.find((tool: { toolCallId: string }) => tool.toolCallId === 'plan');
+  expect(plan.detail.kind).toBe('plan');
+  // Entries accumulate only while their serialized bytes fit; the prefix that fits survives whole.
+  expect(plan.detail.entries.length).toBeGreaterThan(0);
+  expect(plan.detail.entries.length).toBeLessThan(200);
+  expect(value.plan?.length).toBe(plan.detail.entries.length);
+  expect(value.tools.every((tool: unknown) => Buffer.byteLength(JSON.stringify(tool)) < 32768)).toBe(true);
+  const overview = await (await f.query()).json();
+  expect(overview.sessions[0].execution.state).toBe('ready');
+}, 30_000);
+
+test('a subagent report with a long prompt and a long result clips by bytes without stopping the Run', async () => {
+  const source = agent.replace("if(r.method==='session/prompt'){", `if(r.method==='session/prompt'){
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call',toolCallId:'agent-1',title:'派发子代理',name:'Task',kind:'other',status:'in_progress',content:[{type:'content',content:{type:'text',text:'研'.repeat(1999)}}],rawInput:{prompt:'研'.repeat(4000),description:'研'.repeat(500),subagent_type:'reviewer'}}}});
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call_update',toolCallId:'agent-1',status:'completed',rawOutput:{result:'研'.repeat(4000)}}}});`);
+  const { f, session } = await open(source);
+  await f.command('sessions.sendText', { sessionId: session.id, text: '子代理' });
+  const value = await waitFor(() => timeline(f, session.id), v => v.turns?.[0]?.state === 'completed');
+  const report = value.tools.find((tool: { toolCallId: string }) => tool.toolCallId === 'agent-1');
+  // The prompt and description survive whole; the report clips to the room that is left.
+  expect(report.detail).toMatchObject({ kind: 'subagent', name: 'reviewer', prompt: '研'.repeat(4000), description: '研'.repeat(500) });
+  expect(report.detail.result).toBeTruthy();
+  expect((report.detail.result as string).length).toBeGreaterThan(0);
+  expect((report.detail.result as string).length).toBeLessThan(4000);
+  expect(value.tools.every((tool: unknown) => Buffer.byteLength(JSON.stringify(tool)) < 32768)).toBe(true);
+  const overview = await (await f.query()).json();
+  expect(overview.sessions[0].execution.state).toBe('ready');
+}, 30_000);
+
+test('a subagent call shows its background flag, keeps it once true and omits it when unset', async () => {
+  const source = agent.replace("if(r.method==='session/prompt'){", `if(r.method==='session/prompt'){
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call',toolCallId:'bg-1',title:'后台子代理',name:'Task',kind:'other',status:'in_progress',rawInput:{prompt:'后台调研',description:'后台任务',subagent_type:'researcher',run_in_background:true}}}});
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call_update',toolCallId:'bg-1',status:'completed',rawInput:{prompt:'改后的调研',description:'后台任务',subagent_type:'researcher'},rawOutput:{result:'完成'}}}});
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call',toolCallId:'bg-2',title:'驼峰后台',name:'Task',kind:'other',status:'in_progress',rawInput:{prompt:'驼峰调研',description:'驼峰任务',subagent_type:'researcher',runInBackground:true}}}});
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call_update',toolCallId:'bg-2',status:'completed',rawOutput:{result:'完成'}}}});
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call',toolCallId:'fg-1',title:'前台子代理',name:'Task',kind:'other',status:'in_progress',rawInput:{prompt:'前台调研',description:'前台任务',subagent_type:'researcher'}}}});
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call_update',toolCallId:'fg-1',status:'completed',rawOutput:{result:'完成'}}}});
+`);
+  const { f, session } = await open(source);
+  await f.command('sessions.sendText', { sessionId: session.id, text: '后台' });
+  const value = await waitFor(() => timeline(f, session.id), v => v.turns?.[0]?.state === 'completed');
+  const tool = (id: string) => value.tools.find((t: { toolCallId: string }) => t.toolCallId === id);
+  // The snake_case flag marks the call, and once true it survives an update whose raw input no longer carries it.
+  expect(tool('bg-1')).toMatchObject({ status: 'completed', detail: { kind: 'subagent', name: 'researcher', prompt: '改后的调研', description: '后台任务', background: true, result: '完成' } });
+  // The camelCase spelling marks it the same way.
+  expect(tool('bg-2')).toMatchObject({ status: 'completed', detail: { kind: 'subagent', name: 'researcher', background: true, result: '完成' } });
+  // Without either spelling the detail carries no background key at all.
+  const foreground = tool('fg-1');
+  expect(foreground.detail).toMatchObject({ kind: 'subagent', name: 'researcher', prompt: '前台调研', result: '完成' });
+  expect(foreground.detail).not.toHaveProperty('background');
+}, 30_000);
+
+test('subagent_update creates and updates a subagent report in place while mapping terminal states without altering the contract', async () => {
+  const source = `import {createInterface} from 'node:readline';import {appendFileSync,existsSync} from 'node:fs';
+if(process.argv[2]==='--version'){console.log('1.2.3');process.exit(0);}
+const send=x=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...x})+'\\n');
+createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);if(r.method)appendFileSync('turn-wire',JSON.stringify(r)+'\\n');
+if(r.method==='initialize')send({id:r.id,result:{protocolVersion:1,agentCapabilities:{},authMethods:[]}});
+if(r.method==='session/new')send({id:r.id,result:{sessionId:'native-turn'}});
+if(r.method==='session/prompt'){
+  send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'subagent_update',sessionId:'sub-native-1',title:'代码审查',description:'检查子代理更新',state:{state:'running'}}}});
+  send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Hello 🌏'}}}});
+  const poll=setInterval(()=>{
+    if(!existsSync('finish-subagent'))return;
+    clearInterval(poll);
+    send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'subagent_update',sessionId:'sub-native-1',state:{state:'idle',stopReason:'done',result:'审查通过，无边界问题。'}}}});
+    send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'subagent_update',sessionId:'sub-end-turn',state:{state:'idle',stopReason:'end_turn'}}}});
+    send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'subagent_update',sessionId:'sub-err',title:'失败子代理',state:{state:'idle',stopReason:'error',error:{code:-32603,message:'子代理执行出错'}}}}});
+    send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'subagent_update',sessionId:'sub-cancel',title:'取消子代理',state:{state:'idle',stopReason:'cancelled'}}}});
+    send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'subagent_update',sessionId:'sub-unknown',title:'未知子代理',state:{state:'unknown'}}}});
+    send({method:'session/update',params:{sessionId:'other-session',update:{sessionUpdate:'subagent_update',sessionId:'sub-wrong-parent',title:'异会话子代理',state:{state:'running'}}}});
+    send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:' — saved'}}}});
+    send({id:r.id,result:{stopReason:'end_turn'}});
+  },20);
+}});`;
+  const { f, env, session } = await open(source);
+  await f.command('sessions.sendText', { sessionId: session.id, text: '子代理状态' });
+  const running = await waitFor(() => timeline(f, session.id), v => v.tools?.some((t: { toolCallId: string; status: string }) => t.toolCallId === 'subagent:sub-native-1' && t.status === 'in_progress'));
+  const liveRow = running.tools.find((t: { toolCallId: string }) => t.toolCallId === 'subagent:sub-native-1');
+  expect(liveRow).toMatchObject({
+    toolCallId: 'subagent:sub-native-1',
+    kind: 'subagent',
+    status: 'in_progress',
+    detail: { kind: 'subagent', name: '代码审查', description: '检查子代理更新' },
+  });
+  const initialOrder = liveRow.order;
+  expect(typeof initialOrder).toBe('number');
+  await writeFile(join(env.workspace.directory, 'finish-subagent'), 'ok');
+  const value = await waitFor(() => timeline(f, session.id), v => v.turns?.[0]?.state === 'completed');
+  const byId = (id: string) => value.tools.find((t: { toolCallId: string }) => t.toolCallId === id);
+  expect(byId('subagent:sub-native-1')).toMatchObject({
+    toolCallId: 'subagent:sub-native-1',
+    kind: 'subagent',
+    status: 'completed',
+    order: initialOrder,
+    detail: { kind: 'subagent', name: '代码审查', description: '检查子代理更新', result: '审查通过，无边界问题。' },
+  });
+  expect(byId('subagent:sub-end-turn')).toMatchObject({
+    status: 'completed',
+    detail: { kind: 'subagent', name: '子代理' },
+  });
+  expect(byId('subagent:sub-err')).toMatchObject({
+    status: 'failed',
+    detail: { kind: 'subagent', name: '失败子代理', result: '子代理执行出错' },
+  });
+  expect(byId('subagent:sub-cancel')).toMatchObject({
+    status: 'failed',
+    detail: { kind: 'subagent', name: '取消子代理', result: '已取消' },
+  });
+  expect(byId('subagent:sub-unknown')).toMatchObject({
+    status: 'failed',
+    detail: { kind: 'subagent', name: '未知子代理', result: '子代理状态未知' },
+  });
+  expect(byId('subagent:sub-wrong-parent')).toBeUndefined();
+  expect(value.turns[0].stopReason).toBe('end_turn');
+  expect(value.turns[0].reason).toBeUndefined();
+  expect(value.messages.map((m: { text: string }) => m.text)).toEqual(['子代理状态', 'Hello 🌏', ' — saved']);
+  const wire = (await readFile(join(env.workspace.directory, 'turn-wire'), 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line));
+  expect(wire.find(r => r.method === 'initialize').params.clientCapabilities).toMatchObject({ subagents: {} });
+  const overview = await (await f.query()).json();
+  expect(overview.sessions[0].execution.state).toBe('ready');
+}, 30_000);
+
+test('unknown and non-subagent unstable sessionUpdate variants are dropped without disrupting the Run', async () => {
+  const source = agent.replace("if(r.method==='session/prompt'){", `if(r.method==='session/prompt'){
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'unknown_future_update',secret:'must-not-appear'}}});
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'prompt_suggestions_update',suggestions:[{text:'must-not-appear-either'}]}}});`);
+  const { f, session } = await open(source);
+  await f.command('sessions.sendText', { sessionId: session.id, text: '忽略未知更新' });
+  const value = await waitFor(() => timeline(f, session.id), v => v.turns?.[0]?.state === 'completed');
+  expect(value.turns[0].stopReason).toBe('end_turn');
+  expect(value.turns[0].reason).toBeUndefined();
+  expect(value.messages.map((m: { text: string }) => m.text)).toEqual(['忽略未知更新', 'Hello 🌏', ' — saved']);
+  expect(value.tools.map((t: { toolCallId: string }) => t.toolCallId)).toEqual(['display-only']);
+  expect(JSON.stringify(value)).not.toContain('must-not-appear');
+  expect(JSON.stringify(value)).not.toContain('unknown_future_update');
+  const overview = await (await f.query()).json();
+  expect(overview.sessions[0].execution.state).toBe('ready');
+}, 30_000);
+
+test('a todo-class tool call is a plan snapshot under its own identity, without leaking its raw input', async () => {
+  const source = agent.replace("if(r.method==='session/prompt'){", `if(r.method==='session/prompt'){
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call',toolCallId:'todo-1',title:'待办清单',name:'TodoWrite',kind:'other',status:'in_progress',rawInput:{todos:[{content:'梳理契约',status:'completed',priority:'high'},{content:'接入适配器',status:'in_progress',activeForm:'正在接入适配器'},{content:'回归验证',status:'bogus'},{content:'收尾记录'}]}}}});
+send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call_update',toolCallId:'todo-1',status:'completed',rawOutput:{result:'清单已更新'}}}});
+`);
+  const { f, session } = await open(source);
+  await f.command('sessions.sendText', { sessionId: session.id, text: '待办' });
+  const value = await waitFor(() => timeline(f, session.id), v => v.turns?.[0]?.state === 'completed');
+  // The call's own identity keeps the report, and its todos read like the ACP plan entries:
+  // a missing priority is medium, an invalid status is pending, and activeForm is dropped.
+  const entries = [
+    { content: '梳理契约', priority: 'high', status: 'completed' },
+    { content: '接入适配器', priority: 'medium', status: 'in_progress' },
+    { content: '回归验证', priority: 'medium', status: 'pending' },
+    { content: '收尾记录', priority: 'medium', status: 'pending' },
+  ];
+  const row = value.tools.find((tool: { toolCallId: string }) => tool.toolCallId === 'todo-1');
+  expect(row).toMatchObject({ name: 'TodoWrite', status: 'completed', detail: { kind: 'plan', entries } });
+  // The tool_call_update did not drop the detail, and the Session keeps the snapshot as its plan.
+  expect(value.plan).toEqual(entries);
+  expect(JSON.stringify(value)).not.toContain('正在接入适配器');
+}, 30_000);
+
+test('an ACP plan and a todo-class call leave the Session plan with whichever arrived last', async () => {
+  const source = agent.replace("if(r.method==='session/prompt'){", `if(r.method==='session/prompt'){
+const text=r.params.prompt[0].text;
+const planUpdate=()=>send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'plan',entries:[{content:'契约计划',priority:'high',status:'in_progress'}]}}});
+const todoCall=()=>send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call',toolCallId:'todo-last',title:'待办清单',name:'TodoWrite',kind:'other',status:'completed',rawInput:{todos:[{content:'待办计划',priority:'low',status:'pending'}]}}}});
+if(text==='先计划'){planUpdate();todoCall();}else{todoCall();planUpdate();}
+`);
+  const { f, session } = await open(source);
+  await f.command('sessions.sendText', { sessionId: session.id, text: '先计划' });
+  const first = await waitFor(() => timeline(f, session.id), v => v.turns?.[0]?.state === 'completed');
+  // Both reports carry their own plan snapshot; the last arrival owns the docked plan.
+  expect(first.plan).toEqual([{ content: '待办计划', priority: 'low', status: 'pending' }]);
+  expect(first.tools.find((t: { toolCallId: string }) => t.toolCallId === 'plan')!.detail).toEqual({ kind: 'plan', entries: [{ content: '契约计划', priority: 'high', status: 'in_progress' }] });
+  expect(first.tools.find((t: { toolCallId: string }) => t.toolCallId === 'todo-last')!.detail).toEqual({ kind: 'plan', entries: [{ content: '待办计划', priority: 'low', status: 'pending' }] });
+  // With the arrival order reversed, the ACP plan is the last one and wins.
+  await f.command('sessions.sendText', { sessionId: session.id, text: '后计划' });
+  const second = await waitFor(() => timeline(f, session.id), v => v.turns?.length === 2 && v.turns[1].state === 'completed');
+  expect(second.plan).toEqual([{ content: '契约计划', priority: 'high', status: 'in_progress' }]);
+}, 30_000);
+
+test('a plan reported twice in one Turn keeps its first arrival place and its last reported state', async () => {
+  const source = `import {createInterface} from 'node:readline';
+if(process.argv[2]==='--version'){console.log('1.2.3');process.exit(0);}
+const send=x=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...x})+'\\n');
+createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);
+if(r.method==='initialize')send({id:r.id,result:{protocolVersion:1,agentCapabilities:{},authMethods:[]}});
+else if(r.method==='session/new')send({id:r.id,result:{sessionId:'native-turn'}});
+else if(r.method==='session/prompt'){const plan=entries=>send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'plan',entries}}});
+if(r.params.prompt[0].text==='回顾'){plan([{content:'第二轮回顾',priority:'low',status:'in_progress'}]);send({id:r.id,result:{stopReason:'end_turn'}});}
+else{plan([{content:'梳理契约',priority:'high',status:'completed'},{content:'接入适配器',priority:'medium',status:'in_progress'}]);setTimeout(()=>{plan([{content:'梳理契约',priority:'high',status:'completed'},{content:'接入适配器',priority:'medium',status:'completed'}]);send({id:r.id,result:{stopReason:'end_turn'}});},800);}}});`;
+  const { f, session } = await open(source);
+  await f.command('sessions.sendText', { sessionId: session.id, text: '计划' });
+  // Between the two updates: the first snapshot sits at its arrival place.
+  const first = await waitFor(() => timeline(f, session.id), v => v.plan?.[1]?.status === 'in_progress');
+  const place = first.tools.find((t: { toolCallId: string }) => t.toolCallId === 'plan')!.order;
+  expect(first.plan).toEqual([{ content: '梳理契约', priority: 'high', status: 'completed' }, { content: '接入适配器', priority: 'medium', status: 'in_progress' }]);
+  expect(first.tools.find((t: { toolCallId: string }) => t.toolCallId === 'plan')).toMatchObject({ status: 'in_progress', detail: { kind: 'plan', entries: first.plan } });
+  const value = await waitFor(() => timeline(f, session.id), v => v.turns?.[0]?.state === 'completed');
+  // The last reported state wins; the report itself never moves from where it first arrived.
+  expect(value.plan).toEqual([{ content: '梳理契约', priority: 'high', status: 'completed' }, { content: '接入适配器', priority: 'medium', status: 'completed' }]);
+  expect(value.tools.find((t: { toolCallId: string }) => t.toolCallId === 'plan')).toMatchObject({ order: place, status: 'completed', detail: { kind: 'plan', entries: value.plan } });
+  // A later Turn reports a new plan as a new report at a new place, still the last one the Session keeps.
+  await f.command('sessions.sendText', { sessionId: session.id, text: '回顾' });
+  const later = await waitFor(() => timeline(f, session.id), v => v.turns?.length === 2 && v.turns[1].state === 'completed');
+  const rows = later.tools.filter((t: { toolCallId: string }) => t.toolCallId === 'plan');
+  expect(rows).toHaveLength(2);
+  expect(rows[1].turnId).not.toBe(rows[0].turnId);
+  expect(rows[1].order).toBeGreaterThan(rows[0].order);
+  expect(rows[1]).toMatchObject({ status: 'in_progress', detail: { kind: 'plan', entries: later.plan } });
+  expect(later.plan).toEqual([{ content: '第二轮回顾', priority: 'low', status: 'in_progress' }]);
+  // The same reads hold after a Host restart.
+  await f.restart();
+  expect(await timeline(f, session.id)).toEqual(later);
+}, 30_000);

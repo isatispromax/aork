@@ -8,13 +8,13 @@ import { ACP_RUNTIME, runSchema,publicRun,publicRunSchema } from '@aork/contract
 import type { AcpRuntime, RuntimeRun } from '@aork/contracts/runtime';
 import { createHash, randomUUID } from 'node:crypto';
 import { AorkError, isAorkError } from '@aork/sdk';
-import type { ServerPluginContext, ReadSnapshot, SyncTransaction, RequestContext } from '@aork/sdk/server';
+import type { ServerPluginContext, ReadSnapshot, SyncTransaction, RequestContext, ScopedState } from '@aork/sdk/server';
 import { WORKSPACE_SERVICE } from '@aork/contracts/workspace';
 import type { WorkspaceService } from '@aork/contracts/workspace';
 import { AGENT_PROFILES_SERVICE, AGENT_PROVIDER_REGISTRY } from '@aork/contracts/agent';
 import type { AgentProfilesService, AgentProviderRegistry } from '@aork/contracts/agent';
-import { sessionReferencesSchema, completedReplyFactSchema, SESSIONS_SERVICE, archiveSessionSchema, createSessionSchema, renameSessionSchema, setPinSchema, reorderSchema, sessionEntrySchema, sessionSchema, sessionsOverviewSchema, sessionsProjectionSchema, sessionEnvironmentsSchema, turnSchema, sendTextSchema, cancelTurnSchema, timelineMessageSchema, toolDisplaySchema, removeQueuedTurnSchema, continueQueueSchema, queueStateSchema, SESSION_TURN_DETAIL, turnDetailSchema, createLinkedSessionSchema, sendHandoffSchema, handoffRecordSchema, handoffPageSchema } from '@aork/contracts/session';
-import type { Turn, SessionHandoff, ArtifactVersionReader } from '@aork/contracts/session';
+import { sessionReferencesSchema, completedReplyFactSchema, SESSIONS_SERVICE, archiveSessionSchema, createSessionSchema, renameSessionSchema, setPinSchema, reorderSchema, sessionEntrySchema, sessionSchema, sessionsOverviewSchema, sessionsProjectionSchema, sessionEnvironmentsSchema, turnSchema, sendTextSchema, cancelTurnSchema, timelineMessageSchema, toolDisplaySchema, removeQueuedTurnSchema, continueQueueSchema, queueStateSchema, SESSION_TURN_DETAIL, turnDetailSchema, createLinkedSessionSchema, sendHandoffSchema, handoffRecordSchema, handoffPageSchema, agentOptionsSchema, agentOptionRecordSchema } from '@aork/contracts/session';
+import type { Turn, SessionHandoff, ArtifactVersionReader, AgentOptionRecord } from '@aork/contracts/session';
 import type { Session } from '@aork/contracts/session';
 import type { SessionsService } from '@aork/contracts/session';
 import { sessionRepository } from './persistence/repository.js';
@@ -22,6 +22,14 @@ import { boundedTimeline } from './timeline.js';
 import { captureInput } from './input.js';
 import { configureRunSchema } from '@aork/contracts/input';
 export { persistence } from './persistence/repository.js';
+/** Where the Sessions owner keeps what an Agent type last negotiated: one record per type, in this Plugin's own state as the record's JSON text. */
+const agentOptionsKey = (providerId: string) => `agentOptions:${providerId}`;
+/** The record kept for a type, or nothing: absent, unreadable or malformed. */
+function keptAgentOptions(state: ScopedState, providerId: string): AgentOptionRecord | undefined {
+  const raw = state.get(agentOptionsKey(providerId));
+  if (typeof raw !== 'string') return undefined;
+  try { const record = agentOptionRecordSchema.safeParse(JSON.parse(raw)); return record.success ? record.data : undefined; } catch { return undefined; }
+}
 
 export async function activate(context: ServerPluginContext) {
   const repository = sessionRepository(context.repository);
@@ -64,13 +72,19 @@ export async function activate(context: ServerPluginContext) {
   if(runtime)context.consumeFacts(runtime.turnFacts,{id:'turnProjection',events:turnEvents,apply(fact,tx){
     const turn=repository.turn(fact.payload.turnId,tx);if(!turn)return{principal:'',events:[]};const row=repository.get(turn.sessionId,tx);const run=repository.run(turn.runId,tx);if(!row||!run||run.generation!==fact.payload.generation||run.hostEpoch!==fact.payload.hostEpoch||!activeTurn(turn))return{principal:row?.principal??'',events:[]};
     const value=fact.payload;if(value.kind==='state'&&(value.dispatchPaused||['cancelled','failed','interrupted','delivery_unknown'].includes(value.state))){repository.pause(tx,turn.sessionId);context.publishEvents(tx,row.principal,[{type:'sessions.queueChanged',version:1,entityId:turn.sessionId,payload:{sessionId:turn.sessionId,dispatchPaused:true}}],turnEvents);}
-    if(value.kind==='text'){const message={id:`${turn.id}:${value.sequence}`,turnId:turn.id,role:'agent' as const,sequence:value.sequence,text:value.text,...(value.messageId?{messageId:value.messageId}:{})};repository.insertMessage(tx,turn.sessionId,message);return{principal:row.principal,events:[{type:'sessions.messageAdded',version:1,entityId:turn.id,payload:message}]};}
-    if(value.kind==='tool'){repository.putTool(tx,turn.sessionId,value.tool);return{principal:row.principal,events:[{type:'sessions.toolChanged',version:1,entityId:turn.id,payload:value.tool}]};}
-    const updated=turnSchema.parse(value.kind==='usage'?{...turn,usage:value.usage}:{...turn,...(value.state==='running'?{hasAgentProgress:true}:{}),...(value.stopReason?{stopReason:value.stopReason}:{}),...(value.reason?{reason:value.reason}:{}),state:turn.state==='cancelling'&&['dispatching','running'].includes(value.state)?'cancelling':value.state});repository.updateTurn(tx,updated);
+    // Thought is the Agent's reasoning, kept beside its reply; each record takes the Session's next arrival order.
+    if(value.kind==='text'){const thought=value.channel==='thought';const message={id:`${turn.id}:${thought?'thought:':''}${value.sequence}`,turnId:turn.id,role:thought?'thought' as const:'agent' as const,sequence:value.sequence,text:value.text,order:repository.nextOrder(turn.sessionId,tx),...(value.messageId?{messageId:value.messageId}:{})};repository.insertMessage(tx,turn.sessionId,message);return{principal:row.principal,events:[{type:'sessions.messageAdded',version:1,entityId:turn.id,payload:message}]};}
+    if(value.kind==='tool'){
+      // A report keeps the place where it first arrived: a later update of the same call
+      // replaces it there instead of moving it to the end of the Turn.
+      const detail=value.tool.detail?.kind==='plan'?value.tool.detail:undefined;const prior=repository.tool(`${value.tool.turnId}:${value.tool.toolCallId}`,tx);
+      const tool={...value.tool,order:prior?.order??repository.nextOrder(turn.sessionId,tx)};repository.putTool(tx,turn.sessionId,tool);if(detail)repository.putPlan(tx,turn.sessionId,detail.entries);
+      return{principal:row.principal,events:[{type:'sessions.toolChanged',version:1,entityId:turn.id,payload:tool}]};}
+    const updated=turnSchema.parse(value.kind==='usage'?{...turn,usage:value.usage}:{...turn,...(value.state==='running'?{hasAgentProgress:true}:{}),...(value.stopReason?{stopReason:value.stopReason}:{}),...(value.reason?{reason:value.reason}:{}),...(value.kind==='state'&&!turn.endedAt&&['completed','cancelled','failed','interrupted','delivery_unknown'].includes(value.state)?{endedAt:new Date().toISOString()}:{}),state:turn.state==='cancelling'&&['dispatching','running'].includes(value.state)?'cancelling':value.state});repository.updateTurn(tx,updated);
     if(value.kind==='state'&&['completed','cancelled','failed','interrupted','delivery_unknown'].includes(updated.state))touchSession(tx,turn.sessionId);
     if(value.kind==='state'&&updated.state==='completed'){
       const count=repository.agentMessageCount(turn.sessionId,turn.id,tx);
-      if(count){repository.insertReply(tx,turn.sessionId,turn.id,count);replyStream.append(tx,turn.id,{principal:row.principal,activityId:turn.id,sessionId:turn.sessionId,turnId:turn.id,workspaceId:row.session.workspaceId,sessionName:row.session.name,source:'live-completion'});}
+      if(count){repository.insertReply(tx,turn.sessionId,turn.id,count);replyStream.append(tx,turn.id,{principal:row.principal,activityId:turn.id,sessionId:turn.sessionId,turnId:turn.id,workspaceId:row.session.workspaceId,...(row.session.name!==undefined?{sessionName:row.session.name}:{}),source:'live-completion'});}
     }
     return{principal:row.principal,events:[{type:'sessions.turnChanged',version:1,entityId:turn.id,payload:updated}]};
   }});
@@ -89,6 +103,8 @@ export async function activate(context: ServerPluginContext) {
     if(details.configuration&&(details.configuration.sequence??0)<(run.configuration?.sequence??0))delete details.configuration;
     if(details.negotiated&&run.negotiated&&details.negotiated.revision<run.negotiated.revision)delete details.negotiated;
     const updated=runSchema.parse({...run,...details,state:fact.payload.state});repository.updateRun(tx,updated);
+    // What a ready Run negotiated is what its type offers the next new Session before that has a Run to ask: kept per type, the type's latest Run wins.
+    if(updated.state==='ready'&&updated.negotiated)context.state.set(agentOptionsKey(row.session.profile.providerId),JSON.stringify(agentOptionRecordSchema.parse({providerId:row.session.profile.providerId,adapterVersion:updated.detectedVersion,negotiated:updated.negotiated})));
     if(['stopped','unknown'].includes(updated.state)&&repository.turns(tx).some(turn=>turn.sessionId===run.sessionId&&(activeTurn(turn)||queuedTurn(turn)))){repository.pause(tx,run.sessionId);context.publishEvents(tx,row.principal,[{type:'sessions.queueChanged',version:1,entityId:run.sessionId,payload:{sessionId:run.sessionId,dispatchPaused:true}}],turnEvents);}
     if(updated.state==='stopped')workspaces.releaseClaim(tx,context.owner,run.runId);
     else if(updated.state==='unknown')workspaces.blockClaim(tx,context.owner,run.runId,updated.reason??'Execution stop is unverified');
@@ -192,10 +208,17 @@ export async function activate(context: ServerPluginContext) {
       if(run.runId!==prepared.runId||run.generation!==prepared.generation||run.negotiated?.revision!==prepared.revision)throw new AorkError('RUN_CONFIGURATION_CHANGED','Run configuration changed while preparing input; retry with current options',409);
       if(run.configuration&&['accepted','dispatching','delivery_unknown'].includes(run.configuration.state))throw new AorkError('RUN_CONFIGURATION_BUSY','Wait for a confirmed Run configuration',409);
       const turn=turnSchema.parse({id:randomUUID(),sessionId:session.id,runId:run.runId,generation:run.generation,configuration:run.negotiated,configurationRun:{runId:run.runId,generation:run.generation},...(prepared.attachments.length?{attachments:prepared.attachments}:{}),state:'queued',acceptanceOrder:(turns.at(-1)?.acceptanceOrder??0)+1,createdAt:new Date().toISOString()});
-      repository.insertTurn(tx,turn);repository.insertInput(tx,turn.id,prepared.content);touchSession(tx,session.id);const message={id:`${turn.id}:user`,turnId:turn.id,role:'user' as const,sequence:0,text:payload.text};repository.insertMessage(tx,session.id,message);
-      return{result:turn,events:[{type:'sessions.turnChanged',version:1,entityId:turn.id,payload:turn},{type:'sessions.messageAdded',version:1,entityId:turn.id,payload:message}]};
+      repository.insertTurn(tx,turn);repository.insertInput(tx,turn.id,prepared.content);touchSession(tx,session.id);const message={id:`${turn.id}:user`,turnId:turn.id,role:'user' as const,sequence:0,text:payload.text,order:repository.nextOrder(session.id,tx)};repository.insertMessage(tx,session.id,message);
+      const events:import('@aork/sdk/server').BrowserEventDraft[]=[{type:'sessions.turnChanged',version:1,entityId:turn.id,payload:turn},{type:'sessions.messageAdded',version:1,entityId:turn.id,payload:message}];
+      // An untitled Session takes its name from the next accepted input that yields one.
+      const title=session.autoTitle&&session.name===undefined?titleOf(payload.text):undefined;
+      // The title replaces the provisional one: the flag leaves the record entirely rather than
+      // being set to undefined, which the durable serializer does not accept.
+      if(title){const {autoTitle:_provisional,...untitled}=rowOf(tx,session.id);const titled=sessionSchema.parse({...untitled,name:title,updatedAt:new Date().toISOString()});repository.update(tx,titled);events.push({type:'sessions.sessionChanged',version:1,entityId:titled.id,payload:titled});}
+      return{result:turn,events};
     },
   });
+  const rowOf=(tx:import('@aork/sdk/server').SyncTransaction,id:string)=>repository.get(id,tx)!.session;
   // Acceptance/receipt and dispatch intent are separate transactions. No ACP I/O occurs here.
   let scheduling=true;
   const dispatchTimer=setInterval(()=>{
@@ -241,9 +264,14 @@ export async function activate(context: ServerPluginContext) {
     version:1,payload:cancelTurnSchema,result:turnSchema,events:turnEvents,
     execute(payload,_prepared,tx,request){const turn=repository.turn(payload.turnId,tx);if(!turn)throw new AorkError('TURN_UNAVAILABLE','Turn is unavailable',404);requireOwnedSession(turn.sessionId,request.identity,tx);if(!activeTurn(turn)&&!queuedTurn(turn))return{result:turn,events:[]};repository.pause(tx,turn.sessionId);if(activeTurn(turn))requireRuntime().acceptCancel(tx,context.owner,turn.id);const updated={...turn,state:queuedTurn(turn)?'cancelled' as const:'cancelling' as const};repository.updateTurn(tx,updated);return{result:updated,events:[{type:'sessions.turnChanged',version:1,entityId:turn.id,payload:updated},{type:'sessions.queueChanged',version:1,entityId:turn.sessionId,payload:{sessionId:turn.sessionId,dispatchPaused:true}}]};},
   });
-  function referenceName(name:string){
+  /** The title an untitled Session takes from its first input: its first line without heading,
+   * quote or list markers, to sixty characters. Whitespace-only input yields none. */
+  function titleOf(text:string){const line=text.split('\n').map(value=>value.trim()).find(value=>value!=='')?.replace(/^(?:#+|>)\s*/,'').replace(/^(?:[-*+]|\d+[.)])\s+/,'').trim()??'';return Array.from(line).slice(0,60).join('')||undefined;}
+  function referenceName(name:string|undefined){
     // Fifty UUID/linkage summaries plus256 serialized UTF-8 bytes per label
     // fit under the existing32768-byte snapshot limit, even for escaped names.
+    // An untitled Session has no label at all; the reader falls back to its identity.
+    if(name===undefined)return {} as {name?:string;nameTruncated?:true};
     if(Buffer.byteLength(JSON.stringify(name))<=256)return {name};
     let preview='';let bytes=2;
     for(const point of name){
@@ -272,7 +300,8 @@ export async function activate(context: ServerPluginContext) {
     const replies=repository.replies(id.data,tx);
     // At most150 final Turn IDs; reserve their fixed UUID-summary charge while
     // preserving the accepted900k bound for the entire composed public DTO.
-    const value=boundedTimeline({sessionId:id.data,completedReplies:[],dispatchPaused:repository.paused(id.data,tx),turns,messages:[...retained,...recent],tools,truncated:recent.length===1000||tools.length===200},Math.min(150,replies.length)*110);
+    const plan=repository.plan(id.data,tx);
+    const value=boundedTimeline({sessionId:id.data,completedReplies:[],dispatchPaused:repository.paused(id.data,tx),turns,messages:[...retained,...recent],tools,...(plan?{plan}:{}),truncated:recent.length===1000||tools.length===200},Math.min(150,replies.length)*110);
     // Read IDs describe only the final display result, after all accepted input
     // summaries, protected previews and Agent-chunk byte compaction have run.
     const included=new Set(value.turns.map(turn=>turn.id));
@@ -298,6 +327,10 @@ export async function activate(context: ServerPluginContext) {
   context.query('sessions.overview', { access: 'authenticated', async execute(request) {
     return sessionsOverviewSchema.parse({ sessions: await Promise.all(repository.list(request.identity!).map(entry)) });
   } });
+  // The version is compared by the reader against the type's current detection; detecting here would probe every adapter again.
+  context.query('sessions.agentOptions', { access: 'authenticated', execute() {
+    return agentOptionsSchema.parse({ options: providers.list().flatMap(provider => { const record = keptAgentOptions(context.state, provider.id); return record ? [record] : []; }) });
+  } });
   context.resource('sessions.detail', { maxBytes: 1024 * 1024, async read(parameters, request) {
     const input = archiveSessionSchema.safeParse(parameters); if (!input.success) throw new AorkError('SESSION_QUERY_INVALID', 'Choose a valid Session ID');
     const row = repository.get(input.data.id); if (!row || row.principal !== request.identity) throw new AorkError('SESSION_UNAVAILABLE', 'Session is unavailable', 404);
@@ -306,14 +339,17 @@ export async function activate(context: ServerPluginContext) {
   context.durableCommand('sessions.create', {
     version: 1, payload: createSessionSchema, result: sessionSchema,
     events: { 'sessions.created': { version: 1, payload: sessionSchema } },
-    execute(payload, _prepared, transaction, request) {
+    // An Agent type chosen alone names no Profile: the type's default one is used, and created now if missing.
+    async prepare(payload, request) { return { profileId: payload.providerId === undefined ? payload.profileId! : (await profiles.ensureDefault(payload.providerId, request.identity!)).id }; },
+    execute(payload, prepared, transaction, request) {
       const workspace = workspaces.requireWorkspace(payload.workspaceId, transaction);
-      const profile = profiles.snapshot(payload.profileId, transaction);
+      const profile = profiles.snapshot(prepared.profileId, transaction);
       const provider = providers.get(profile.providerId);
       if (!provider) throw new AorkError('PROVIDER_UNAVAILABLE', 'Agent Provider is not registered', 409);
       const { stateDirectory: _privateStateDirectory, ...selection } = profile;
-      const {tools:_toolRefs,...sessionInput}=payload;
-      const session = sessionSchema.parse({ ...sessionInput, id: randomUUID(), status: 'open', createdAt: new Date().toISOString(), workspace, profile: selection, providerLabel: provider.label });
+      const {tools:_toolRefs,providerId:_providerId,...sessionInput}=payload;
+      // Without a name the Session is titled after its first accepted input.
+      const session = sessionSchema.parse({ ...sessionInput, id: randomUUID(), status: 'open', createdAt: new Date().toISOString(), ...(payload.name === undefined ? { autoTitle: true } : {}), workspace, profile: selection, providerLabel: provider.label });
       repository.insert(transaction, request.identity!, session);
       tools.createSelection(transaction,{sessionId:session.id,principal:request.identity!,workspaceId:workspace.id},payload.tools);
       return { result: session, events: [{ type: 'sessions.created', version: 1, entityId: session.id, payload: session }] };
@@ -345,7 +381,9 @@ export async function activate(context: ServerPluginContext) {
   context.durableCommand('sessions.rename',{
     version:1,payload:renameSessionSchema,result:sessionSchema,events:sessionEvents,
     execute(payload,_prepared,tx,request){const row=requireOwnedRow(payload.id,request.identity,tx);if(row.session.status!=='open')throw new AorkError('SESSION_UNAVAILABLE','Session is archived',409);
-      const session=sessionSchema.parse({...row.session,name:payload.name,updatedAt:new Date().toISOString()});repository.update(tx,session);
+      // A manual rename claims the title: the autoTitle flag leaves the record entirely rather than
+      // being set to undefined, which the durable serializer does not accept.
+      const {autoTitle:_provisional,...untitled}=row.session;const session=sessionSchema.parse({...untitled,name:payload.name,updatedAt:new Date().toISOString()});repository.update(tx,session);
       return{result:session,events:[{type:'sessions.sessionChanged',version:1,entityId:session.id,payload:session}]};},
   });
   context.durableCommand('sessions.setPin',{
@@ -449,7 +487,7 @@ export async function activate(context: ServerPluginContext) {
       if(run.configuration&&['accepted','dispatching','delivery_unknown'].includes(run.configuration.state))throw new AorkError('RUN_CONFIGURATION_BUSY','Wait for a confirmed Run configuration',409);
       const turn=turnSchema.parse({id:randomUUID(),sessionId:session.id,runId:run.runId,generation:run.generation,configuration:run.negotiated,configurationRun:{runId:run.runId,generation:run.generation},...(prepared.attachments.length?{attachments:prepared.attachments}:{}),state:'queued',acceptanceOrder:(turns.at(-1)?.acceptanceOrder??0)+1,createdAt:new Date().toISOString()});
       repository.insertTurn(transaction,turn);repository.insertInput(transaction,turn.id,prepared.content);
-      const message={id:`${turn.id}:user`,turnId:turn.id,role:'user' as const,sequence:0,text:prepared.text};
+      const message={id:`${turn.id}:user`,turnId:turn.id,role:'user' as const,sequence:0,text:prepared.text,order:repository.nextOrder(session.id,transaction)};
       repository.insertMessage(transaction,session.id,message);
       const sent=handoffRecordSchema.parse({...handoff,state:'sent',turnId:turn.id});
       repository.updateHandoff(transaction,sent);

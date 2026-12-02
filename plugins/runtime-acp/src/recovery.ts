@@ -40,7 +40,7 @@ export function nativeRecovery(context:ServerPluginContext,repository:ReturnType
       let chunk='';for(const point of captured.text){if(chunk.length+point.length>4000){append(chunk);chunk='';}chunk+=point;}if(chunk||captured.text==='')append(chunk);
     });
    }
-   return{ingest,async finish(){sealed=true;await tail;if(failed)throw new AorkError('NATIVE_REPLAY_LIMIT','Native replay exceeded supported display bounds; prior history remains readable',409);return entries;},commit(tx:SyncTransaction,entries:NativeHistoryEntry[]){const base={sessionId:op.launch.run.sessionId,generation:op.launch.run.runId,sourceRunId:op.recovery!.sourceRunId};for(const[sequence,entry]of entries.entries())facts.append(tx,op.launch.run.sessionId,{...base,kind:'entry',sequence,entry});facts.append(tx,op.launch.run.sessionId,{...base,kind:'complete',count:entries.length});},abort(){sealed=true;failed=true;}};
+   return{ingest,async finish(){sealed=true;await tail;if(failed)throw new AorkError('NATIVE_REPLAY_LIMIT','Native replay exceeded supported display bounds; prior history remains readable',409);return entries;},commit(tx:SyncTransaction,entries:NativeHistoryEntry[]){const base={sessionId:op.launch.run.sessionId,generation:op.launch.run.runId,sourceRunId:op.recovery!.sourceRunId};for(const[sequence,entry]of entries.entries())facts.append(tx,op.launch.run.sessionId,{...base,kind:'entry',sequence,entry});facts.append(tx,op.launch.run.sessionId,{...base,kind:'complete',count:entries.length});},async reset(){sealed=true;failed=true;await tail;entries.length=0;bytes=0;frames=0;failed=false;sealed=false;tail=Promise.resolve();},abort(){sealed=true;failed=true;}};
   },
  };
 }

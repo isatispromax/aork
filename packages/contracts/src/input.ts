@@ -48,6 +48,13 @@ export type PromptContent=z.infer<typeof promptContentSchema>;
 /** Passed by any composer to the selected input-options view and input extensions.
  * Callbacks modify that composer's draft only; the Host rechecks every command. */
 export interface SessionInputContext {
-  version:1;sessionId:string;attachments:readonly AttachmentReference[];disabled:boolean;
+  version:1;
+  /** Absent on creation surfaces (the Hero): a Session does not exist yet, so those
+   * surfaces carry only `workspaceId` and extensions must render without a Session. */
+  sessionId?:string;
+  /** The Workspace the attachments belong to; set together with `sessionId` by composers,
+   * alone by creation surfaces. */
+  workspaceId?:string;
+  attachments:readonly AttachmentReference[];disabled:boolean;
   onAttachmentsChange(attachments:AttachmentReference[]):void;
 }

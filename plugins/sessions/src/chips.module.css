@@ -1,0 +1,136 @@
+/* Small shared pieces of the composer chips. */
+
+/* A chip's text shrinks with an ellipsis down to nothing, so its icon and chevron always sit
+   snug against whatever text remains. */
+.label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A row's own action ("安装"): named apart from the row's status line. */
+.rowAction {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  padding: 0 8px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--aork-primary-fill);
+  color: var(--aork-on-primary);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.spinning {
+  animation: chip-spin 1s linear infinite;
+}
+
+@keyframes chip-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinning {
+    animation-duration: 2.4s;
+  }
+}
+
+/* The read-only name of a Session's Agent type, shown where the chip can no longer change it. */
+.typeLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--aork-text-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.typeLabel svg {
+  flex: none;
+}
+
+/* A plain toggle chip (boolean options): the seat's fill stays while it is on. */
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--aork-radius-sm);
+  background: transparent;
+  color: var(--aork-text);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.toggle[aria-pressed='true'] {
+  background: var(--aork-selected);
+}
+
+@media (hover: hover) {
+  .toggle:not(:disabled):hover {
+    background: var(--aork-hover);
+  }
+}
+
+.toggle:disabled {
+  color: var(--aork-text-caption);
+  cursor: default;
+}
+
+.toggle:focus-visible {
+  outline: 2px solid var(--aork-accent);
+  outline-offset: 2px;
+}
+
+/* A status line in the composer's dock: what is happening now. */
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  color: var(--aork-text-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.status[data-tone='error'] {
+  color: var(--aork-error);
+}
+
+.status[data-tone='warning'] {
+  color: var(--aork-warning);
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--aork-primary);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.link:focus-visible {
+  outline: 2px solid var(--aork-accent);
+  outline-offset: 2px;
+}

@@ -12,7 +12,10 @@
 
 .layout * { box-sizing: border-box; }
 
-.layout button, .layout select, .settings button, .settings select {
+/* The reset is a zero-specificity fallback (:where) for bare buttons only: every styled button
+   rule in the conversation carries its own class, and the plain (0,1,1) reset used to out-rank
+   all of them, flattening the primary circle, the row headers and the option chips. */
+:where(.layout button, .layout select, .settings button, .settings select) {
     padding: 6px 10px;
     border: 1px solid var(--aork-border);
     border-radius: 7px;

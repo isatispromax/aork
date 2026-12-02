@@ -5,6 +5,7 @@ import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { sessionEnvironment, sessionHost } from '../fixtures/session-host.js';
+import { heroCardTrigger, workspaceChip } from '../fixtures/session-ui.js';
 
 async function launch() {
   const directory = await mkdtemp(join(tmpdir(), 'aork-workspace-browser-'));
@@ -346,7 +347,8 @@ test('deleting the Workspace a new Session was being started in clears that choi
     await page.goto(host.accessUrl);
     await register(page, host.external);
     const folder = basename(host.external);
-    await expect(createForm(page).getByRole('button', { name: '选择工作区' })).toContainText(folder);
+    // The chip carries the choice; with it made, the card is a composer and no longer a trigger.
+    await expect(workspaceChip(page)).toContainText(folder);
     await workspaceRow(page, folder).hover();
     await browser(page).getByRole('button', { name: `工作区“${folder}”的操作` }).click();
     await page.getByRole('menu', { name: '工作区操作' }).getByRole('menuitem', { name: '删除工作区…' }).click();
@@ -356,9 +358,11 @@ test('deleting the Workspace a new Session was being started in clears that choi
     await expect(dialog).toHaveCount(0);
     await expect(workspaceRow(page, folder)).toHaveCount(0);
     await expect(browser(page).getByText('暂无工作区', { exact: true })).toBeVisible();
-    // The new-Session surface stays; it no longer names the removed Workspace.
+    // The new-Session surface stays; it no longer names the removed Workspace: the chip falls
+    // back to its placeholder and the card is the picker trigger again.
     await expect(createForm(page)).toBeVisible();
-    await expect(createForm(page).getByRole('button', { name: '选择工作区' })).toContainText('选择工作区');
+    await expect(workspaceChip(page)).toContainText('选择工作区');
+    await expect(heroCardTrigger(page)).toBeVisible();
     expect(selection(page).has('workspace')).toBe(false);
     expect((await overview(page, host.accessUrl)).workspaces).toHaveLength(0);
     expect(errors).toEqual([]);
@@ -555,24 +559,26 @@ test('the new-Session picker lists the Workspaces, and its 添加工作区… re
     await sessionEnvironment(f);
     const extra = join(f.directory, 'extra'); await mkdir(extra, { recursive: true });
     await page.goto(f.host.accessUrl!);
+    await page.getByRole('complementary', { name: '工作台侧栏', exact: true }).getByRole('button', { name: '新建会话', exact: true }).click();
     await expect(createForm(page)).toBeVisible();
-    const trigger = createForm(page).getByRole('button', { name: '选择工作区' });
+    // The chip is the picker while the card is still the workspace-less trigger of the same name.
+    const trigger = workspaceChip(page);
     await trigger.click();
-    const listbox = page.getByRole('listbox', { name: '选择工作区' });
-    // The chosen Workspace carries the check; the add entry sits below the list.
-    await expect(listbox.getByRole('option', { name: 'Notes' })).toHaveAttribute('aria-selected', 'false');
-    await page.getByRole('button', { name: '添加工作区…', exact: true }).click();
+    const menu = page.getByRole('menu', { name: '选择工作区', exact: true });
+    // The chosen Workspace carries the check; the add entry sits pinned below the list.
+    await expect(menu.getByRole('menuitemradio', { name: 'Notes' })).toHaveAttribute('aria-checked', 'false');
+    await menu.getByRole('menuitemradio', { name: '添加工作区…', exact: true }).click();
     const picker = page.getByRole('dialog', { name: '目录选择器' });
     await gotoFolder(picker, extra);
     await picker.getByRole('button', { name: '选择', exact: true }).click();
     await expect(picker).toHaveCount(0);
-    // The picker menu closed with the choice and the field names the new Workspace.
-    await expect(listbox).toHaveCount(0);
+    // The picker menu closed with the choice and the chip names the new Workspace.
+    await expect(menu).toHaveCount(0);
     await expect(trigger).toContainText('extra');
     await expect(workspaceRow(page, 'extra')).toBeVisible();
-    // The browser offered the same registration only once, and the field can reopen on the longer list.
+    // The browser offered the same registration only once, and the menu can reopen on the longer list.
     await trigger.click();
-    await expect(listbox.getByRole('option', { name: 'extra' })).toHaveAttribute('aria-selected', 'true');
+    await expect(menu.getByRole('menuitemradio', { name: 'extra' })).toHaveAttribute('aria-checked', 'true');
     expect((await (await f.query('workspace.overview')).json()).workspaces).toHaveLength(2);
     expect(errors).toEqual([]);
   } finally { await page.goto('about:blank').catch(() => {}); await f.close(); }

@@ -1,6 +1,8 @@
 import { build } from 'esbuild';
 import { join } from 'node:path';
 import { sessionHost, sessionEnvironment } from './session-host.js';
+import { waitUntil as waitMcp } from './wait-until.js';
+export { waitMcp };
 export async function mcpHost(augment?: Parameters<typeof sessionHost>[1]) { return sessionHost(false, async (options) => { await augment?.(options); await build({ entryPoints: ['tests/fixtures/mcp-agent.ts'], outfile: join(options.directory, 'controlled-agent.mjs'), bundle: true, format: 'esm', platform: 'node', target: 'node24', define:{AORK_MCP_FIXTURE_STATE:JSON.stringify(join(options.directory,'mcp-native-state.json'))},banner: { js: "import {createRequire} from 'node:module';const require=createRequire(import.meta.url);" } }); }); }
 export async function startMcp(f: Awaited<ReturnType<typeof sessionHost>>, select = ['workspace-tools.read_text', 'workspace-tools.write_text']) {
     const env = await sessionEnvironment(f);
@@ -27,17 +29,6 @@ export async function startMcp(f: Awaited<ReturnType<typeof sessionHost>>, selec
         };
     }) => entry.session.id === session.id && entry.execution.state === 'ready'));
     return { env, session, run };
-}
-export async function waitMcp<T>(read: () => Promise<T>, accept: (value: T) => boolean) {
-    let value: T;
-    const deadline = Date.now() + 10000;
-    do {
-        value = await read();
-        if (accept(value))
-            return value;
-        await new Promise(resolve => setTimeout(resolve, 20));
-    } while (Date.now() < deadline);
-    throw Error('Expected MCP state missing: ' + JSON.stringify(value!));
 }
 export async function calls(f: Awaited<ReturnType<typeof sessionHost>>, sessionId: string) { return (await fetch(`${f.host.url}/api/resources/tools.calls?sessionId=${sessionId}`, { headers: { Cookie: f.cookie } })).json(); }
 export async function callMcp(f: Awaited<ReturnType<typeof sessionHost>>, sessionId: string, tool: string, arguments_: unknown, summarize = false) {

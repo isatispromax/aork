@@ -1,0 +1,202 @@
+/* Above the composer card: the Agent's task list and the queue of waiting inputs, after
+   deepseek-harness's TodoPanel.module.css and QueueDock (MIT). Both share the card's width and
+   the menu surface material, so they read as part of the composer rather than of the transcript. */
+
+.dock,
+.queue {
+  box-sizing: border-box;
+  width: calc(100% - 32px);
+  min-width: 0;
+  margin: 0 auto;
+  border: 0.5px solid var(--aork-border);
+  border-radius: var(--aork-radius-lg);
+  background: var(--aork-surface);
+  box-shadow: var(--aork-shadow-composer);
+}
+
+/* Floating cards above the composer enter like dsh's toast family: a short fade with a small
+   drop from above. */
+@media (prefers-reduced-motion: no-preference) {
+  .dock, .queue { animation: dock-enters 160ms ease-out; }
+}
+
+@keyframes dock-enters {
+  from { opacity: 0; translate: 0 -6px; }
+}
+
+/* ── Task list ─────────────────────────────────────────────────────────────────────────── */
+
+.dock { padding: 6px 12px; }
+
+.dockHeader {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  /* The negative inline margin spreads the hover fill to the card's padding edge, so the width
+     follows it across and the fill stays symmetric. */
+  width: calc(100% + 12px);
+  padding: 0 6px;
+  margin-inline: -6px;
+  border: none;
+  border-radius: var(--aork-radius-sm);
+  background: transparent;
+  color: var(--aork-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+/* The header reads as a wide quiet row: the negative inline margin keeps the hover fill flush
+   with the dock card's padding edge without shifting the contents. */
+@media (hover: hover) {
+  .dockHeader:hover { background: var(--aork-hover); }
+}
+
+.dockHeader:focus-visible { outline: 2px solid var(--aork-accent); outline-offset: 2px; }
+
+.dockIcon { display: grid; flex: none; place-items: center; width: 16px; height: 16px; color: var(--aork-text-tertiary); }
+
+.dockTitle { flex: none; font-size: 13px; line-height: 24px; font-weight: 500; color: var(--aork-text); }
+
+.dockProgress {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--aork-text-tertiary);
+  font-size: 13px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dockChevron {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--aork-text-tertiary);
+  transition: transform 100ms ease;
+}
+
+.dockHeader[aria-expanded='true'] .dockChevron { transform: rotate(180deg); }
+
+/* The task list stays mounted and folds on a grid track (dsh flow-motion's cadence): the track
+   eases 110ms after a 50ms delay, the item fades 70ms on the way down and 110ms on the way up.
+   No margin or padding on the item — a margin there would hold the 0fr track open at margin-box
+   height and leave a phantom gap under the folded dock. */
+.dockBody {
+  display: grid;
+  grid-template-rows: 0fr;
+  overflow: hidden;
+  transition: grid-template-rows 110ms cubic-bezier(0.4, 0, 0.2, 1) 50ms;
+}
+
+.dockBody[data-open] {
+  grid-template-rows: 1fr;
+}
+
+.dockItem {
+  min-height: 0;
+  /* Non-visible overflow keeps the list's own margins from collapsing through the item onto the
+     track: a collapsed-through margin would hold the 0fr track open at margin-box height. */
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 70ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.dockBody[data-open] > .dockItem {
+  opacity: 1;
+  transition: opacity 110ms cubic-bezier(0.4, 0, 0.2, 1) 50ms;
+}
+
+.tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  margin: 8px 0 2px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.task {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--aork-text-secondary);
+}
+
+.taskGlyph { display: inline-grid; flex: none; place-items: center; width: 14px; height: 14px; color: var(--aork-text-caption); }
+
+.task[data-status='completed'] .taskGlyph { color: var(--aork-success); }
+.task[data-status='in_progress'] .taskGlyph { color: var(--aork-text); }
+.task[data-status='completed'] .taskText { color: var(--aork-text-caption); text-decoration: line-through; text-decoration-color: var(--aork-border-strong); }
+.task[data-status='in_progress'] .taskText { color: var(--aork-text); font-weight: 500; }
+
+.taskText { min-width: 0; overflow-wrap: anywhere; }
+
+/* ── Queue ─────────────────────────────────────────────────────────────────────────────── */
+
+.queue { padding: 10px 12px; font-size: 13px; line-height: 20px; }
+
+.queueHeader { display: flex; justify-content: space-between; gap: 12px; color: var(--aork-text-secondary); }
+.queueHeader strong { font-weight: 550; color: var(--aork-text); }
+.queueHeader span { color: var(--aork-text-tertiary); font-size: 12px; }
+
+.queueList { margin: 8px 0 0; padding: 0; list-style: none; }
+
+.queueItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 0;
+}
+
+.queueItem + .queueItem { border-top: 0.5px solid var(--aork-border); }
+
+.queueText { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.queueText small { color: var(--aork-text-caption); font-size: 11px; }
+
+.queueItem > details { flex: none; margin: 0; }
+
+.queueRemove,
+.queueContinue {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--aork-radius-sm);
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  font: 12px/18px var(--aork-font);
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+@media (hover: hover) {
+  .queueRemove:hover:not(:disabled), .queueContinue:hover:not(:disabled) { background: var(--aork-hover); }
+}
+
+.queueRemove:focus-visible, .queueContinue:focus-visible { outline: 2px solid var(--aork-accent); outline-offset: 2px; }
+.queueRemove:disabled, .queueContinue:disabled { opacity: 0.5; cursor: default; }
+
+.queueNote { margin: 8px 0 0; color: var(--aork-text-tertiary); font-size: 12px; line-height: 18px; }
+
+.queueChoice { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0 0; font-size: 12px; line-height: 18px; cursor: pointer; }
+.queueChoice input { margin: 2px 0 0; }
+
+.queueContinue { margin-top: 8px; }
+
+@media (max-width: 640px) {
+  .dock, .queue { width: calc(100% - 16px); }
+  .queueItem { flex-wrap: wrap; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dockHeader, .dockChevron, .dockBody, .dockItem, .dockBody[data-open] > .dockItem,
+  .queueRemove, .queueContinue { transition: none; }
+}

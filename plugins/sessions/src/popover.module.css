@@ -1,0 +1,31 @@
+/* The free-content panel: the chip menus' material, with room for a picker. */
+.panel {
+  z-index: 1100;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(380px, calc(100vw - 16px));
+  max-height: min(420px, calc(100vh - 16px));
+  padding: 12px;
+  overflow-y: auto;
+  border-radius: var(--aork-radius-lg);
+  background: var(--aork-menu);
+  box-shadow: var(--aork-menu-shadow);
+  color: var(--aork-text);
+  font: 13px/20px var(--aork-font);
+}
+
+.panel :focus-visible {
+  outline: 2px solid var(--aork-accent);
+  outline-offset: 2px;
+}
+
+/* The panel surfaces in a beat, same as the chip menus (dsh dsh-context-menu-in). */
+@media (prefers-reduced-motion: no-preference) {
+  .panel { animation: popover-panel-in 40ms ease-out; }
+}
+
+@keyframes popover-panel-in {
+  from { opacity: 0; }
+}

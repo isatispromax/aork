@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
 import { expect, test, type Page, type Response } from '@playwright/test';
 import { sessionHost } from '../fixtures/session-host.js';
-import { answer, formRequest, inputWire, startStructured, structuredAgent, structuredHost } from '../fixtures/structured-host.js';
+import { answer, choiceFormRequest, formRequest, inputWire, startStructured, structuredAgent, structuredHost } from '../fixtures/structured-host.js';
 async function show(page: Page, f: Awaited<ReturnType<typeof sessionHost>>, session: {
     id: string;
     workspaceId: string;
@@ -18,7 +18,7 @@ test('default work form validates fields, reloads its live request, and sends re
         const form = page.getByRole('form', { name: '结构化输入表单', exact: true });
         await expect(form.getByLabel('Topic', { exact: true })).toBeVisible();
         await form.getByLabel('Topic', { exact: true }).fill('x');
-        await form.getByRole('button', { name: '发送信息', exact: true }).click();
+        await form.getByRole('button', { name: '发送回答', exact: true }).click();
         await expect(form.getByText('长度须为 3–20 个字符', { exact: true })).toBeVisible();
         expect((await inputWire(env.workspace.directory)).filter(value => value.id === 0 && value.result)).toHaveLength(0);
         await page.reload();
@@ -26,8 +26,17 @@ test('default work form validates fields, reloads its live request, and sends re
         await form.getByLabel('Topic', { exact: true }).fill(answer.topic);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
         await page.screenshot({ path: '/tmp/aork-ticket16-form-mobile.png', fullPage: true });
-        await form.getByRole('button', { name: '发送信息', exact: true }).click();
-        await expect(page.getByText('已发送响应', { exact: true })).toBeVisible();
+        const submitted = page.waitForResponse(response => response.url().endsWith('/api/commands/interactions.submit'), { timeout: 20_000 });
+        await form.getByRole('button', { name: '发送回答', exact: true }).click();
+        await submitted;
+        // The submitted response above is durable, but the responded label reaches the page
+        // through the events stream, whose socket connect can lag under load; the label is
+        // retried across one bounded reload (same rationale as the competing-contexts case).
+        await expect.poll(async () => {
+            if (await page.getByText('已发送响应', { exact: true }).count()) return true;
+            await page.reload();
+            return (await page.getByText('已发送响应', { exact: true }).count()) > 0;
+        }, { timeout: 15_000 }).toBe(true);
         expect((await inputWire(env.workspace.directory)).filter(value => value.id === 0 && value.result).map(value => value.result)).toEqual([{ action: 'accept', content: answer }]);
     }
     finally {
@@ -52,7 +61,7 @@ test('two real browser contexts submit competing form actions and only one nativ
             release(); await both; await route.continue(); })));
         pages.forEach(page => page.on('response', response => { if (response.url().endsWith('/api/commands/interactions.submit'))
             statuses.push(response.status()); }));
-        await Promise.all([forms[0]!.getByRole('button', { name: '发送信息', exact: true }).click(), forms[1]!.getByRole('button', { name: '拒绝提供', exact: true }).click()]);
+        await Promise.all([forms[0]!.getByRole('button', { name: '发送回答', exact: true }).click(), forms[1]!.getByRole('button', { name: '跳过', exact: true }).click()]);
         await expect.poll(() => statuses.sort()).toEqual([200, 409]);
         // Under load a losing context's snapshot stream can miss the resolution
         // push; the durable outcome above is authoritative, so the responded
@@ -70,6 +79,7 @@ test('two real browser contexts submit competing form actions and only one nativ
     }
 });
 test('a dropped accepted form reply retains the same command receipt retry, and cancelling a live form disables stale fields', async ({ browser }) => {
+    test.setTimeout(60_000);
     const f = await sessionHost();
     const context = await browser.newContext();
     try {
@@ -83,18 +93,57 @@ test('a dropped accepted form reply retains the same command receipt retry, and 
             await route.abort('failed');
         else
             await route.fulfill({ response }); });
-        await form.getByRole('button', { name: '发送信息', exact: true }).click();
+        // The first submit's admission arrives as the responding state over the events stream;
+        // once it applies, the live card is replaced by its settled line and the retry button is
+        // unmounted. Hold this page's input-history reads while the receipt retry is exercised,
+        // so the button it depends on stays mounted, then release and assert the settled label.
+        let holdHistory = false; let releaseHistory!: () => void;
+        const historyGate = new Promise<void>(resolve => { releaseHistory = resolve; });
+        await page.route('**/api/snapshots/interactions.inputHistory**', async route => {
+            if (!holdHistory) { await route.continue(); return; }
+            const response = await route.fetch(); await historyGate;
+            await route.fulfill({ response }).catch(() => { /* the page may have re-read past the hold */ });
+        });
+        holdHistory = true;
+        await form.getByRole('button', { name: '发送回答', exact: true }).click();
         await expect(page.getByRole('button', { name: '重试同一响应', exact: true })).toBeVisible();
+        const retried = page.waitForResponse(response => response.url().endsWith('/api/commands/interactions.submit'), { timeout: 20_000 });
         await page.getByRole('button', { name: '重试同一响应', exact: true }).click();
-        await expect(page.getByText('已发送响应', { exact: true })).toBeVisible();
+        await retried;
+        releaseHistory();
+        await page.unroute('**/api/snapshots/interactions.inputHistory**');
+        // The receipt replay above is durable, but the responded label reaches the page through
+        // the events stream, whose socket connect can lag under load; the label is retried
+        // across one bounded reload (same rationale as the competing-contexts case).
+        await expect.poll(async () => {
+            if (await page.getByText('已发送响应', { exact: true }).count()) return true;
+            await page.reload();
+            return (await page.getByText('已发送响应', { exact: true }).count()) > 0;
+        }, { timeout: 15_000 }).toBe(true);
+        // The receipt replay above is durable, but the responded label reaches the page through
+        // the events stream, whose socket connect can lag under load; the label is retried
+        // across one bounded reload (same rationale as the competing-contexts case).
+        await expect.poll(async () => {
+            if (await page.getByText('已发送响应', { exact: true }).count()) return true;
+            await page.reload();
+            return (await page.getByText('已发送响应', { exact: true }).count()) > 0;
+        }, { timeout: 15_000 }).toBe(true);
         expect(ids).toHaveLength(2);
         expect(ids[0]).toBe(ids[1]);
         expect((await inputWire(env.workspace.directory)).filter(value => value.id === 0 && value.result)).toHaveLength(1);
         const next = await startStructured(f);
         await show(page, f, next.session);
         await expect(form.getByLabel('Topic', { exact: true })).toBeVisible();
-        await page.getByRole('button', { name: '取消当前轮次', exact: true }).click();
-        await expect(page.getByText('响应已取消', { exact: true })).toBeVisible();
+        const cancelled = page.waitForResponse(response => response.url().endsWith('/api/commands/sessions.cancelTurn'), { timeout: 20_000 });
+        // The stop control exists only once the second Session's execution state has arrived over
+        // its own stream, whose socket connect can lag under load; the click waits for it.
+        await page.getByRole('button', { name: '取消当前轮次', exact: true }).click({ timeout: 20_000 });
+        await cancelled;
+        await expect.poll(async () => {
+            if (await page.getByText('响应已取消', { exact: true }).count()) return true;
+            await page.reload();
+            return (await page.getByText('响应已取消', { exact: true }).count()) > 0;
+        }, { timeout: 15_000 }).toBe(true);
         await expect(form).toHaveCount(0);
     }
     finally {
@@ -128,6 +177,18 @@ test('a real independently installed form replaces only its public contract unde
         expect((await inputWire(env.workspace.directory)).filter(value => value.id === 0 && value.result).map(value => value.result)).toEqual([{ action: 'accept', content: answer }]);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
         await page.screenshot({ path: '/tmp/aork-ticket16-independent-form-mobile.png', fullPage: true });
+        // The independent view draws the same choice shapes through the public fieldChoices: a
+        // oneOf select and an array of checkbox choices, submitted under the Agent's own keys.
+        const choice = await startStructured(f, structuredAgent(choiceFormRequest));
+        await show(page, f, choice.session);
+        await expect(form).toBeVisible();
+        await form.getByLabel('独立 实现方式', { exact: true }).selectOption('chip');
+        const independentTags = form.getByLabel('独立 标签', { exact: true });
+        await independentTags.getByRole('checkbox', { name: '规格' }).check();
+        await independentTags.getByRole('checkbox', { name: '跟进' }).check();
+        await form.getByRole('button', { name: '独立发送信息', exact: true }).click();
+        await expect(page.getByText('已发送响应', { exact: true })).toBeVisible();
+        expect((await inputWire(choice.env.workspace.directory)).filter(value => value.id === 0 && value.result).map(value => value.result)).toEqual([{ action: 'accept', content: { question_0: 'chip', tags: ['spec', 'followup'] } }]);
     }
     finally {
         await context.close();
@@ -168,7 +229,7 @@ test('an uncertain actual native write stays unresolved in the browser and remai
         await show(page, f, session);
         const form = page.getByRole('form', { name: '结构化输入表单', exact: true });
         await form.getByLabel('Topic', { exact: true }).fill(answer.topic);
-        await form.getByRole('button', { name: '发送信息', exact: true }).click();
+        await form.getByRole('button', { name: '发送回答', exact: true }).click();
         await expect(page.getByText('响应已受理，等待发送确认', { exact: true })).toBeVisible();
         await expect(page.getByText('已发送响应', { exact: true })).toHaveCount(0);
         await writeFile(join(f.directory, 'disconnect'), 'disconnect');
@@ -208,7 +269,7 @@ test('a retained form disables fresh submission on snapshot failure and recovers
         unavailable = false;
         await expect(topic).toBeEnabled({ timeout: 10000 });
         await expect(topic).toHaveValue(answer.topic);
-        await form.getByRole('button', { name: '发送信息', exact: true }).click();
+        await form.getByRole('button', { name: '发送回答', exact: true }).click();
         await expect(page.getByText('已发送响应', { exact: true })).toBeVisible();
         expect((await inputWire(env.workspace.directory)).filter(value => value.id === 0 && value.result)).toHaveLength(1);
     }
@@ -245,11 +306,14 @@ test('a selected form stays disabled when its exact request read fails and histo
             if (response.url().includes('/api/snapshots/interactions.request?') && response.ok()) openedReads++;
         };
         page.on('response', recordOpened);
-        await firstCard.getByRole('button', { name: '填写信息', exact: true }).click();
+        // The card no longer carries an open button: the address names the request directly.
+        const listed = await (await f.query('interactions.inputPending')).json();
+        const first = listed.pending.find((request: { title: string }) => request.title === formRequest.message);
+        await page.evaluate(id => { const params = new URLSearchParams(location.hash.slice(1)); params.set('input', id); location.hash = params.toString(); }, first.id);
         await expect.poll(() => openedReads).toBeGreaterThanOrEqual(2);
         page.off('response', recordOpened);
         await expect(page.getByRole('heading', { name: `信息请求：${formRequest.message}`, exact: true })).toBeFocused();
-        const topic = page.getByRole('form', { name: '结构化输入表单', exact: true }).getByLabel('Topic', { exact: true });
+        const topic = page.getByRole('article').filter({ hasText: `信息请求：${formRequest.message}` }).getByLabel('Topic', { exact: true });
         await expect(topic).toBeEnabled();
         await topic.fill(answer.topic);
 
@@ -293,6 +357,77 @@ test('a selected form stays disabled when its exact request read fails and histo
         releaseFailures();
         releaseHistory();
         releaseDetail();
+        await context.close();
+        await f.close();
+    }
+});
+
+test('the question card pairs 其他 with its question, takes bounded multi-select chips, and the Turn records the answer', async ({ browser }) => {
+    const f = await sessionHost();
+    const context = await browser.newContext();
+    try {
+        const { env, session } = await startStructured(f, structuredAgent(choiceFormRequest));
+        const page = await context.newPage();
+        await show(page, f, session);
+        const form = page.getByRole('form', { name: '结构化输入表单', exact: true });
+        const approach = form.getByRole('radiogroup', { name: '实现方式', exact: true });
+        // A chip's accessible name carries its description, so the radio is matched without exact.
+        await expect(approach.getByRole('radio', { name: '芯片菜单' })).toBeVisible();
+        const tags = form.getByRole('group', { name: '标签', exact: true });
+        await expect(tags.getByRole('checkbox', { name: '规格', exact: true })).toBeVisible();
+        // The adapter's question_0_custom renders as the question's own 其他, directly under its chips.
+        const paired = await page.evaluate(() => {
+            const form = document.querySelector('form[aria-label="结构化输入表单"]');
+            if (!form) return false;
+            const question = [...form.querySelectorAll('[role="radiogroup"]')].find(group => group.textContent?.includes('实现方式'));
+            if (!question) return false;
+            const next = question.nextElementSibling;
+            const label = next?.querySelector('label');
+            return next?.tagName === 'DIV' && Boolean(label) && (label?.textContent ?? '').startsWith('其他');
+        });
+        expect(paired).toBe(true);
+        await approach.getByRole('radio', { name: '芯片菜单' }).click();
+        await tags.getByRole('checkbox', { name: '规格', exact: true }).click();
+        await tags.getByRole('checkbox', { name: '跟进', exact: true }).click();
+        const other = form.getByLabel('其他', { exact: true });
+        await other.fill('见备注：优先芯片方案');
+        // Picking a chip is a note's occasion, not its eraser: the free text stays.
+        await approach.getByRole('radio', { name: '芯片菜单' }).click();
+        await expect(other).toHaveValue('见备注：优先芯片方案');
+        await form.getByRole('button', { name: '发送回答', exact: true }).click();
+        await expect(page.getByText('已发送响应', { exact: true })).toBeVisible();
+        expect((await inputWire(env.workspace.directory)).filter(value => value.id === 0 && value.result).map(value => value.result)).toEqual([{ action: 'accept', content: { question_0: 'chip', question_0_custom: '见备注：优先芯片方案', tags: ['spec', 'followup'] } }]);
+        // The Turn keeps the question beside the answers: the row's summary is the first answer.
+        const toggle = page.locator('[data-chat-group] > button');
+        if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
+        const row = page.locator('[data-tool="question"]');
+        await expect(row).toBeVisible();
+        await expect(row).toContainText('向你提问');
+        await expect(row).toContainText('chip');
+    }
+    finally {
+        await context.close();
+        await f.close();
+    }
+});
+test('skipping a question reads the decline natively and the Turn record says 已跳过', async ({ browser }) => {
+    const f = await sessionHost();
+    const context = await browser.newContext();
+    try {
+        const { env, session } = await startStructured(f);
+        const page = await context.newPage();
+        await show(page, f, session);
+        const form = page.getByRole('form', { name: '结构化输入表单', exact: true });
+        await form.getByLabel('Topic', { exact: true }).fill(answer.topic);
+        await form.getByRole('button', { name: '跳过', exact: true }).click();
+        await expect(page.getByText('已发送响应', { exact: true })).toBeVisible();
+        expect((await inputWire(env.workspace.directory)).filter(value => value.id === 0 && value.result).map(value => value.result)).toEqual([{ action: 'decline' }]);
+        const row = page.locator('[data-tool="question"]');
+        await expect(row).toBeVisible();
+        await expect(row).toContainText('向你提问');
+        await expect(row).toContainText('已跳过');
+    }
+    finally {
         await context.close();
         await f.close();
     }

@@ -1,4 +1,73 @@
 import type { AccessState, JsonValue } from './index.js';
+import { spawn } from 'node:child_process';
+
+/** The server account's environment as its interactive login shell defines it: where the
+ * account's package managers, version managers and Agents put their programs. A Host started
+ * from a launcher or a service manager inherits little of it.
+ *
+ * Form taken from orca's `login-shell-environment.ts` (MIT, Copyright (c) 2026 Lovecast Inc.):
+ * the login shell prints its environment NUL-separated between two markers, so banner output
+ * before or after never parses as a variable. A shell that fails or hangs resolves to the
+ * Host's own environment; an empty capture is never trusted. */
+const SHELL_TIMEOUT_MS = 5000;
+const SHELL_OUTPUT_LIMIT = 1024 * 1024;
+const ENV_START = '__AORK_SHELL_ENV_START__';
+const ENV_END = '__AORK_SHELL_ENV_END__';
+/** A capture serves later launches for this long; installing an Agent shows after it elapses. */
+const CAPTURE_TTL_MS = 30_000;
+let captured: { readonly value: Readonly<Record<string, string>>; readonly at: number } | undefined;
+let capturing: Promise<Readonly<Record<string, string>>> | undefined;
+
+function hostProcessEnvironment(): Readonly<Record<string, string>> {
+  const environment: Record<string, string> = {};
+  for (const [name, value] of Object.entries(process.env)) if (value !== undefined) environment[name] = value;
+  return environment;
+}
+
+function parseShellEnvironment(output: Buffer): Readonly<Record<string, string>> | undefined {
+  const start = output.indexOf(`\0${ENV_START}\0`);
+  const end = start === -1 ? -1 : output.indexOf(`\0${ENV_END}\0`, start + ENV_START.length + 2);
+  if (start === -1 || end === -1) return undefined;
+  const environment: Record<string, string> = {};
+  for (const entry of output.subarray(start + ENV_START.length + 2, end).toString('utf8').split('\0')) {
+    const separator = entry.indexOf('=');
+    if (separator > 0) environment[entry.slice(0, separator)] = entry.slice(separator + 1);
+  }
+  return Object.keys(environment).length > 0 ? environment : undefined;
+}
+
+function captureShellEnvironment(): Promise<Readonly<Record<string, string>>> {
+  return new Promise(resolve => {
+    if (process.platform === 'win32') { resolve(hostProcessEnvironment()); return; }
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (value: Readonly<Record<string, string>>) => { if (!settled) { settled = true; clearTimeout(timer); resolve(value); } };
+    let output: Buffer = Buffer.alloc(0);
+    let child: ReturnType<typeof spawn>;
+    try { child = spawn(process.env.SHELL || '/bin/sh', ['-ilc', `printf '\\0${ENV_START}\\0'; /usr/bin/env -0; printf '\\0${ENV_END}\\0'`], { stdio: ['ignore', 'pipe', 'pipe'], detached: true }); }
+    catch { finish(hostProcessEnvironment()); return; }
+    // The shell leads its own group, so a start-up file that hangs takes its children with it.
+    timer = setTimeout(() => { try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* already gone */ } finish(hostProcessEnvironment()); }, SHELL_TIMEOUT_MS);
+    child.stdout?.on('data', (chunk: Buffer) => { if (output.byteLength < SHELL_OUTPUT_LIMIT) output = Buffer.concat([output, chunk]).subarray(0, SHELL_OUTPUT_LIMIT); });
+    child.stdout?.on('error', () => finish(hostProcessEnvironment()));
+    child.once('error', () => finish(hostProcessEnvironment()));
+    child.once('exit', () => finish(parseShellEnvironment(output) ?? hostProcessEnvironment()));
+  });
+}
+
+/** Resolves the login-shell environment, reusing a capture younger than half a minute. */
+export function resolveLoginShellEnvironment(): Promise<Readonly<Record<string, string>>> {
+  if (captured && Date.now() - captured.at < CAPTURE_TTL_MS) return Promise.resolve(captured.value);
+  capturing ??= captureShellEnvironment().then(value => { captured = { value, at: Date.now() }; return value; }).finally(() => { capturing = undefined; });
+  return capturing;
+}
+
+/** The named subset of an environment; names the environment lacks are simply absent. */
+export function pickEnvironment(environment: Readonly<Record<string, string>>, names: readonly string[]): Record<string, string> {
+  const picked: Record<string, string> = {};
+  for (const name of names) if (environment[name] !== undefined) picked[name] = environment[name]!;
+  return picked;
+}
 
 export type Disposer = () => void | Promise<void>;
 export interface RequestContext {

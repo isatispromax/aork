@@ -1,8 +1,15 @@
 import { afterEach, expect, test } from 'vitest';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionEnvironment, sessionHost } from './fixtures/session-host.js';
+import { controlledAgent } from './fixtures/acp-agent.js';
+import { waitUntil } from './fixtures/wait-until.js';
 const cleanup: Array<() => Promise<void>> = [];
+async function ready(f: Awaited<ReturnType<typeof sessionHost>>, state: string, sessionId?: string) {
+  const value = await waitUntil(async () => await (await f.query()).json(), value => value.sessions?.find((candidate: { session: { id: string } }) => !sessionId || candidate.session.id === sessionId)?.execution?.state === state);
+  return value.sessions.find((candidate: { session: { id: string } }) => !sessionId || candidate.session.id === sessionId);
+}
+
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 
 test('Session creation persists its own stable identity and environment without starting a Run', async () => {
@@ -84,3 +91,89 @@ test('a public lifecycle archive participant can refuse archival without changin
   expect((await f.command('test.archivePolicy', { blocked: false })).status).toBe(200);
   expect((await f.command('sessions.archive', { id: created.result.id }, commandId)).status).toBe(200);
 });
+
+test('a Session created without a name is titled by its first accepted input and keeps that title', async () => {
+  const f = await sessionHost(); cleanup.push(() => f.close());
+  await writeFile(join(f.directory, 'controlled-agent.mjs'), controlledAgent());
+  const environment = await sessionEnvironment(f);
+  const created = await (await f.command('sessions.create', { workspaceId: environment.workspace.id, profileId: environment.profile.id })).json();
+  // Without a name the Session waits for its first input to name it.
+  expect(created.result).toMatchObject({ autoTitle: true, status: 'open' });
+  expect(created.result.name).toBeUndefined();
+  expect((await f.command('sessions.startRun', { sessionId: created.result.id })).status).toBe(200);
+  await ready(f, 'ready', created.result.id);
+  expect((await f.command('sessions.sendText', { sessionId: created.result.id, text: '# 梳理契约\n正文' })).status).toBe(200);
+  const titled = (await (await f.query()).json()).sessions.find((entry: { session: { id: string } }) => entry.session.id === created.result.id)!.session;
+  expect(titled.name).toBe('梳理契约');
+  expect(titled.autoTitle).toBeUndefined();
+  // A later input does not rename it.
+  expect((await f.command('sessions.sendText', { sessionId: created.result.id, text: '继续' })).status).toBe(200);
+  const again = (await (await f.query()).json()).sessions.find((entry: { session: { id: string } }) => entry.session.id === created.result.id)!.session;
+  expect(again.name).toBe('梳理契约');
+}, 30_000);
+
+test('a manual rename keeps its name through the first accepted input and clears the provisional title flag', async () => {
+  const f = await sessionHost(); cleanup.push(() => f.close());
+  await writeFile(join(f.directory, 'controlled-agent.mjs'), controlledAgent());
+  const environment = await sessionEnvironment(f);
+  const created = await (await f.command('sessions.create', { workspaceId: environment.workspace.id, profileId: environment.profile.id })).json();
+  expect((await f.command('sessions.rename', { id: created.result.id, name: '手改的名称' })).status).toBe(200);
+  const renamed = (await (await f.query()).json()).sessions.find((entry: { session: { id: string } }) => entry.session.id === created.result.id)!.session;
+  expect(renamed.name).toBe('手改的名称');
+  expect(renamed.autoTitle).toBeUndefined();
+  expect((await f.command('sessions.startRun', { sessionId: created.result.id })).status).toBe(200);
+  await ready(f, 'ready', created.result.id);
+  expect((await f.command('sessions.sendText', { sessionId: created.result.id, text: '# 梳理契约\n正文' })).status).toBe(200);
+  const kept = (await (await f.query()).json()).sessions.find((entry: { session: { id: string } }) => entry.session.id === created.result.id)!.session;
+  expect(kept.name).toBe('手改的名称');
+  expect(kept.autoTitle).toBeUndefined();
+}, 30_000);
+
+test('an input that yields no title leaves the Session untitled until a later input names it', async () => {
+  const f = await sessionHost(); cleanup.push(() => f.close());
+  await writeFile(join(f.directory, 'controlled-agent.mjs'), controlledAgent());
+  const environment = await sessionEnvironment(f);
+  const created = await (await f.command('sessions.create', { workspaceId: environment.workspace.id, profileId: environment.profile.id })).json();
+  expect((await f.command('sessions.startRun', { sessionId: created.result.id })).status).toBe(200);
+  await ready(f, 'ready', created.result.id);
+  // A heading that strips to nothing yields no title, so the Session stays untitled.
+  expect((await f.command('sessions.sendText', { sessionId: created.result.id, text: '# \n正文' })).status).toBe(200);
+  const untitled = (await (await f.query()).json()).sessions.find((entry: { session: { id: string } }) => entry.session.id === created.result.id)!.session;
+  expect(untitled.name).toBeUndefined();
+  expect(untitled.autoTitle).toBe(true);
+  // The next accepted input that yields a title names it.
+  expect((await f.command('sessions.sendText', { sessionId: created.result.id, text: '继续' })).status).toBe(200);
+  const titled = (await (await f.query()).json()).sessions.find((entry: { session: { id: string } }) => entry.session.id === created.result.id)!.session;
+  expect(titled.name).toBe('继续');
+  expect(titled.autoTitle).toBeUndefined();
+}, 30_000);
+
+test('a Session created with a name keeps it through its first accepted input', async () => {
+  const f = await sessionHost(); cleanup.push(() => f.close());
+  await writeFile(join(f.directory, 'controlled-agent.mjs'), controlledAgent());
+  const environment = await sessionEnvironment(f);
+  const created = await (await f.command('sessions.create', environment.input)).json();
+  expect(created.result.name).toBe('Research conversation');
+  expect((await f.command('sessions.startRun', { sessionId: created.result.id })).status).toBe(200);
+  await ready(f, 'ready', created.result.id);
+  expect((await f.command('sessions.sendText', { sessionId: created.result.id, text: '# 另一个名字\n正文' })).status).toBe(200);
+  const kept = (await (await f.query()).json()).sessions.find((entry: { session: { id: string } }) => entry.session.id === created.result.id)!.session;
+  expect(kept.name).toBe('Research conversation');
+  expect(kept.autoTitle).toBeUndefined();
+}, 30_000);
+
+test('a Session created from an Agent type alone takes that type default Profile, created once and reused', async () => {
+  const f = await sessionHost(); cleanup.push(() => f.close());
+  const environment = await sessionEnvironment(f);
+  const created = await f.command('sessions.create', { workspaceId: environment.workspace.id, providerId: 'session.test' });
+  expect(created.status).toBe(200);
+  const session = (await created.json()).result;
+  expect(session.profile).toMatchObject({ providerId: 'session.test', origin: 'default', authentication: 'none', credentialRef: null });
+  // The second Session of the same type reuses the Profile the first one created.
+  const other = await (await f.command('sessions.create', { workspaceId: environment.workspace.id, providerId: 'session.test' })).json();
+  expect(other.result.profile.id).toBe(session.profile.id);
+  const overview = await (await f.query('agents.overview')).json();
+  const defaults = overview.profiles.filter((entry: { profile: { providerId: string; origin?: string } }) => entry.profile.providerId === 'session.test' && entry.profile.origin === 'default');
+  expect(defaults).toHaveLength(1);
+  expect(defaults[0]!.profile.id).toBe(session.profile.id);
+}, 30_000);

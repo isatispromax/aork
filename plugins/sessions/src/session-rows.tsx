@@ -8,6 +8,7 @@ import { HandoffModalHost } from './handoff.js';
 import { RowMenu } from './row-menu.js';
 import type { MenuAnchor, MenuItem } from './row-menu.js';
 import { useBrowserData } from './browser-data.js';
+import { sessionTitle } from './data.js';
 import { EllipsisIcon, PinIcon } from './icons.js';
 import styles from './session-rows.module.css';
 
@@ -96,7 +97,7 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
         return entry.session.workspaceId === scope.workspaceId;
       }
       if (scope.kind === 'flat') return true;
-      return entry.session.name.toLowerCase().includes(needle) || entry.session.id.toLowerCase().includes(needle) || workspaceName(entry.session.workspaceId).toLowerCase().includes(needle);
+      return (entry.session.name ?? '').toLowerCase().includes(needle) || entry.session.id.toLowerCase().includes(needle) || workspaceName(entry.session.workspaceId).toLowerCase().includes(needle);
     }).sort(compare);
   }, [data.projection, data.workspaces, registered, scope, ctx.orderBy]);
   // Rows that need attention, the shown Session and a revealed one are never below the watermark.
@@ -191,28 +192,28 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
         const selected = entry.session.id === chosen.sessionId;
         const menuOpen = menu !== undefined && menuFor.current?.session.id === entry.session.id;
         return search
-          ? <li key={entry.session.id} role="treeitem" aria-selected={selected} aria-label={entry.session.name} data-session-row={entry.session.id} data-row-key={`session:${entry.session.id}`} tabIndex={0}
+          ? <li key={entry.session.id} role="treeitem" aria-selected={selected} aria-label={sessionTitle(entry.session)} data-session-row={entry.session.id} data-row-key={`session:${entry.session.id}`} tabIndex={0}
               className={`${styles.searchRow}${selected ? ` ${styles.selected}` : ''}`} onClick={() => select(entry)}
               onKeyDown={event => openOnEnter(event, () => select(entry))}>
             <span className={styles.searchHeading}>
               <span className={styles.slot}>{status && <StatusDot status={status} label={statusLabel[status]} />}</span>
-              <span className={styles.searchTitle}>{entry.session.name}</span>
+              <span className={styles.searchTitle}>{sessionTitle(entry.session)}</span>
             </span>
             <span className={styles.searchMeta}><span className={styles.searchWorkspace}>{workspaceName(entry.session.workspaceId)}</span></span>
           </li>
-          : <li key={entry.session.id} role="treeitem" aria-selected={selected} aria-label={entry.session.name} data-session-row={entry.session.id} data-row-key={`session:${entry.session.id}`} tabIndex={0}
+          : <li key={entry.session.id} role="treeitem" aria-selected={selected} aria-label={sessionTitle(entry.session)} data-session-row={entry.session.id} data-row-key={`session:${entry.session.id}`} tabIndex={0}
               className={`${styles.row}${selected ? ` ${styles.selected}` : ''}${menuOpen ? ` ${styles.menuOpen}` : ''}${dragging?.sessionId === entry.session.id ? ` ${styles.dragging}` : ''}${dragging?.over?.id === entry.session.id ? ` ${dragging.over.half === 'before' ? styles.dropBefore : styles.dropAfter}` : ''}`}
               onClick={() => select(entry)} onKeyDown={event => openOnEnter(event, () => select(entry))}
               onContextMenu={event => { event.preventDefault(); openMenu(event, entry); }}
               onPointerDown={event => rowPointerDown(event, entry)} onPointerMove={rowPointerMove} onPointerUp={rowPointerEnd} onPointerCancel={rowPointerEnd}>
             <span className={styles.slot}>{status && <StatusDot status={status} label={statusLabel[status]} />}</span>
-            <span className={styles.title} title={entry.session.name}>{entry.session.name}</span>
+            <span className={styles.title} title={sessionTitle(entry.session)}>{sessionTitle(entry.session)}</span>
             <span className={styles.resting}>
               <span className={styles.time} aria-hidden={status === 'pending' ? true : undefined}>{status === 'pending' ? '待处理' : relativeTime(entry.session.updatedAt, entry.session.createdAt, now)}</span>
               {entry.session.pinned && <span className={styles.pin} role="img" aria-label="已置顶"><PinIcon /></span>}
             </span>
             <span className={styles.actions} onClick={stop}>
-              <button type="button" className={styles.iconButton} aria-label={`会话“${entry.session.name}”的操作`} title="更多操作" onClick={event => openMenu(event, entry)}><EllipsisIcon /></button>
+              <button type="button" className={styles.iconButton} aria-label={`会话“${sessionTitle(entry.session)}”的操作`} title="更多操作" onClick={event => openMenu(event, entry)}><EllipsisIcon /></button>
             </span>
           </li>;
       })}
@@ -226,7 +227,7 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
     {search && rows.length > visible.length && <p className={styles.limit}>仅显示前 {visible.length} 条结果，请缩小搜索范围。</p>}
     {dragging && (() => {
       const entry = rows.find(item => item.session.id === dragging.sessionId);
-      return entry ? <div className={styles.ghost} style={{ left: dragging.x + 10, top: dragging.y + 8 }} aria-hidden="true">{entry.session.name}</div> : null;
+      return entry ? <div className={styles.ghost} style={{ left: dragging.x + 10, top: dragging.y + 8 }} aria-hidden="true">{sessionTitle(entry.session)}</div> : null;
     })()}
     {menu && <RowMenu anchor={menu} label="会话操作" items={menuItems()} dismiss={() => setMenu(undefined)} />}
     {renaming && <RenameDialog runtime={runtime} session={renaming} close={() => setRenaming(undefined)} />}
@@ -250,7 +251,7 @@ function StatusDot({ status, label }: { status: RowStatus; label: string }) {
 
 function RenameDialog({ runtime, session, close }: { runtime: UiRuntime; session: Session; close(): void }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [name, setName] = useState(session.name);
+  const [name, setName] = useState(session.name ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => { const before = document.activeElement as HTMLElement | null; dialog.current?.showModal(); return () => { dialog.current?.close(); if (before?.isConnected) before.focus(); } }, []);

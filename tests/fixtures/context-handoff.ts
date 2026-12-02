@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionHost, sessionEnvironment } from './session-host.js';
+import { waitUntil } from './wait-until.js';
 
 /** Two real providers: A (session.test) keeps native load; B (session.alternate) never loads native sessions. */
 export async function handoffHost() {
@@ -54,9 +55,8 @@ export async function entry(f: Awaited<ReturnType<typeof sessionHost>>, sessionI
   assert.ok(value, `session ${sessionId} missing`);
   return value as any;
 }
-export async function waitFor(f: Awaited<ReturnType<typeof sessionHost>>, check: () => Promise<boolean>, attempts = 400) {
-  for (let n = 0; n < attempts; n++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 20)); }
-  throw new Error('condition not reached');
+export function waitFor(f: Awaited<ReturnType<typeof sessionHost>>, check: () => Promise<boolean>) {
+  return waitUntil(check, reached => reached);
 }
 export function resource(f: Awaited<ReturnType<typeof sessionHost>>, name: string, parameters: string) {
   return fetch(`${f.host.url}/api/resources/${name}?${parameters}`, { headers: { Cookie: f.cookie } });

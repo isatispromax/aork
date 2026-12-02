@@ -2,12 +2,17 @@ import assert from 'node:assert/strict';
 import {readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {sessionHost,sessionEnvironment} from './session-host.js';
-export async function waitEntry(f:Awaited<ReturnType<typeof sessionHost>>,state:string){let value:any;for(let n=0;n<400;n++){value=await(await f.query()).json();if(value.sessions?.[0]?.execution.state===state)return value.sessions[0];await new Promise(resolve=>setTimeout(resolve,20));}throw new Error(JSON.stringify(value));}
+import {waitUntil} from './wait-until.js';
+export async function waitEntry(f:Awaited<ReturnType<typeof sessionHost>>,state:string){return (await waitUntil(async () => await (await f.query()).json(),value=>value.sessions?.[0]?.execution.state===state)).sessions[0];}
 export async function resource(f:Awaited<ReturnType<typeof sessionHost>>,name:string,parameters:string){return fetch(`${f.host.url}/api/resources/${name}?${parameters}`,{headers:{Cookie:f.cookie}});}
 export async function nativeRecoveryFixture(replacement:false|'recovery'=false,scenario:'complete'|'interrupted-prefix'|'large-completed'='complete'){
  const f=await sessionHost(replacement,async({directory,distributionDir})=>{
   const path=join(distributionDir,'plugins/session-test-agent/0.1.0/server.js');
-  const source=await readFile(path,'utf8');await writeFile(path,`import {existsSync} from 'node:fs';\n`+source.replace("parseParameters(value)",`inspectNativeSession({nativeSessionId}) {return {available:nativeSessionId==='native-persisted'&&existsSync(${JSON.stringify(join(directory,'native-history.json'))})};}, parseParameters(value)`));
+  // Detection reads the Agent executable again: the version-mismatch test rewrites its --version
+  // output and recovery must recheck it (the shared Host keeps detection fixed).
+  const source=await readFile(path,'utf8');await writeFile(path,`import {existsSync} from 'node:fs';\nimport { execFileSync } from 'node:child_process';\n`+source
+   .replace("parseParameters(value)",`inspectNativeSession({nativeSessionId}) {return {available:nativeSessionId==='native-persisted'&&existsSync(${JSON.stringify(join(directory,'native-history.json'))})};}, parseParameters(value)`)
+   .replace("const detect = () => ({ status: 'available', version: '1.2.3' });",`const detect = () => ({ status: 'available', version: execFileSync(process.execPath, [${JSON.stringify(join(directory,'controlled-agent.mjs'))}, '--version'], {encoding:'utf8',timeout:1000}).trim() });`));
  });
  const nativePath=join(f.directory,'native-history.json');const wirePath=join(f.directory,'native-wire');
  await writeFile(join(f.directory,'controlled-agent.mjs'),`import {readFileSync,writeFileSync,appendFileSync,existsSync} from 'node:fs';import{createInterface}from'node:readline';
@@ -24,7 +29,7 @@ export async function nativeRecoveryFixture(replacement:false|'recovery'=false,s
  const env=await sessionEnvironment(f);const session=(await(await f.command('sessions.create',env.input)).json()).result;
  assert.equal((await f.command('sessions.startRun',{sessionId:session.id})).status,200);const initial=await waitEntry(f,'ready');
  assert.equal((await f.command('sessions.sendText',{sessionId:session.id,text:'Retain original input'})).status,200);
- for(let n=0;n<600;n++){const timeline=await(await resource(f,'sessions.timeline',`sessionId=${session.id}`)).json();if((scenario==='interrupted-prefix'?timeline.turns[0]?.state==='interrupted':timeline.turns[0]?.state==='completed'))break;await new Promise(resolve=>setTimeout(resolve,20));}
+ await waitUntil(async () => await (await resource(f,'sessions.timeline',`sessionId=${session.id}`)).json(),timeline=>(scenario==='interrupted-prefix'?timeline.turns[0]?.state==='interrupted':timeline.turns[0]?.state==='completed'));
  assert.equal((await f.command('sessions.endRun',{runId:initial.execution.runId})).status,200);await waitEntry(f,'stopped');
  return{f,env,session,initial,nativePath,wirePath};
 }

@@ -1,5 +1,276 @@
-.cards{margin:12px 0;border:1px solid var(--aork-border,#ddd);border-radius:12px;background:var(--aork-surface,#fff);color:var(--aork-text,#222);overflow-wrap:anywhere}.cards>header{padding:12px 16px;font-size:13px;font-weight:650;border-bottom:1px solid var(--aork-border,#ddd)}.cards article{padding:12px 16px;border-bottom:1px solid var(--aork-border,#ddd)}.cards small{display:block;margin-top:6px;font-size:11px;color:var(--aork-text-muted,#666)}.cards p{font-size:13px;margin:8px 0}.cards button{font:inherit;font-size:13px;border:1px solid var(--aork-border,#ddd);border-radius:8px;background:var(--aork-surface,#fff);color:inherit;padding:8px 12px;cursor:pointer}.cards button:focus-visible{outline:2px solid var(--aork-accent,#476b4b);outline-offset:2px}.cards button:disabled{opacity:.5;cursor:default}.form{padding:8px 16px 12px}.form>div{display:flex;gap:8px;flex-wrap:wrap}
+/* The cards that take the composer over: an approval (deepseek-harness's ApprovalPanel.module.css,
+   MIT) and a question (its QuestionComposer). Both are the composer card's width and material,
+   with a tinted strip on top that says the Agent is waiting. */
 
-.field{display:grid;gap:4px;min-width:0;margin:12px 0}.field label{font-size:13px;font-weight:600}.field input,.field select{box-sizing:border-box;width:100%;min-width:0;max-width:100%;font:inherit;padding:8px;border:1px solid var(--aork-border,#ddd);border-radius:6px;background:var(--aork-surface,#fff);color:inherit}.field [aria-invalid=true]{border-color:#a43434}.actions{display:flex;flex-wrap:wrap;gap:8px}
+.cards {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+  width: calc(100% - 32px);
+  min-width: 0;
+  margin: 0 auto;
+}
 
-.diagnostic{padding:4px 16px}
+.cards:empty { display: none; }
+
+/* ── The approval ─────────────────────────────────────────────────────────────────────── */
+
+.root { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+
+.root :focus-visible, .form :focus-visible { outline: 2px solid var(--aork-accent); outline-offset: 2px; }
+
+.card,
+.form {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-width: 0;
+  border: 1px solid color-mix(in srgb, var(--aork-warning) 45%, var(--aork-border));
+  border-radius: var(--aork-radius-xl);
+  background: var(--aork-composer);
+  box-shadow: var(--aork-shadow-composer);
+  color: var(--aork-text);
+  font: 13px/20px var(--aork-font);
+}
+
+.form { border-color: var(--aork-border-strong); }
+
+/* The takeover enters like dsh's toast family: a short fade with a small drop from above. */
+@media (prefers-reduced-motion: no-preference) {
+  .card, .form { animation: interactions-card-in 160ms ease-out; }
+}
+
+@keyframes interactions-card-in {
+  from { opacity: 0; translate: 0 -6px; }
+}
+
+/* The strip: amber while the Agent waits for a decision, blue for an open question. */
+.strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  background: color-mix(in srgb, var(--aork-warning) 12%, transparent);
+  color: var(--aork-warning);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+}
+
+.form .strip { background: color-mix(in srgb, var(--aork-primary) 10%, transparent); color: var(--aork-primary); }
+
+.dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.dot.ongoing {
+  background: transparent;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  width: 12px;
+  height: 12px;
+  animation: interactions-spin 0.9s linear infinite;
+}
+
+/* The permission card's dot: the warning colour the strip already carries. */
+.dot.warning { background: var(--aork-warning); }
+
+/* The question card's dot: a question is not a warning. */
+.dot.question { background: var(--aork-primary); }
+
+/* The question card itself: the reader's answer is the point of the card. */
+.question { border-color: color-mix(in srgb, var(--aork-primary) 32%, var(--aork-border)); }
+
+@keyframes interactions-spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .dot.ongoing { animation-duration: 2.4s; }
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+  max-height: min(336px, 40dvh);
+  padding: 12px 16px 0;
+  overflow-y: auto;
+}
+
+.heading {
+  margin: 0;
+  color: var(--aork-text-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+}
+
+.headline { color: var(--aork-text); font-size: 15px; line-height: 24px; font-weight: 500; overflow-wrap: anywhere; }
+
+.description { margin: 0; color: var(--aork-text-secondary); font-size: 13px; line-height: 20px; }
+
+.source { margin: 0; color: var(--aork-text-caption); font-size: 12px; line-height: 18px; }
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+}
+
+/* Kept at (0,1,1) on purpose: this sheet loads before the workbench's zero-specificity button
+   reset, and two (0,0,0) rules would order against each other. The filled .allow is stated one
+   class deeper at (0,2,0) so it wins on specificity, not on stylesheet order. */
+.actions button {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--aork-radius-sm);
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  font: 500 13px/18px var(--aork-font);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 100ms ease;
+}
+
+/* An allowance is filled; when there are two, the lasting one is filled and the single one outlined. */
+.actions .allow { border-color: transparent; background: var(--aork-primary-fill); color: var(--aork-on-primary); }
+
+.actions button:disabled { opacity: 0.5; cursor: default; }
+
+/* The Agent's own name under a fixed label: the lasting scope (a host, a command) stays readable. */
+.optionName {
+  display: block;
+  max-width: 320px;
+  overflow: hidden;
+  color: inherit;
+  opacity: 0.72;
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 400;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  .actions .reject:hover:not(:disabled) { background: var(--aork-hover); }
+  .actions .allow:hover:not(:disabled) { background: var(--aork-primary-hover); }
+}
+
+.error { margin: 0 4px; color: var(--aork-error); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+
+/* ── The question's fields ────────────────────────────────────────────────────────────── */
+
+.article { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 4px 0 8px; }
+
+.fieldTitle { display: inline-flex; align-items: baseline; gap: 6px; color: var(--aork-text); font-size: 13px; line-height: 20px; font-weight: 550; cursor: default; }
+.fieldTitle label, label.fieldTitle { cursor: pointer; }
+
+.required { color: var(--aork-text-caption); font-size: 11px; line-height: 16px; font-weight: 400; }
+
+.fieldDescription { margin: 0; color: var(--aork-text-secondary); font-size: 13px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.fieldError { margin: 0; color: var(--aork-error); font-size: 12px; line-height: 18px; }
+
+/* Choices as chips: a mark on the left (a ring for one choice, a square for many), the label, its description. */
+.choices { display: flex; flex-direction: column; gap: 4px; }
+
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--aork-border);
+  border-radius: var(--aork-radius-md);
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  font: 13px/20px var(--aork-font);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.choice[aria-checked='true'] { border-color: var(--aork-primary); background: color-mix(in srgb, var(--aork-primary) 8%, var(--aork-surface)); }
+.choice[aria-checked='true'] .choiceMark { border-color: var(--aork-primary); background: var(--aork-primary); box-shadow: inset 0 0 0 3px var(--aork-surface); }
+
+@media (hover: hover) {
+  .choice:hover:not(:disabled):not([aria-checked='true']) { background: var(--aork-hover); }
+}
+
+.choice:focus-visible { outline: 2px solid var(--aork-accent); outline-offset: 1px; }
+.choice:disabled { cursor: default; }
+
+.choiceMark {
+  box-sizing: border-box;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border: 1.5px solid var(--aork-border-strong);
+  border-radius: 50%;
+  background: var(--aork-surface);
+}
+
+[role='checkbox'] .choiceMark { border-radius: 4px; }
+
+.choiceText { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.choiceLabel { font-weight: 500; overflow-wrap: anywhere; }
+.choiceDescription { color: var(--aork-text-tertiary); font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--aork-radius-md);
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  font: 14px/22px var(--aork-font);
+}
+
+.input[aria-invalid='true'] { border-color: var(--aork-error); }
+.input:disabled { opacity: 0.6; }
+
+/* ── What became of a settled request ─────────────────────────────────────────────────── */
+
+.settled {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: var(--aork-radius-md);
+  background: var(--aork-selected);
+  color: var(--aork-text-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.settled[data-interaction-state='delivery_unknown'], .settled[data-interaction-state='expired'], .settled[data-interaction-state='invalidated'] { color: var(--aork-warning); }
+.settledTitle { min-width: 0; color: var(--aork-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settledNote { flex-basis: 100%; }
+
+.note { margin: 0 4px; color: var(--aork-text-tertiary); font-size: 12px; line-height: 18px; }
+.diagnostic { margin: 0; padding: 8px 12px; border-radius: var(--aork-radius-md); background: var(--aork-selected); color: var(--aork-text-secondary); font-size: 12px; line-height: 18px; }
+
+@media (max-width: 640px) {
+  .cards { width: calc(100% - 16px); }
+  .actions { justify-content: stretch; }
+  .actions button { flex: 1 1 auto; }
+}

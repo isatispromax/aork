@@ -1,3 +1,4 @@
+import { openMenu } from '../fixtures/menu.js';
 import { openPanel } from '../fixtures/right-region.js';
 import { openSettings } from '../fixtures/settings.js';
 import { expect, test } from '@playwright/test';
@@ -5,17 +6,30 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
+import { expectNoHorizontalOverflow, heroCardTrigger, heroRegion, openAgentTypeMenu, openSessionDetails, pickAgentType, pickWorkspace, workspaceChip } from '../fixtures/session-ui.js';
 import { sessionEnvironment, sessionHost } from '../fixtures/session-host.js';
 
 /** The Workspace browser: one region whose Workspace rows head groups with the Session rows under them. */
 const browser = (page: Page) => page.getByRole('region', { name: '工作区', exact: true });
 const browserRow = (page: Page, name: string) => browser(page).getByRole('treeitem', { name, exact: true });
-const createForm = (page: Page) => page.getByRole('main').getByRole('region', { name: '新建会话', exact: true });
+
+/** The fixture's controlled agent only reports a version and exits. The tests that let the hero
+ * start a Session's first Run replace it with this one: it answers the ACP handshake like a real
+ * Agent, so the Run becomes ready and the first input is accepted (and names the Session). */
+const answeringAgent = `import {createInterface} from 'node:readline';
+if(process.argv[2]==='--version'){console.log('1.2.3');process.exit(0);}
+const send=value=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...value})+'\\n');
+createInterface({input:process.stdin}).on('line',line=>{const request=JSON.parse(line);
+if(request.method==='initialize')send({id:request.id,result:{protocolVersion:1,agentCapabilities:{},authMethods:[]}});
+if(request.method==='session/new')send({id:request.id,result:{sessionId:'sessions-hero-native'}});
+if(request.method==='session/prompt')send({id:request.id,result:{stopReason:'end_turn'}});});`;
 
 test('Session navigation creates a real conversation, restores its identity and exposes no archive entry', async ({ page }) => {
   const f = await sessionHost(); const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   try {
     await page.setViewportSize({ width: 1440, height: 940 });
+    // The hero starts the Session's first Run by itself, so the controlled agent must answer the ACP handshake.
+    await writeFile(join(f.directory, 'controlled-agent.mjs'), answeringAgent);
     await page.goto(f.host.accessUrl!);
     // The Workspace is named after the confirmed folder, so the folder itself carries the name this test expects.
     const notesDirectory = join(f.directory, 'Notes'); await mkdir(notesDirectory, { recursive: true });
@@ -26,43 +40,54 @@ test('Session navigation creates a real conversation, restores its identity and 
     await picker.getByRole('button', { name: '前往', exact: true }).click();
     await picker.getByRole('button', { name: '选择', exact: true }).click();
     await expect(picker).toHaveCount(0);
-    // The folder names the Workspace, its row joins the browser, and adding opens a new Session in it.
+    // The folder names the Workspace, its row joins the browser, and adding opens the hero in it.
     await expect(browser.getByRole('treeitem', { name: 'Notes', exact: true })).toBeVisible();
-    const rail = page.getByRole('complementary', { name: '工作台侧栏', exact: true });
-    const newSession = rail.getByRole('button', { name: '新建会话', exact: true });
-    const create = page.getByRole('main').getByRole('region', { name: '新建会话', exact: true });
+    const hero = heroRegion(page);
     const inspector = page.getByRole('complementary', { name: '右侧栏', exact: true });
-    await expect(create.getByText('尚无 Agent Profile，请先在设置的 Agent 页面保存配置。', { exact: true })).toBeVisible();
-    await expect(create.getByRole('button', { name: '创建会话', exact: true })).toBeDisabled();
+    // Before any Profile exists nothing can be sent: the send control is off, and the type's own
+    // row names the configuration it is still missing.
+    await expect(page.getByRole('button', { name: '发送消息', exact: true })).toBeDisabled();
+    const agentMenu = await openAgentTypeMenu(page);
+    const typeRow = agentMenu.getByRole('menuitem', { name: 'Controlled Agent' });
+    await expect(typeRow).toBeDisabled(); await expect(typeRow).toContainText('需要先保存一个配置');
+    await page.keyboard.press('Escape');
     // The Workspace's own region is there beside the new-Session surface, open on its start page.
     await expect(inspector).toBeVisible();
     await expect(inspector.getByRole('tablist').getByRole('tab', { name: /开始/ })).toBeVisible();
     await openSettings(page, 'Agent 配置'); await page.getByLabel('配置名称').fill('Research Agent'); await page.getByLabel('版本要求').fill('^1.0.0'); await page.getByLabel('Model', { exact: true }).fill('controlled-model'); await page.getByRole('button', { name: '保存 Agent Profile' }).click();
     await expect(page.getByText('Agent Profile 已保存', { exact: true })).toBeVisible(); await page.getByRole('button', { name: '返回工作台', exact: true }).click();
-    await newSession.click();
-    await create.getByLabel('会话名称').fill('Explore sources'); await create.getByLabel('Agent Profile').selectOption({ label: 'Research Agent · Controlled Agent' });
-    await expect(create.getByText('Controlled Agent', { exact: true })).toBeVisible(); await expect(create.getByText('创建后尚未启动', { exact: true })).toBeVisible();
-    await create.getByLabel('会话名称').focus(); await create.getByLabel('会话名称').dispatchEvent('compositionstart'); await create.getByLabel('会话名称').press('Enter'); await expect(create).toBeVisible(); expect((await (await f.query()).json()).sessions).toHaveLength(0); await create.getByLabel('会话名称').dispatchEvent('compositionend');
-    await create.getByRole('button', { name: '创建会话', exact: true }).click();
-    await expect(page.getByRole('heading', { name: 'Explore sources', exact: true })).toBeVisible(); await expect(page.getByText('尚未启动', { exact: true })).toBeVisible(); await expect(page.getByText('尚无原生历史，不能原生恢复。', { exact: true })).toBeVisible();
+    // The type's single saved Profile is named by the type's own row, so the choice is the row itself.
+    await pickAgentType(page, 'Controlled Agent');
+    const input = hero.getByRole('textbox', { name: '消息输入', exact: true });
+    await input.fill('Explore sources');
+    // Enter during a composition creates nothing; the Session exists only once the composition ended.
+    await input.dispatchEvent('compositionstart'); await input.press('Enter'); await expect(hero).toBeVisible(); expect((await (await f.query()).json()).sessions).toHaveLength(0); await input.dispatchEvent('compositionend');
+    await hero.getByRole('button', { name: '发送消息', exact: true }).click();
+    // The Session takes its title from the first message, and its first Run starts by itself.
+    await expect(page.getByRole('heading', { name: 'Explore sources', exact: true })).toBeVisible(); await expect(page.getByText('运行已就绪', { exact: true })).toBeVisible();
     const selectedUrl = page.url(); const sessionId = new URLSearchParams(new URL(selectedUrl).hash.slice(1)).get('session'); expect(sessionId).toBeTruthy();
     const overview = await (await page.request.get(`${f.host.url}/api/queries/sessions.overview`)).json(); expect(overview.sessions[0].session.id).toBe(sessionId);
-    await page.getByText('会话与运行详情', { exact: true }).click();
-    await expect(page.getByText(overview.sessions[0].session.workspace.directory, { exact: true })).toBeVisible();
+    const details = await openSessionDetails(page);
+    await expect(details.getByText(overview.sessions[0].session.workspace.directory, { exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
     await page.reload(); await expect(page.getByRole('heading', { name: 'Explore sources', exact: true })).toBeVisible(); expect(page.url()).toBe(selectedUrl);
-    await page.getByLabel('更多菜单',{exact:true}).click(); await expect(page.getByRole('button', { name: '归档会话', exact: true })).toHaveCount(0); await expect(page.getByRole('button', { name: '交接到新会话…', exact: true })).toBeVisible();
+    const menu = await openMenu(page); await expect(menu.getByRole('button', { name: '归档会话', exact: true })).toHaveCount(0); await expect(menu.getByRole('button', { name: '交接到新会话…', exact: true })).toBeVisible();
     await page.keyboard.press('Escape'); await expect(page.getByLabel('更多菜单', { exact: true })).toBeFocused();
     await page.goto('about:blank'); await f.restart(); await page.goto(selectedUrl); await expect(page.getByRole('heading', { name: 'Explore sources', exact: true })).toBeVisible();
+    // A Session no input has started yet stays 未启动 and shows the empty start of a conversation.
+    const quiet = (await (await f.command('sessions.create', { name: 'Quiet conversation', workspaceId: overview.sessions[0].session.workspaceId, profileId: overview.sessions[0].session.profile.id })).json()).result;
+    await page.evaluate(({ workspaceId, id }) => { location.hash = new URLSearchParams({ workspace: workspaceId, session: id }).toString(); }, { workspaceId: overview.sessions[0].session.workspaceId, id: quiet.id });
+    await expect(page.getByRole('heading', { name: 'Quiet conversation', exact: true })).toBeVisible(); await expect(page.getByText('从一个任务开始', { exact: true })).toBeVisible(); await expect(page.getByText('尚未启动', { exact: true })).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
     const navigationToggle = page.getByRole('button', { name: '切换导航', exact: true });
     const drawer = page.getByRole('dialog', { name: '工作台侧栏', exact: true });
     await navigationToggle.click();
     await drawer.getByRole('button', { name: '新建会话', exact: true }).click();
     await expect(drawer).toBeHidden();
-    await expect(create.getByLabel('会话名称')).toBeFocused();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await expect(hero.getByRole('textbox', { name: '消息输入', exact: true })).toBeFocused();
+    expect(await expectNoHorizontalOverflow(page)).toBe(true);
     await page.keyboard.press('Escape');
-    await expect(create).toBeHidden();
+    await expect(hero).toBeHidden();
     await expect(navigationToggle).toBeFocused();
     await page.screenshot({ path: '/tmp/aork-ticket10-session-mobile.png', fullPage: true }); await page.setViewportSize({ width: 1440, height: 940 }); await page.screenshot({ path: '/tmp/aork-ticket10-session.png', fullPage: true }); expect(errors).toEqual([]);
   } finally { await page.goto('about:blank').catch(() => {}); await f.close(); }
@@ -109,16 +134,15 @@ test('a late create receipt preserves browser Back navigation', async ({ page })
       await route.fulfill({ response });
     });
     await page.getByRole('button', { name: '新建会话', exact: true }).click();
-    const create = page.getByRole('region', { name: '新建会话', exact: true });
-    await page.getByLabel('更多菜单', { exact: true }).click();
-    await expect(page.getByRole('menuitem', { name: '待处理请求', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '归档会话', exact: true })).toHaveCount(0);
+    const hero = heroRegion(page);
+    const menu = await openMenu(page);
+    await expect(menu.getByRole('menuitem', { name: '待处理请求', exact: true })).toBeVisible();
+    await expect(menu.getByRole('button', { name: '归档会话', exact: true })).toHaveCount(0);
     await page.getByLabel('更多菜单', { exact: true }).press('Escape');
-    await create.getByLabel('会话名称').fill('Late receipt conversation');
-    await create.getByLabel('Agent Profile').selectOption({ label: 'Research Agent · Controlled Agent' });
-    await create.getByRole('button', { name: '创建会话', exact: true }).click();
+    await hero.getByRole('textbox', { name: '消息输入', exact: true }).fill('Late receipt conversation');
+    await hero.getByRole('button', { name: '发送消息', exact: true }).click();
     await page.goBack();
-    await expect(create).toBeHidden();
+    await expect(hero).toBeHidden();
     const receipt = page.waitForResponse('**/api/commands/sessions.create');
     releaseReceipt();
     const response = await receipt;
@@ -126,35 +150,42 @@ test('a late create receipt preserves browser Back navigation', async ({ page })
     await response.finished();
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect(page).toHaveURL(originalUrl);
-    await expect(page.getByRole('region', { name: '工作区', exact: true }).getByRole('treeitem', { name: 'Late receipt conversation', exact: true })).toBeVisible();
+    // The late receipt still landed: its Session joins the tree. It stays untitled — the reader
+    // navigated away, so no input was accepted yet and the first message has not named it.
+    await expect(page.getByRole('region', { name: '工作区', exact: true }).getByRole('treeitem', { name: '未命名会话', exact: true })).toBeVisible();
   } finally { releaseReceipt(); await page.goto('about:blank').catch(() => {}); await f.close(); }
 });
 
 test('browser corrections reject a removed registration and retry a lost accepted response with the same command identity', async ({ page }) => {
   const f = await sessionHost(); const environment = await sessionEnvironment(f);
   try {
+    // The retried create starts the Session's first Run, so the controlled agent must answer the handshake.
+    await writeFile(join(f.directory, 'controlled-agent.mjs'), answeringAgent);
     await page.goto(f.host.accessUrl!); await page.evaluate(({ workspaceId }) => { location.hash = new URLSearchParams({ workspace: workspaceId }).toString(); }, environment.input);
-    await page.getByRole('button', { name: '新建会话', exact: true }).click(); const create = page.getByRole('region', { name: '新建会话', exact: true });
-    await create.getByLabel('会话名称').fill('Reliable browser session'); await create.getByLabel('Agent Profile').selectOption({ label: 'Research Agent · Controlled Agent' });
+    await page.getByRole('button', { name: '新建会话', exact: true }).click(); const hero = heroRegion(page);
+    const input = hero.getByRole('textbox', { name: '消息输入', exact: true });
+    await input.fill('Reliable browser session'); await pickAgentType(page, 'Controlled Agent');
     await f.command('workspace.delete', { id: environment.workspace.id });
-    await create.getByRole('button', { name: '创建会话', exact: true }).click(); await expect(create.getByRole('alert')).toContainText('Workspace is unavailable');
+    // The removed registration takes the Workspace back out of the hero: chip and card both turn
+    // into the picker again, sending is off, and nothing is created with the stale choice.
+    await expect(workspaceChip(page)).toContainText('选择工作区');
+    await expect(heroCardTrigger(page)).toBeVisible();
+    await expect(page.getByRole('button', { name: '发送消息', exact: true })).toBeDisabled();
     expect(await (await f.query()).json()).toEqual({ sessions: [] });
     const nextDirectory = join(f.directory, 'next-notes'); await mkdir(nextDirectory, { recursive: true });
     const next = (await (await f.command('workspace.create', { workspace: { name: 'Next notes', directory: nextDirectory } })).json()).result;
-    // The searchable picker lists the new Workspace as soon as the overview reaches the form.
-    await create.getByRole('button', { name: '选择工作区' }).click();
-    const workspaceMenu = page.getByRole('listbox', { name: '选择工作区' });
-    await expect(workspaceMenu.getByRole('option', { name: 'Next notes' })).toHaveCount(1, { timeout: 10_000 });
-    await workspaceMenu.getByRole('option', { name: 'Next notes' }).click();
-    await expect(workspaceMenu).toHaveCount(0); void next.id;
+    // The picker lists the new Workspace as soon as the overview reaches the hero; picking it makes
+    // the card a composer again, with the draft it held all along.
+    await pickWorkspace(page, 'Next notes'); void next.id;
+    await expect(hero.getByRole('textbox', { name: '消息输入', exact: true })).toHaveValue('Reliable browser session');
     const commandIds: string[] = []; let savedReceipt: unknown;
     await page.route('**/api/commands/sessions.create', async route => {
       commandIds.push(route.request().postDataJSON().commandId); const response = await route.fetch();
       if (commandIds.length === 1) { savedReceipt = await response.json(); await route.abort('failed'); } else await route.fulfill({ response });
     });
-    await create.getByRole('button', { name: '创建会话', exact: true }).click(); await expect(create.getByRole('alert')).toBeVisible();
+    await hero.getByRole('button', { name: '发送消息', exact: true }).click(); await expect(hero.getByRole('alert')).toBeVisible();
     expect((await (await f.query()).json()).sessions).toHaveLength(1);
-    await create.getByRole('button', { name: '创建会话', exact: true }).click(); await expect(page.getByRole('heading', { name: 'Reliable browser session', exact: true })).toBeVisible();
+    await hero.getByRole('button', { name: '发送消息', exact: true }).click(); await expect(page.getByRole('heading', { name: 'Reliable browser session', exact: true })).toBeVisible();
     expect(commandIds).toHaveLength(2); expect(commandIds[1]).toBe(commandIds[0]);
     const lookup = await page.request.get(`${f.host.url}/api/receipts/${commandIds[0]}`); expect(await lookup.json()).toEqual(savedReceipt);
     const overview = await (await f.query()).json(); expect(overview.sessions).toHaveLength(1);
@@ -201,14 +232,13 @@ test('Session Workspace changes clear old Files selection while same-Workspace c
   const preview = page.getByRole('region', { name: '文档预览', exact: true });
   // A row is named by its file alone, so a file's row is found by its path.
   const current = (path: string) => files.locator(`button[data-file-path="${path}"]`);
-  async function create(name: string, workspaceName?: string) {
-    await page.getByRole('button', { name: '新建会话', exact: true }).click(); const form = page.getByRole('region', { name: '新建会话', exact: true });
-    await form.getByLabel('会话名称').fill(name); await form.getByLabel('Agent Profile').selectOption({ label: 'Research Agent · Controlled Agent' });
-    if (workspaceName) {
-      await form.getByRole('button', { name: '选择工作区' }).click();
-      await page.getByRole('listbox', { name: '选择工作区' }).getByRole('option', { name: workspaceName }).click();
-    }
-    await form.getByRole('button', { name: '创建会话', exact: true }).click(); await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+  // Sessions are created and named through the Host API, so none of them starts a Run or sends the
+  // fixture's agent anything. Opening one through the browser carries the routing itself: a
+  // different Workspace drops the Files selection with it, the same Workspace keeps it.
+  async function create(name: string, workspaceId = selection().get('workspace') ?? environment.workspace.id) {
+    expect((await f.command('sessions.create', { name, workspaceId, profileId: environment.profile.id })).status).toBe(200);
+    await browserRow(page, name).click();
+    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
   }
   function selection() { return new URLSearchParams(new URL(page.url()).hash.slice(1)); }
   function expectClearedFiles() { const values = selection(); expect(values.get('workspace')).toBe(second.id); for (const key of ['directory', 'file', 'line']) expect(values.has(key)).toBe(false); expect(values.get('research.view')).toBe('keep-me'); }
@@ -219,7 +249,7 @@ test('Session Workspace changes clear old Files selection while same-Workspace c
     // keeps that link, and its tree opens the directories to it and marks its row.
     await create('First workspace session');
     await expect(current('sources/shared.md')).toHaveAttribute('aria-current', 'page');
-    await create('Second workspace session', 'Second notes'); expectClearedFiles();
+    await create('Second workspace session', second.id); expectClearedFiles();
     // The new Session's right region is its own and opens on the start page; the link no longer names a file to open.
     await openPanel(page, '文件');
     await expect(files.getByText('BBB_WORKSPACE_SELECTED', { exact: true })).toHaveCount(0); await expect(files.getByRole('button', { name: '下载', exact: true })).toHaveCount(0);
@@ -231,14 +261,14 @@ test('Session Workspace changes clear old Files selection while same-Workspace c
     await expect(current('sources/shared.md')).toHaveAttribute('aria-current', 'page'); const sessionId = same.get('session');
     // A Workspace chosen on its own keeps the Files selection that belongs to it.
     await page.evaluate(workspaceId => { const values = new URLSearchParams(location.hash.slice(1)); values.set('workspace', workspaceId); values.delete('session'); values.set('createSession', '1'); location.hash = values.toString(); }, second.id);
-    await expect(createForm(page)).toBeVisible(); const sameWorkspace = selection(); expect(sameWorkspace.get('file')).toBe('sources/shared.md'); expect(sameWorkspace.get('directory')).toBe('sources'); expect(sameWorkspace.get('line')).toBe('2'); expect(sameWorkspace.get('research.view')).toBe('keep-me');
+    await expect(heroRegion(page)).toBeVisible(); const sameWorkspace = selection(); expect(sameWorkspace.get('file')).toBe('sources/shared.md'); expect(sameWorkspace.get('directory')).toBe('sources'); expect(sameWorkspace.get('line')).toBe('2'); expect(sameWorkspace.get('research.view')).toBe('keep-me');
     await browserRow(page, 'Same workspace session').click(); await expect(page.getByRole('heading', { name: 'Same workspace session', exact: true })).toBeVisible();
     await page.evaluate(workspaceId => { const values = new URLSearchParams(location.hash.slice(1)); values.set('workspace', workspaceId); location.hash = values.toString(); }, environment.workspace.id);
     await expect(page.getByRole('heading', { name: '会话与所选环境不匹配', exact: true })).toBeVisible(); await page.getByRole('button', { name: '打开会话所属工作区', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Same workspace session', exact: true })).toBeVisible(); expectClearedFiles(); expect(selection().get('session')).toBe(sessionId); await expect(files.getByRole('button', { name: '下载', exact: true })).toHaveCount(0);
     // Another Workspace drops the Files selection with the Session that named it.
     await page.evaluate(workspaceId => { const values = new URLSearchParams(location.hash.slice(1)); values.set('workspace', workspaceId); values.set('createSession', '1'); for (const key of ['session', 'directory', 'file', 'line']) values.delete(key); location.hash = values.toString(); }, environment.workspace.id);
-    await expect(createForm(page)).toBeVisible(); const firstWorkspace = selection(); expect(firstWorkspace.get('workspace')).toBe(environment.workspace.id); expect(firstWorkspace.get('research.view')).toBe('keep-me'); for (const key of ['session', 'directory', 'file', 'line']) expect(firstWorkspace.has(key)).toBe(false);
+    await expect(heroRegion(page)).toBeVisible(); const firstWorkspace = selection(); expect(firstWorkspace.get('workspace')).toBe(environment.workspace.id); expect(firstWorkspace.get('research.view')).toBe('keep-me'); for (const key of ['session', 'directory', 'file', 'line']) expect(firstWorkspace.has(key)).toBe(false);
   } finally { await page.goto('about:blank').catch(() => {}); await f.close(); }
 });
 
@@ -315,6 +345,8 @@ test('the row ··· menu pins and copies the session id, and the watermark expa
 test('the create form picks a Workspace through a searchable menu', async ({ page }) => {
   const f = await sessionHost();
   try {
+    // Sending creates the Session and starts its Run, so the controlled agent must answer the handshake.
+    await writeFile(join(f.directory, 'controlled-agent.mjs'), answeringAgent);
     const { workspace } = await sessionEnvironment(f);
     const other = join(f.directory, 'Other');
     await mkdir(other, { recursive: true });
@@ -322,26 +354,28 @@ test('the create form picks a Workspace through a searchable menu', async ({ pag
     await page.goto(f.host.accessUrl);
     const rail = page.getByRole('complementary', { name: '工作台侧栏', exact: true });
     await rail.getByRole('button', { name: '新建会话', exact: true }).click();
-    const create = page.getByRole('main').getByRole('region', { name: '新建会话', exact: true });
-    await create.getByLabel('会话名称').fill('Picked');
-    const trigger = create.getByRole('button', { name: '选择工作区' });
+    const hero = heroRegion(page);
+    const trigger = workspaceChip(page);
     await trigger.click();
-    // Two Workspaces open: the card carries a search field above both rows and 添加工作区… pinned below them.
-    const listbox = page.getByRole('listbox', { name: '选择工作区' });
-    const search = page.getByRole('textbox', { name: '搜索工作区' });
+    // Two Workspaces open: the menu carries a search field above both rows and 添加工作区… pinned below them.
+    const menu = page.getByRole('menu', { name: '选择工作区', exact: true });
+    const search = page.getByRole('searchbox', { name: '搜索工作区' });
     await expect(search).toBeVisible();
-    await expect(listbox.getByRole('option', { name: /Notes/ })).toBeVisible();
-    await expect(listbox.getByRole('option', { name: /Other/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: '添加工作区…', exact: true })).toBeVisible();
+    await expect(menu.getByRole('menuitemradio', { name: /Notes/ })).toBeVisible();
+    await expect(menu.getByRole('menuitemradio', { name: /Other/ })).toBeVisible();
+    await expect(menu.getByRole('menuitemradio', { name: '添加工作区…', exact: true })).toBeVisible();
     await search.fill('oth');
-    await expect(listbox.getByRole('option', { name: /Notes/ })).toHaveCount(0);
-    // Enter picks the first result; the field shows the choice and the path below the form.
+    await expect(menu.getByRole('menuitemradio', { name: /Notes/ })).toHaveCount(0);
+    // Enter picks the first result; the chip shows the choice and the path beside the composer.
     await page.keyboard.press('Enter');
-    await expect(listbox).toHaveCount(0);
+    await expect(menu).toHaveCount(0);
     await expect(trigger).toContainText('Other');
-    await expect(create.getByText(await realpath(other), { exact: true })).toBeVisible();
-    await create.getByLabel('Agent Profile').selectOption({ label: 'Research Agent · Controlled Agent' });
-    await create.getByRole('button', { name: '创建会话', exact: true }).click();
+    await expect(hero.getByText(await realpath(other), { exact: true })).toBeVisible();
+    // With a Workspace the card is a composer again, and the message names the Session.
+    const input = hero.getByRole('textbox', { name: '消息输入', exact: true });
+    await input.fill('Picked');
+    await pickAgentType(page, 'Controlled Agent');
+    await hero.getByRole('button', { name: '发送消息', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Picked', exact: true })).toBeVisible();
     expect(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('workspace')).toBeTruthy();
   } finally { await page.goto('about:blank').catch(() => {}); await f.close(); }

@@ -2,7 +2,11 @@ import { expect, test } from 'vitest';
 import * as workspaceContracts from '@aork/contracts/workspace';
 import { createWorkspaceSchema, readWorkbenchSelection, withWorkbenchSelection, workspaceOverviewSchema, workspaceSchema } from '@aork/contracts/workspace';
 import { artifactChangedSchema, artifactSchema, registerArtifactSchema, withArtifactSelection } from '@aork/contracts/artifact';
-import { completedReplyFactSchema, createLinkedSessionSchema, createSessionSchema, sessionReferencesSchema } from '@aork/contracts/session';
+import { completedReplyFactSchema, createLinkedSessionSchema, createSessionSchema, replyPageSchema, sessionReferencesSchema, sessionTimelineSchema, timelineMessageSchema, toolDisplaySchema, turnDetailSchema } from '@aork/contracts/session';
+import { runtimeTurnFactSchema } from '@aork/contracts/runtime';
+import { TOOL_SELECTION, toolRefSchema } from '@aork/contracts/tools';
+import type { ToolRef, ToolSelectionDraftContext } from '@aork/contracts/tools';
+import { structuredInputSchema } from '@aork/contracts/structured-input';
 import { defaultPreferences, preferencesSchema, readPreferences, replySummarySchema, WORKBENCH_CONVERSATION_BAND, WORKBENCH_INSPECTOR, WORKBENCH_INSPECTOR_TABS, WORKBENCH_RAIL_SECTIONS, WORKBENCH_SIDEBAR } from '@aork/contracts/workbench';
 import { UI_CONTRACTS, UI_EXTENSION_TARGETS } from '@aork/sdk/client';
 import { pluginManifestSchema } from '@aork/sdk';
@@ -21,15 +25,34 @@ test('workspace contract exports no project symbols', () => {
 
 test('workbench selection reads workspace-scoped URL state without project keys', () => {
   const selection = readWorkbenchSelection('#workspace=ws-1&session=s-1&reply=r-1&createSession=1&artifact=a-1&artifactVersion=v-1');
-  expect(selection).toEqual({ workspaceId: 'ws-1', sessionId: 's-1', replyId: 'r-1', creatingSession: true });
+  expect(selection).toEqual({ workspaceId: 'ws-1', sessionId: 's-1', replyId: 'r-1', creatingSession: true, settings: null });
 });
 
-test('workspace selection update preserves unrelated plugin keys and resets paging', () => {
-  const hash = withWorkbenchSelection('page=home&artifact=a-9&custom=keep', { workspaceId: 'ws-2' });
-  const values = new URLSearchParams(hash);
-  expect(values.get('workspace')).toBe('ws-2');
-  expect(values.get('custom')).toBe('keep');
-  expect(values.has('page')).toBe(false);
+test('settings section travels the selection contract as a key, not a label', () => {
+  // The entry key is what the settings layer matches: built-in 外观 is `appearance`, an extension
+  // section its qualified ID. A value round-trips and a null clears it.
+  const hash = withWorkbenchSelection('workspace=ws-1&session=s-1&custom=keep', { settings: 'agent-profiles:agents' });
+  expect(new URLSearchParams(hash).get('settings')).toBe('agent-profiles:agents');
+  expect(readWorkbenchSelection(`#${hash}`).settings).toBe('agent-profiles:agents');
+  const cleared = withWorkbenchSelection(`#${hash}`, { settings: null });
+  expect(new URLSearchParams(cleared).has('settings')).toBe(false);
+  expect(readWorkbenchSelection(`#${cleared}`).settings).toBe(null);
+  // Writing a section never invents other keys: the unrelated custom key alone survives.
+  expect(new URLSearchParams(cleared).get('custom')).toBe('keep');
+  expect([...new URLSearchParams(cleared).keys()].sort()).toEqual(['custom', 'session', 'workspace']);
+});
+
+test('switching workspace or session clears the settings request', () => {
+  const hash = withWorkbenchSelection('workspace=ws-1&settings=agent-profiles:agents', { sessionId: 's-9' });
+  expect(new URLSearchParams(hash).has('settings')).toBe(false);
+  const workspaceSwitch = withWorkbenchSelection('workspace=ws-1&settings=appearance', { workspaceId: 'ws-2' });
+  expect(new URLSearchParams(workspaceSwitch).has('settings')).toBe(false);
+  // A settings-only update leaves every entity key alone.
+  const settingsOnly = withWorkbenchSelection('workspace=ws-1&session=s-1', { settings: 'agent-profiles:agents' });
+  const values = new URLSearchParams(settingsOnly);
+  expect(values.get('workspace')).toBe('ws-1');
+  expect(values.get('session')).toBe('s-1');
+  expect(values.get('settings')).toBe('agent-profiles:agents');
 });
 
 test('switching workspace clears directory, file and artifact selection', () => {
@@ -98,8 +121,74 @@ test('reply summaries attribute activity to workspace only', () => {
   expect(replySummarySchema.safeParse({ ...summary, projectId: uuid() }).success).toBe(false);
 });
 
+test('records written before order, name, detail, plan and channel still satisfy the turn contracts', () => {
+  const sessionId = uuid(); const turnId = uuid();
+  // The pre-release shapes: no `thought` role, no `order`, no tool `name` or `detail`.
+  const userMessage = { id: 'msg-1', turnId, role: 'user', sequence: 0, text: '看看这个目录' };
+  const agentMessage = { id: 'msg-2', turnId, role: 'agent', sequence: 1, text: '已列出文件', messageId: 'am-1' };
+  expect(timelineMessageSchema.safeParse(userMessage).success).toBe(true);
+  expect(timelineMessageSchema.safeParse(agentMessage).success).toBe(true);
+  expect(timelineMessageSchema.parse(userMessage)).toEqual(userMessage);
+
+  const tool = { turnId, toolCallId: 'call-1', title: '列出工作区文件', status: 'completed', kind: 'fs.list', text: '读取了 3 个文件' };
+  expect(toolDisplaySchema.safeParse(tool).success).toBe(true);
+  expect(toolDisplaySchema.parse(tool)).toEqual(tool);
+
+  const turn = { id: turnId, sessionId, runId: uuid(), generation: 1, state: 'completed', acceptanceOrder: 1, createdAt: new Date().toISOString() };
+  const timeline = { sessionId, completedReplies: [{ activityId: uuid(), turnId }], dispatchPaused: false, turns: [turn], messages: [userMessage, agentMessage], tools: [tool], truncated: false };
+  expect(sessionTimelineSchema.safeParse(timeline).success).toBe(true);
+  // Parsing must not conjure a `plan` (or `order`/`name`/`detail`) into an old record.
+  expect(sessionTimelineSchema.parse(timeline)).toEqual(timeline);
+
+  const detail = { sessionId, turn, input: userMessage };
+  expect(turnDetailSchema.safeParse(detail).success).toBe(true);
+  expect(turnDetailSchema.parse(detail)).toEqual(detail);
+
+  const page = { activityId: uuid(), sessionId, turnId, messages: [userMessage, agentMessage] };
+  expect(replyPageSchema.safeParse(page).success).toBe(true);
+  expect(replyPageSchema.parse(page)).toEqual(page);
+
+  const fact = { kind: 'text', runId: uuid(), generation: 1, hostEpoch: uuid(), turnId, sequence: 1, text: '正在读取文件', messageId: 'am-1' };
+  expect(runtimeTurnFactSchema.safeParse(fact).success).toBe(true);
+  expect(runtimeTurnFactSchema.parse(fact)).toEqual(fact);
+});
+
+test('a pre-update form record with option-level _meta still reads through the structured interaction contract', () => {
+  const interaction = {
+    id: uuid(), sessionId: uuid(), runId: uuid(), generation: 1, hostEpoch: uuid(), turnId: uuid(),
+    nativeSessionId: 'native-1', requestId: 'req-1', title: '选择部署方式', state: 'pending',
+    kind: 'structured',
+    source: { method: 'elicitation/create', providerId: 'provider-claude', toolCallId: 'call-1' },
+    requestedSchema: {
+      type: 'object', title: '部署',
+      properties: {
+        mode: { type: 'string', title: '方式', oneOf: [
+          { const: 'chip', title: '芯片菜单', _meta: { preview: '一个预览' }, order: 2, ui: { widget: 'chip' } },
+          { const: 'tabs', title: '标签页', _meta: null },
+        ] },
+      },
+      required: ['mode'],
+    },
+  };
+  expect(structuredInputSchema.safeParse(interaction).success).toBe(true);
+  // Strip semantics: the Agent's option extras are dropped and only the persistent keys survive.
+  const mode = structuredInputSchema.parse(interaction).requestedSchema.properties.mode! as { oneOf?: Array<{ const: string; title?: string | null }> };
+  expect(mode.oneOf).toEqual([{ const: 'chip', title: '芯片菜单' }, { const: 'tabs', title: '标签页' }]);
+});
+
 test('UI contracts drop the project page contract', () => {
   expect(UI_CONTRACTS).not.toContain('aork.workspace.project-page@1');
+});
+
+test('the tool selection view stays one public contract and drafts without a Session', () => {
+  // The Hero's "＋" panel reuses the same view contract, so no new entry joins the list.
+  expect(UI_CONTRACTS).toContain(TOOL_SELECTION);
+  expect(UI_CONTRACTS.filter(name => name.startsWith('aork.tools.')).length).toBe(1);
+  // A creation surface has no Session: the draft context carries the refs the composer
+  // submits through sessions.create, and the view only lists the public catalog.
+  const draft: ToolSelectionDraftContext = { version: 1, draft: true, value: [{ id: 'aork.example.tool', definitionVersion: '1' }] as ToolRef[], disabled: false, onChange: () => {} };
+  expect(draft).toMatchObject({ version: 1, draft: true, disabled: false });
+  expect(toolRefSchema.parse(draft.value[0]).definitionVersion).toBe('1');
 });
 
 

@@ -1,0 +1,107 @@
+/* The new-Session hero, after deepseek-harness's HeroShell.module.css and the hero rules of
+   ConversationRoot.module.css (MIT): the stack is flex-centred in the column, floats a little above
+   true centre, and its card lands at exactly the width of the docked composer. */
+.surface {
+  --content-width: clamp(min(680px, 100cqw), 64cqw, 880px);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 100%;
+  min-width: 0;
+  padding: 24px;
+  container-type: inline-size;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  width: min(calc(var(--content-width) + 32px), 100%);
+  min-width: 0;
+  /* Foot inside the centred box floats the stack a bit above true centre. */
+  padding-bottom: 32px;
+}
+
+.hiddenTitle {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* 26/32 weight 500, a small mark leading the line (ZCode's draft greeting, dsh's headline). */
+.headline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  column-gap: 10px;
+  row-gap: 12px;
+  margin: 0;
+  color: var(--aork-text);
+  font-size: 26px;
+  line-height: 32px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.mark {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: var(--aork-primary-fill);
+  color: var(--aork-on-primary);
+  font-size: 19px;
+  line-height: 1;
+}
+
+/* The Workspace row sits above the input card; the path tells same-named Workspaces apart. */
+.row {
+  position: relative;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  margin-top: 4px;
+  padding: 0 16px 0 20px;
+}
+
+.path {
+  min-width: 0;
+  margin-left: 6px;
+  overflow: hidden;
+  color: var(--aork-text-caption);
+  font: 12px/20px var(--aork-font-code);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hint {
+  margin: 0;
+  color: var(--aork-text-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
+@media (max-height: 600px) {
+  .surface {
+    padding-block: 18px 28px;
+  }
+}
+
+@media (max-width: 640px) {
+  .surface {
+    padding: 16px 12px;
+  }
+}

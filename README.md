@@ -1,6 +1,6 @@
 # Aork
 
-Aork 是由插件组成的个人远程 AI 工作台。当前本地实现覆盖工单 02–15：真实 Host、独立插件、公开 UI 装配、dsh 风格的 Token 访问控制、持久化工作区（顶层组织单位，绑定服务器目录）、文件浏览编辑、Agent Profile 与加密手动凭据、Session 历史（归档界面入口已移除，后端命令保留休眠）。现已通过实际外部 ACP 测试进程完成 Run 的原子受理、初始化、原生会话创建、持久工作区占用和确认结束。已接通文本 Turn、持久化流式回答、工具报告、持久队列、一致快照与断线重连、权限请求单次响应及真实取消。权限响应完成本地写入只显示“已发送响应”，不表示 Agent 已应用批准。真实 Claude／Codex 接入与 Git 功能尚未实现；默认组合启动不代表完整产品或真实 Agent 接入已完成。
+Aork 是由插件组成的个人远程 AI 工作台。当前本地实现覆盖工单 02–15：真实 Host、独立插件、公开 UI 装配、dsh 风格的 Token 访问控制、持久化工作区（顶层组织单位，绑定服务器目录）、文件浏览编辑、Agent Profile 与加密手动凭据、Session 历史（归档界面入口已移除，后端命令保留休眠）。现已通过实际外部 ACP 测试进程完成 Run 的原子受理、初始化、原生会话创建、持久工作区占用和确认结束。已接通文本 Turn、持久化流式回答、工具报告、持久队列、一致快照与断线重连、权限请求单次响应及真实取消。权限响应完成本地写入只显示“已发送响应”，不表示 Agent 已应用批准。默认发行组合现带 `providers-acp` 插件：Claude Code、Codex、Gemini CLI 与自定义 ACP 命令四种 Agent 类型在服务器上被发现，Claude Code 与 Codex 的适配器缺失时可按需安装，三者默认复用服务器账号自己的登录。Git 功能尚未实现；默认组合启动不代表完整产品已完成。
 
 ## 本机运行
 
@@ -46,11 +46,11 @@ Host 强制查询和命令授权，业务插件不能靠声明 `public` 绕过�
 
 ## Agent 配置与凭据
 
-在「设置 → 插件管理」启用发行包中的 Agent Provider，然后在「设置 → Agent」创建 Profile。`agent-profiles` 管理 Provider 检测、Profile 校验、脱敏状态和使用独立主密钥加密的手动 API 凭据。主密钥、原生 OAuth 目录和公开接口见[Agent 配置说明](docs/agents-runtime/profiles-and-credentials.md)。
+发行包默认带 `providers-acp`，注册 Claude Code、Codex、Gemini CLI 与自定义 ACP 命令四种 Agent 类型。新建会话界面的输入卡片右侧是 **Agent 类型芯片**：选定一种类型后，它的默认 Profile 在首次使用时自动创建；芯片菜单里没装适配器的类型可当场安装，服务器账号未登录的类型标为「需要先登录」，其类型行（尚无已保存配置且默认认证为 `host-login` 时）或配置行直接给出登录命令（仅 `native-oauth` 或非本机登录默认的类型需先保存配置），「设置 → Agent」也给出；同一类型仍可在「设置 → Agent」保存多个 Profile。`agent-profiles` 管理 Provider 检测、Profile 校验、脱敏状态和使用独立主密钥加密的手动 API 凭据。主密钥、原生 OAuth 目录和公开接口见[Agent 配置说明](docs/agents-runtime/profiles-and-credentials.md)。
 
 ## 会话与历史
 
-在新建会话界面选择工作区（搜索式选择器，可直接「添加工作区…」）与真实 Profile，保存 Session 后可通过 URL、刷新和重启恢复同一身份。界面展示实际 Agent、工作目录和运行状态；目录缺失也不抹去记录，界面不再提供会话归档入口（后端命令保留休眠）。会话行、创建、详情及输入、消息、工具状态均通过公开契约独立替换。启动回执仅表示受理；ready 仍持有目录写入权，确认进程组与登记任务停止后才释放。浏览器关闭不结束运行，重启后的不确定占用保持阻塞。公开接口和边界见[会话说明](docs/sessions/history.md)、[运行生命周期](docs/sessions/run-lifecycle.md)与[文本轮次及取消](docs/sessions/turns.md)。
+新建会话界面是一句按时段的问候、一个工作区芯片和一张输入卡片：工作区芯片仍是可搜索的选择器（可直接「添加工作区…」），未选工作区时输入卡片本身就是工作区选择器，输入卡片的「+」可附加工作区文件、产物版本与本次运行的工具。回车即发送——创建 Session、启动它的 Agent、就绪后套用所选的模式与模型，然后发出首条消息，等待启动期间可以停止；Session 的标题取自这条首条消息。已建成的 Session 可通过 URL、刷新和重启恢复同一身份。界面展示实际 Agent、工作目录和运行状态；目录缺失也不抹去记录，界面不再提供会话归档入口（后端命令保留休眠）。会话页是居中的阅读列：每轮是用户气泡、过程分组（思考行、计划行、子代理行、工具行；分组完成后折叠为「工作了 N 秒」，工具行展开为输入与输出卡）和助手 Markdown，输入卡片吸底，其上依次是接管输入框的审批卡（拒绝／仅允许／总是允许，Enter 允许、Esc 拒绝）与提问卡（跳过／发送回答）、待发队列与任务停靠条。会话行、创建、详情及输入、消息、工具状态均通过公开契约独立替换。启动回执仅表示受理；ready 仍持有目录写入权，确认进程组与登记任务停止后才释放。浏览器关闭不结束运行，重启后的不确定占用保持阻塞。公开接口和边界见[会话说明](docs/sessions/history.md)、[运行生命周期](docs/sessions/run-lifecycle.md)与[文本轮次及取消](docs/sessions/turns.md)。
 
 ## 本地维护
 
@@ -97,12 +97,13 @@ pnpm test:browser
 | `packages/contracts` | 所属领域的公开版本化数据／语义服务契约 |
 | `plugins/workspace` | Workspace schema、迁移、Drizzle 编译、目录校验与浏览、文件服务／写入协调、命令与可替换浏览界面 |
 | `plugins/plugin-diagnostics` | 受保护的诊断查询、可替换诊断视图及设置扩展 |
-| `plugins/sessions` | Session 身份、Run／Turn 投影、文本受理、流式消息／工具报告、取消及公开会话视图 |
+| `plugins/sessions` | Session 身份、Run／Turn 投影、文本受理、流式消息／工具报告、取消、思考／计划／提问／子代理行、任务停靠条与待发队列及公开会话视图 |
 | `plugins/runtime-acp` | ACP initialize／new／prompt／cancel、持久操作意图／事实、活响应通道、真实响应写入观察与有界协议流 |
 | `plugins/interactions` | 权限请求投影、一次性响应领取、授权查询／快照及公开可替换卡片／审批表单 |
 | `plugins/runner-local` | 受管 POSIX 进程组、受控环境及登记任务的停止确认 |
 | `plugins/plugin-management` | 受保护配置／启停／界面组合及可替换管理视图 |
 | `plugins/agent-profiles` | Provider 注册、Profile 与不可变值快照、加密手动凭据、Agent 设置分组 |
+| `plugins/providers-acp` | ACP 适配器目录：Claude Code、Codex、Gemini CLI 与自定义 ACP 命令四种 Agent 类型，服务器端发现、受管安装与登录观察 |
 | `plugins/workbench` | 默认三栏布局（左栏/中间/右栏容器）、公开 home 子视图、主题与图标 |
 | `plugins/terminal` | 右栏终端面板：macOS 上的登录 shell 与伪终端、监督与清扫、输出缓冲与有界读取、生命周期守卫；浏览器端 xterm 屏幕 |
 | `plugins/browser` | 右栏浏览器面板：沙箱框架里的 HTTP(S) 页面、面板自管的地址历史（按会话保存在浏览器本地） |
@@ -114,7 +115,7 @@ SDK 保持 0.x，未承诺长期稳定兼容。已实现 Workspace 业务命令�
 
 ## 第三方来源与声明
 
-右栏的停靠外壳、会话浏览器与设置层，以及终端、浏览器、文档预览三种面板，形态取自 deepseek-harness（dsh，MIT 许可，Copyright (c) 2026 DeepSeek）。逐段移植其实现的文件在源码里带有来源声明；其余部分按同一形态为 Aork 重写，不包含 dsh 的运行时代码，也没有使用它的插件框架。
+右栏的停靠外壳、会话浏览器与设置层，新建会话与会话界面（问候、输入卡片、思考／计划／提问／子代理行、任务停靠条），以及终端、浏览器、文档预览三种面板，形态取自 deepseek-harness（dsh，MIT 许可，Copyright (c) 2026 DeepSeek）；任务列表、子代理行与时段问候取自 ZCode（Apache-2.0）；ACP 适配器发现、登录 shell 环境与认证重试取自 orca（MIT 许可，Copyright (c) 2026 Lovecast Inc.）与 t3code（MIT 许可）。逐段移植其实现的文件在源码里带有来源声明；其余部分按同一形态为 Aork 重写，不包含这些项目的运行时代码，也没有使用它们的插件框架。
 
 随插件包打入的第三方库都是纯 JavaScript：`@xterm/xterm` 与 `@xterm/addon-fit`（MIT，终端）、`marked`（MIT）与 `DOMPurify`（MPL-2.0 或 Apache-2.0，Markdown 渲染与消毒）、`highlight.js`（BSD-3-Clause，源码着色）。
 

@@ -1,6 +1,7 @@
 import {expect,test} from 'vitest';
 import {sessionHost} from './fixtures/session-host.js';
 import {mkdir,writeFile} from 'node:fs/promises';import {join} from 'node:path';
+import {waitUntil} from './fixtures/wait-until.js';
 test('ordinary callbacks cannot borrow a concurrent teardown write scope after their Plugin is revoked',async()=>{
 const f=await sessionHost(false,async({distributionDir,profile})=>{
   for(const id of ['cleanup-control','late-write-probe'])await mkdir(join(distributionDir,'plugins',id,'0.1.0'),{recursive:true});
@@ -13,7 +14,7 @@ const f=await sessionHost(false,async({distributionDir,profile})=>{
   profile.plugins.push({id:'cleanup-control',version:'0.1.0',enabled:true},{id:'late-write-probe',version:'0.1.0',enabled:true});
 });
 let pending:Promise<PromiseSettledResult<Response>[]>|undefined;
-try{await f.command('late.arm',{});pending=Promise.allSettled([f.command('plugins.configure',{pluginId:'late-write-probe',config:{}})]);let state;const end=Date.now()+5000;do{state=await(await f.query('cleanup.status')).json();if(state.result)break;await new Promise(resolve=>setTimeout(resolve,20));}while(Date.now()<end);expect(state).toMatchObject({held:true,result:{written:false,code:'PLUGIN_STOPPED'}});await f.command('cleanup.release',{});await pending;await f.refreshBootstrap();expect(await(await f.query('late.records')).json()).toEqual([]);}
+try{await f.command('late.arm',{});pending=Promise.allSettled([f.command('plugins.configure',{pluginId:'late-write-probe',config:{}})]);const state=await waitUntil(async () => await (await f.query('cleanup.status')).json(),state=>!!state.result);expect(state).toMatchObject({held:true,result:{written:false,code:'PLUGIN_STOPPED'}});await f.command('cleanup.release',{});await pending;await f.refreshBootstrap();expect(await(await f.query('late.records')).json()).toEqual([]);}
 finally{await f.command('cleanup.release',{}).catch(()=>{});await pending;await f.close();}
 
 });

@@ -84,15 +84,16 @@ function Menu({runtime}:ViewProps){const chosen=useSelection();const[mode,setMod
  return <><button onClick={event=>open('register',event)}>{chosen.file?'保存当前文件版本':'登记外部引用'}</button><button onClick={event=>open('saved',event)}>已保存版本</button>{mode?.scope===scope&&createPortal(<Modal key={`${scope}:${mode.kind}`} title={mode.kind==='register'?'保存产物版本':'已保存版本'} close={close}>{mode.kind==='register'?runtime.renderView(ARTIFACT_REGISTRATION,context):<><div className={styles.columns}>{runtime.renderView(ARTIFACT_LIST,context)}<div className={styles.selected}>{runtime.renderView(ARTIFACT_VERSIONS,context)}{runtime.renderView(ARTIFACT_PREVIEW,context)}</div></div><footer><button onClick={()=>setMode({kind:'register',scope})}>{chosen.artifactId?'登记此产物新版本':'登记产物'}</button></footer></>}</Modal>,document.body)}</>;
 }
 /** Attaches the latest registered version of a chosen artifact as explicit input.
- * Capability and size rules are enforced at acceptance by the sessions owner. */
+ * Capability and size rules are enforced at acceptance by the sessions owner. A creation
+ * surface passes no sessionId, only the Workspace it drafts against. */
 function InputExtension(props:ViewProps){
- const context=props.context as Partial<SessionInputContext>|undefined;
- if(!context||context.version!==1||typeof context.sessionId!=='string'||typeof context.onAttachmentsChange!=='function'||!Array.isArray(context.attachments)||context.attachments.length>=INPUT_LIMITS.attachments)return null;
+ const context=props.context as (Partial<SessionInputContext>&{workspaceId?:string})|undefined;
+ if(!context||context.version!==1||typeof context.onAttachmentsChange!=='function'||!Array.isArray(context.attachments)||context.attachments.length>=INPUT_LIMITS.attachments)return null;
  return <ArtifactInputPicker runtime={props.runtime} input={context as SessionInputContext}/>;
 }
 function ArtifactInputPicker({runtime,input}:{runtime:UiRuntime;input:SessionInputContext}){
  const chosen=useSelection();const[data,setData]=useState<ArtifactList>();const[error,setError]=useState('');const[kind,setKind]=useState<'text'|'image'|'audio'>('text');const[artifactId,setArtifactId]=useState('');
- const key=chosen.workspaceId??'';const active=useActive(runtime,`input:${key}`);
+ const key=input.workspaceId??chosen.workspaceId??'';const active=useActive(runtime,`input:${key}`);
  useEffect(()=>{setData(undefined);if(!key)return;const stop=runtime.observeSnapshot<ArtifactList>('artifacts.list',{workspaceId:key},{next(value){if(active())setData(artifactListSchema.parse(value));setError('');},error(failure){if(active())setError(failure.message);}},{owners:['artifacts']});return()=>{void stop();};},[runtime,key]);
  function add(){const artifact=data?.artifacts.find(item=>item.id===artifactId);if(!artifact)return;if(input.attachments.some(item=>'artifactVersionId' in item&&item.artifactVersionId===artifact.latestVersionId&&item.kind===kind)){setError('此产物版本已在输入中。');return;}input.onAttachmentsChange([...input.attachments,{artifactVersionId:artifact.latestVersionId,kind}]);}
  if(!key||!data&&!error)return null;

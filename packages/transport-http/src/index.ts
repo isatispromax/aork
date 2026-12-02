@@ -212,6 +212,10 @@ export function createHttpTransport(options: {
             // inspected again; a socket never holds a service alive or keeps old grants.
             if (graph !== options.bootstrap({state:'unavailable'}).pluginGraphHash) { stop({kind:'reload'}); return; }
             const current = await access(original);
+            // A plugin graph change briefly suspends the authorization lease, so
+            // 'unavailable' is transient: skip the cycle and let a later tick observe
+            // the committed graph and reload rather than tearing the stream mid-swap.
+            if (current.state !== 'authenticated' && current.state !== 'unauthenticated') return;
             if (current.state !== 'authenticated' || current.identity !== context.identity) { stop({kind:'access',state:current.state === 'unauthenticated' ? 'unauthenticated' : 'unavailable'}); return; }
             if (graph !== options.bootstrap({state:'unavailable'}).pluginGraphHash) { stop({kind:'reload'}); return; }
             if (ws.bufferedAmount > 512 * 1024 || (awaiting && Date.now() - awaiting.at > 5000)) { stop({kind:'resync',reason:'slow-consumer'}); return; }

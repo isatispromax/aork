@@ -58,18 +58,18 @@ export interface WorkspaceService {
 /** Shared URL identity contract. Unrelated plugin keys survive entity selection updates. */
 export function readWorkbenchSelection(hash: string) {
   const values = new URLSearchParams(hash.replace(/^#/, ''));
-  return { workspaceId: values.get('workspace'), sessionId: values.get('session'), replyId:values.get('reply'), creatingSession: values.get('createSession') === '1' };
+  return { workspaceId: values.get('workspace'), sessionId: values.get('session'), replyId:values.get('reply'), creatingSession: values.get('createSession') === '1', settings: values.get('settings') };
 }
-export function withWorkbenchSelection(hash: string, update: Partial<{ workspaceId: string | null; sessionId: string | null; creatingSession: boolean; directory: string | null; file: string | null; line: string | null; preview: string | null }>): string {
+export function withWorkbenchSelection(hash: string, update: Partial<{ workspaceId: string | null; sessionId: string | null; creatingSession: boolean; directory: string | null; file: string | null; line: string | null; preview: string | null; settings: string | null }>): string {
   const values = new URLSearchParams(hash.replace(/^#/, ''));
   if(update.workspaceId!==undefined||update.sessionId!==undefined||update.creatingSession){
-    for (const key of ['page', 'reply', 'interaction', 'input']) values.delete(key);
+    for (const key of ['page', 'reply', 'interaction', 'input', 'settings']) values.delete(key);
   }
   // Relative Files, preview and artifact selection belong to their Workspace. Explicit new values apply below.
   if (update.workspaceId !== undefined && update.workspaceId !== values.get('workspace')) {
     for (const key of ['directory', 'file', 'line', 'preview', 'artifact', 'artifactVersion']) values.delete(key);
   }
-  const keys = { workspaceId: 'workspace', sessionId: 'session', creatingSession: 'createSession', directory: 'directory', file: 'file', line: 'line', preview: 'preview' } as const;
+  const keys = { workspaceId: 'workspace', sessionId: 'session', creatingSession: 'createSession', directory: 'directory', file: 'file', line: 'line', preview: 'preview', settings: 'settings' } as const;
   for (const key of Object.keys(update) as Array<keyof typeof update>) {
     const value = update[key]; if (value === undefined) continue;
     if (value === null || value === false) values.delete(keys[key]); else values.set(keys[key], value === true ? '1' : value);
