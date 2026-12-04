@@ -8,7 +8,7 @@ status: accepted
 
 UI 永远来自目标 Host：`apps/server/src/host.ts:117-124` 的 bootstrap 把插件产物地址、UI provider 与 import map 全部绑在 Host 自己的插件图上，外壳在缺少 Host 时渲染不出工作台。因此远程模式不打包 UI、不存在客户端与服务端的版本偏差、离线不可用。授权沿用现有 token→cookie 路径：外壳读 Local Host 子进程 stdout 的 `accessUrl`，或让用户粘贴一次 Remote Host 的启动链接，完成 `GET /?token=…` 交换后把签名 Cookie 存进该来源的 Electron session partition（Cookie 本身 30 天有效且跨 Host 重启可用，启动 token 每次启动都变所以不存 token）。外壳与渲染器共享同一会话，`auth.logout` 撤销后外壳的事件流收到 `access` 帧即停止通知。不新增 preload 桥与 IPC 契约：目录选择器继续用应用内自绘的公开视图，通知由外壳自己在主进程用 `ws` 订阅公开事件流（先取快照拿到合法 cursor，再开 `/api/events?cursor&streamId&graph`，自行合成 `Origin` 与 `Cookie` 头），因此没有任何业务界面需要调用原生能力。Host 切换器由外壳自绘——「连哪个 Host」是外壳关注点，不是工作台业务界面。
 
-唯一的 server 改动是给 Host 加一个显式停机通道（stdin 一行指令或 Node IPC），外壳用它请求优雅关闭，macOS 继续兼容 SIGTERM：Workspace Claim 只有确认相关执行停止后才能释放，而外部信号在 Windows 上不触发 `apps/server/src/main.ts:16` 的处理器。
+唯一的 server 改动是给 Host 加一个显式停机通道（向标准输入写一行停机指令，或进程间消息），外壳用它请求优雅关闭，macOS 继续兼容 SIGINT 与 SIGTERM：Workspace Claim 只有确认相关执行停止后才能释放，而外部信号在 Windows 上不触发宿主的关闭处理器。
 
 ## 考虑过的替代方案
 
