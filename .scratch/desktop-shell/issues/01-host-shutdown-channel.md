@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] 通过一条显式的停机请求（标准输入上的一行指令，或进程间消息）可以让正在运行的 Host 优雅关闭，不需要外部信号。
 - [ ] 优雅关闭后进程以成功状态退出，HTTP 传输与数据库连接都已关闭，数据目录的独占锁已释放，第二个 Host 随后可以接管同一数据目录。
@@ -17,3 +17,4 @@
 ## Comments
 
 - 2026-12-04：发布于 `.scratch/desktop-shell/`。Windows 上外部信号不触发宿主关闭处理器，是本票存在的原因；本票是后续所有桌面工单的前置改造。
+- 2026-12-04：已实施并合入集成分支（`3116086`）。停机通道为向标准输入写一行 `shutdown`，与 SIGINT／SIGTERM 共用同一套关闭流程，并新增 `host.stopping` stdout 事件作为受理回执。新增集成测试 `tests/host-shutdown.test.ts` 四例全通过：退出码 0、传输关闭、`aork.sqlite-wal` 消失证明数据库连接干净关闭；真实 ACP Run 持有的工作区占用在执行停止并确认进程组消失后才释放，第二个宿主随后可接管同一数据目录；SIGINT 与 SIGTERM 行为不变。全套 58 文件 627 通过。刻意未做：进程间消息作为第二条通道（规格写的是「或」，标准输入通道对任何 spawn 配置都成立）；解析器的单元测试（验收要求对真实宿主进程验证）。
