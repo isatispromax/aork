@@ -1,11 +1,16 @@
 import { expect, test } from 'vitest';
-import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseSessionCookie, storeSessionCookie } from '../apps/desktop/src/access.js';
 import { resolveLocalHostDataDirectory } from '../apps/desktop/src/data-directory.js';
 import { localHostArguments, redactAccessUrl } from '../apps/desktop/src/local-host.js';
 import { bundledRuntimePath, resolveHostRuntime, verifyHostRuntime } from '../apps/desktop/src/runtime.js';
+import { isRunInFlight, summarizeRunStatus } from '../apps/desktop/src/run-status.js';
+import { shellTheme } from '../apps/desktop/src/theme.js';
+import { trayMenuItems, trayTooltip } from '../apps/desktop/src/tray-menu.js';
+import { windowChrome } from '../apps/desktop/src/window-chrome.js';
+import { createWindowStateStore, resolveWindowBounds, resolveZoomFactor } from '../apps/desktop/src/window-state.js';
 
 test('a named runtime is the Local Host runtime', () => {
   expect(resolveHostRuntime({ packaged: false, explicit: '/opt/aork/node', platform: 'linux' })).toEqual({ executable: '/opt/aork/node', source: 'explicit' });
@@ -95,4 +100,100 @@ test('the session cookie enters the application session for the Host origin', as
     sameSite: 'strict',
     expirationDate: expect.any(Number),
   }]);
+});
+
+test('a window the shell has never seen opens in the middle of the display', () => {
+  expect(resolveWindowBounds(undefined, { width: 1600, height: 1000 })).toEqual({ x: 160, y: 70, width: 1280, height: 860 });
+});
+
+test('the window comes back where the user left it', () => {
+  const state = { bounds: { x: 60, y: 40, width: 900, height: 640 }, maximized: false, zoomFactor: 1.25 };
+  expect(resolveWindowBounds(state, { width: 1600, height: 1000 })).toEqual({ x: 60, y: 40, width: 900, height: 640 });
+  expect(resolveZoomFactor(state)).toBe(1.25);
+});
+
+test('a window whose display is gone still opens where the user can see it', () => {
+  const state = { bounds: { x: 3000, y: 2000, width: 1400, height: 900 } };
+  expect(resolveWindowBounds(state, { width: 1024, height: 768 })).toEqual({ x: 0, y: 0, width: 1024, height: 768 });
+});
+
+test('the zoom stays inside the range the shell allows', () => {
+  expect(resolveZoomFactor(undefined)).toBe(1);
+  expect(resolveZoomFactor({ zoomFactor: 9 })).toBe(2);
+  expect(resolveZoomFactor({ zoomFactor: 0.1 })).toBe(0.5);
+  expect(resolveZoomFactor({ zoomFactor: Number.NaN })).toBe(1);
+});
+
+test('the window state survives a restart of the application', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aork-window-'));
+  const file = join(directory, 'window-state.json');
+  const store = createWindowStateStore(file);
+  expect(store.read()).toBeUndefined();
+  store.write({ bounds: { x: 10, y: 20, width: 800, height: 600 }, maximized: false, zoomFactor: 1.5 });
+  expect(createWindowStateStore(file).read()).toEqual({ bounds: { x: 10, y: 20, width: 800, height: 600 }, maximized: false, zoomFactor: 1.5 });
+  expect(JSON.parse(await readFile(file, 'utf8')).zoomFactor).toBe(1.5);
+});
+
+test('a window state file that cannot be read costs the window its place, not the application', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aork-window-'));
+  const file = join(directory, 'window-state.json');
+  await writeFile(file, 'not a window state');
+  expect(createWindowStateStore(file).read()).toBeUndefined();
+});
+
+test('the window shows the window controls its platform has', () => {
+  expect(windowChrome('darwin')).toMatchObject({ titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 } });
+  expect(windowChrome('win32')).toMatchObject({ frame: false, titleBarOverlay: true });
+  expect(windowChrome('linux')).toMatchObject({ frame: false });
+});
+
+test('the shell takes the colours of the system scheme', () => {
+  expect(shellTheme(true)).toMatchObject({ dark: true, background: '#111114' });
+  expect(shellTheme(false)).toMatchObject({ dark: false, background: '#f5f5f7' });
+});
+
+test('a Run that is going is a Run the tray menu counts', () => {
+  expect(isRunInFlight('starting')).toBe(true);
+  expect(isRunInFlight('ready')).toBe(true);
+  expect(isRunInFlight('stopping')).toBe(true);
+  expect(isRunInFlight('stopped')).toBe(false);
+  expect(isRunInFlight('unknown')).toBe(false);
+  expect(isRunInFlight('not-started')).toBe(false);
+});
+
+test('the tray menu counts the Runs the Host reports as going', () => {
+  const overview = { sessions: [
+    { session: { id: 'a', name: 'First' }, execution: { state: 'ready' } },
+    { session: { id: 'b', name: 'Second' }, execution: { state: 'starting' } },
+    { session: { id: 'c', name: 'Third' }, execution: { state: 'stopped' } },
+    { session: { id: 'd' }, execution: { state: 'not-started' } },
+  ] };
+  expect(summarizeRunStatus(overview)).toEqual({
+    running: 2,
+    total: 4,
+    inFlight: [
+      { id: 'a', name: 'First', state: 'ready' },
+      { id: 'b', name: 'Second', state: 'starting' },
+    ],
+  });
+});
+
+test('an overview the shell cannot read costs the tray menu its count, not the application', () => {
+  expect(summarizeRunStatus(undefined)).toEqual({ running: 0, total: 0, inFlight: [] });
+  expect(summarizeRunStatus({ sessions: 'not a list' })).toEqual({ running: 0, total: 0, inFlight: [] });
+  expect(summarizeRunStatus({ sessions: [{}] })).toEqual({ running: 0, total: 1, inFlight: [] });
+});
+
+test('the tray menu shows the workbench, the Runs that are going and a real exit', () => {
+  const items = trayMenuItems({ running: 0, total: 3 });
+  expect(items.map(item => item.id)).toEqual(['show', 'runStatus', 'separator', 'quit']);
+  expect(items.find(item => item.id === 'show')).toMatchObject({ label: '显示工作台', enabled: true, action: 'show' });
+  expect(items.find(item => item.id === 'runStatus')).toMatchObject({ label: '没有正在运行的运行', enabled: false });
+  expect(items.find(item => item.id === 'quit')).toMatchObject({ label: '退出 Aork', enabled: true, action: 'quit' });
+});
+
+test('the tray menu names the Runs that are going', () => {
+  expect(trayMenuItems({ running: 2, total: 4 }).find(item => item.id === 'runStatus')?.label).toBe('正在运行：2 个运行实例');
+  expect(trayTooltip({ running: 2, total: 4 })).toContain('2');
+  expect(trayTooltip({ running: 0, total: 4 })).toBe('Aork');
 });
