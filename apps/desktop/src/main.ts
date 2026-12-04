@@ -3,6 +3,7 @@ import type { BrowserWindow } from 'electron';
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { exchangeAccessToken, storeSessionCookie } from './access.js';
+import { readRuntimeRecord } from './bundled-runtime.js';
 import { resolveLocalHostDataDirectory } from './data-directory.js';
 import { startLocalHost } from './local-host.js';
 import type { LocalHost } from './local-host.js';
@@ -98,7 +99,15 @@ async function bootstrap() {
     ...(process.env.PATH ? { searchPath: process.env.PATH } : {}),
   });
   const version = await verifyHostRuntime(runtime.executable);
-  log.write('shell.runtime', { source: runtime.source, executable: runtime.executable, version });
+  // The packaged application knows where its runtime came from; the log keeps that with the
+  // resolution, so a report about the Local Host names the runtime that ran it.
+  const record = app.isPackaged ? readRuntimeRecord(process.resourcesPath) : undefined;
+  log.write('shell.runtime', {
+    source: runtime.source,
+    executable: runtime.executable,
+    version,
+    ...(record ? { distribution: record.source, sha256: record.sha256, nodeAbi: record.nodeAbi ?? null } : {}),
+  });
 
   host = await startLocalHost({ executable: runtime.executable, distributionDir, dataDir, log });
   void host.exited.then(exit => log.write('host.exited', { code: exit.code, signal: exit.signal }));
