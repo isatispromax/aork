@@ -1,68 +1,10 @@
 import { expect, test } from '@playwright/test';
-import { _electron } from '@playwright/test';
-import type { ElectronApplication } from '@playwright/test';
-import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { readShellLog } from '../../src/log.js';
-
-const repoRoot = resolve(__dirname, '..', '..', '..', '..');
-const distributionDir = join(repoRoot, 'dist');
-const shellEntry = join(repoRoot, 'apps/desktop/dist/main.js');
-
-/** A real Desktop Shell process: it brings up its own Local Host. */
-async function startShell(dataDir: string): Promise<ElectronApplication> {
-  const environment: Record<string, string> = {};
-  for (const [name, value] of Object.entries(process.env)) if (value !== undefined) environment[name] = value;
-  return _electron.launch({
-    // Playwright injects its own loader when no executable path is given; the sandbox is off
-    // because this machine restricts unprivileged user namespaces.
-    args: ['--no-sandbox', '--disable-dev-shm-usage', shellEntry],
-    cwd: repoRoot,
-    env: {
-      ...environment,
-      AORK_DESKTOP_DATA_DIR: dataDir,
-      AORK_DESKTOP_NODE: process.execPath,
-      AORK_DESKTOP_DISTRIBUTION_DIR: distributionDir,
-    },
-    timeout: 120_000,
-  });
-}
-
-/** A real Host process, started the way the command line starts one. */
-async function startHost(dataDir: string) {
-  const child = spawn(process.execPath, [
-    join(distributionDir, 'server', 'main.mjs'),
-    '--data-dir', dataDir,
-    '--distribution-dir', distributionDir,
-    '--host', '127.0.0.1',
-    '--port', '0',
-    '--insecure-loopback',
-  ], { stdio: ['pipe', 'pipe', 'pipe'] });
-  const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
-  const url = await new Promise<string>((resolve, reject) => {
-    let output = '';
-    let errors = '';
-    child.stdout.on('data', chunk => {
-      output += String(chunk);
-      const line = output.split('\n').find(entry => entry.includes('host.listening'));
-      if (line) resolve((JSON.parse(line) as { url: string }).url);
-    });
-    child.stderr.on('data', chunk => { errors += String(chunk); });
-    child.once('error', reject);
-    child.once('exit', () => reject(new Error(`The Host exited before it reported an address. ${errors}`)));
-  });
-  return { url, async stop() { child.stdin.write('shutdown\n'); await exited; } };
-}
-
-/** The user leaves the application: the shell stops its Host and exits behind it. */
-async function quitShell(shell: ElectronApplication) {
-  const closed = shell.waitForEvent('close').catch(() => {});
-  await shell.evaluate(({ app }) => { app.quit(); }).catch(() => {});
-  await closed;
-}
+import { startHost, startShell, quitShell } from './shell.js';
 
 test('the Desktop Shell brings up a Local Host and shows the real workbench', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'aork-desktop-'));
