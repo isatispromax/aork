@@ -79,6 +79,7 @@ export function createRunStatusProbe(options: {
   let timer: ReturnType<typeof setInterval> | undefined;
   let asking = false;
   let known = false;
+  let lastFailure: string | undefined;
 
   const refresh = async (): Promise<RunStatus> => {
     // One question at a time: a Host that answers slowly must not pile up questions.
@@ -89,13 +90,19 @@ export function createRunStatusProbe(options: {
       const changed = !known || status.running !== current.running || status.total !== current.total;
       current = status;
       known = true;
+      lastFailure = undefined;
       if (changed) {
         options.log.write('shell.runStatus', { running: status.running, total: status.total });
         options.onChange(status);
       }
       return status;
     } catch (error) {
-      options.log.write('shell.runStatus.failed', { message: error instanceof Error ? error.message : String(error) });
+      // A Host that keeps failing is reported once, not on every question.
+      const message = error instanceof Error ? error.message : String(error);
+      if (message !== lastFailure) {
+        lastFailure = message;
+        options.log.write('shell.runStatus.failed', { message });
+      }
       return current;
     } finally {
       asking = false;
