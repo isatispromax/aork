@@ -16,14 +16,15 @@ export const electronBinary = join(
   'electron',
 );
 
-/** A real Desktop Shell process: it brings up its own Local Host. */
-export async function startShell(dataDir: string): Promise<ElectronApplication> {
+/** A real Desktop Shell process: it brings up its own Local Host. The extra arguments are the
+ * ones the operating system hands over when it starts the application for a deep link. */
+export async function startShell(dataDir: string, extraArguments: string[] = []): Promise<ElectronApplication> {
   const environment: Record<string, string> = {};
   for (const [name, value] of Object.entries(process.env)) if (value !== undefined) environment[name] = value;
   return _electron.launch({
     // Playwright injects its own loader when no executable path is given; the sandbox is off
     // because this machine restricts unprivileged user namespaces.
-    args: ['--no-sandbox', '--disable-dev-shm-usage', shellEntry],
+    args: ['--no-sandbox', '--disable-dev-shm-usage', shellEntry, ...extraArguments],
     cwd: repoRoot,
     env: {
       ...environment,
