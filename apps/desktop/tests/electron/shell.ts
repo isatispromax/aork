@@ -17,19 +17,20 @@ export const electronBinary = join(
 );
 
 /** A real Desktop Shell process: it brings up its own Local Host. */
-export async function startShell(dataDir: string): Promise<ElectronApplication> {
-  const environment: Record<string, string> = {};
-  for (const [name, value] of Object.entries(process.env)) if (value !== undefined) environment[name] = value;
+export async function startShell(dataDir: string, environment: Record<string, string> = {}): Promise<ElectronApplication> {
+  const inherited: Record<string, string> = {};
+  for (const [name, value] of Object.entries(process.env)) if (value !== undefined) inherited[name] = value;
   return _electron.launch({
     // Playwright injects its own loader when no executable path is given; the sandbox is off
     // because this machine restricts unprivileged user namespaces.
     args: ['--no-sandbox', '--disable-dev-shm-usage', shellEntry],
     cwd: repoRoot,
     env: {
-      ...environment,
+      ...inherited,
       AORK_DESKTOP_DATA_DIR: dataDir,
       AORK_DESKTOP_NODE: process.execPath,
       AORK_DESKTOP_DISTRIBUTION_DIR: distributionDir,
+      ...environment,
     },
     timeout: 120_000,
   });
