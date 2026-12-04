@@ -1,15 +1,20 @@
-import { app, nativeTheme, screen, session } from 'electron';
+import { app, nativeTheme, Notification, screen, session } from 'electron';
 import type { BrowserWindow } from 'electron';
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { exchangeAccessToken, storeSessionCookie } from './access.js';
 import { resolveLocalHostDataDirectory } from './data-directory.js';
+import { createDesktopNotifier } from './desktop-notifier.js';
+import { createEventStreamClient } from './event-stream.js';
+import type { EventStreamClient } from './event-stream.js';
 import { startLocalHost } from './local-host.js';
 import type { LocalHost } from './local-host.js';
 import { createShellLog } from './log.js';
+import { createNotificationDecider } from './notification.js';
 import { resolveHostRuntime, verifyHostRuntime } from './runtime.js';
 import { createRunStatusProbe } from './run-status.js';
 import type { RunStatusProbe } from './run-status.js';
+import { findSession, sessionAddress } from './session-lookup.js';
 import { claimSingleInstance } from './single-instance.js';
 import { shellTheme } from './theme.js';
 import { createShellTray, resolveTrayIconPath } from './tray.js';
@@ -46,6 +51,7 @@ let host: LocalHost | undefined;
 let window: BrowserWindow | undefined;
 let tray: ShellTray | undefined;
 let probe: RunStatusProbe | undefined;
+let events: EventStreamClient | undefined;
 let stopping = false;
 
 const ownsTheLock = claimSingleInstance({
@@ -79,6 +85,7 @@ if (!ownsTheLock) {
     event.preventDefault();
     stopping = true;
     probe?.stop();
+    events?.stop();
     void stopHost().then(code => app.exit(code ?? 0));
   });
 
@@ -174,6 +181,42 @@ async function bootstrap() {
   });
   await probe.refresh();
   probe.start();
+
+  // The shell subscribes to the Host's public event stream: the only way it learns about a
+  // permission request, a finished Turn or a Run that stopped while the window is in the
+  // background. The subscription is one of this identity's connections and the only one the
+  // shell holds; a revoked session ends it.
+  const hostUrl = host.url;
+  const sessionCookie = `${cookie.name}=${cookie.value}`;
+  const decider = createNotificationDecider();
+  const notifier = createDesktopNotifier({
+    log,
+    isFocused: () => Boolean(window && !window.isDestroyed() && window.isFocused()),
+    describe: sessionId => findSession({ origin: hostUrl, cookie: sessionCookie }, sessionId),
+    openSession: address => {
+      if (!window || window.isDestroyed()) return;
+      window.show();
+      window.focus();
+      // The address is the workbench's own; a load that fails costs the notice its jump.
+      void window.loadURL(sessionAddress(hostUrl, address)).catch(() => {});
+    },
+    showNotice: (title, body) => {
+      const notice = new Notification({ title, body });
+      return { onClick: handler => { notice.on('click', handler); } };
+    },
+  });
+  events = createEventStreamClient({
+    origin: hostUrl,
+    cookie: sessionCookie,
+    snapshot: 'sessions.overview',
+    log,
+    onEvent: event => {
+      const request = decider.consider(event);
+      if (request) notifier.announce(request);
+    },
+    onAccess: state => log.write('shell.access.revoked', { state }),
+  });
+  events.start();
 }
 
 async function stopHost(): Promise<number | null> {
