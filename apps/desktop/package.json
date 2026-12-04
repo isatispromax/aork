@@ -1,0 +1,16 @@
+{
+  "name": "@aork/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The Aork Desktop Shell: it points a window at a Host's plugin web UI and owns no business interface of its own.",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "node scripts/ensure-electron-runtime.mjs && node scripts/build.mjs",
+    "ensure:electron": "node scripts/ensure-electron-runtime.mjs",
+    "test:e2e": "playwright test --config=playwright.config.ts"
+  },
+  "devDependencies": {
+    "electron": "44.11.5",
+    "esbuild": "0.28.2"
+  }
+}

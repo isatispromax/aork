@@ -3,10 +3,10 @@ import { BaseSequencer } from 'vitest/node';
 import type { TestSpecification } from 'vitest/node';
 import { availableParallelism } from 'node:os';
 
-// The fifteen pure unit files never touch dist/, a Host process or the test fixtures, so they run
+// The sixteen pure unit files never touch dist/, a Host process or the test fixtures, so they run
 // in a shared threads pool with no per-file process isolation; everything else (SQLite, in-process
 // Hosts, child-process Hosts) keeps the default forks pool and full isolation. `pnpm test` still
-// runs both projects — the same fifty-one test files as before, with no test moved or dropped.
+// runs both projects — every test file in the repository, with no test moved or dropped.
 // Inline Vitest 4 projects do not inherit root testTimeout/server.deps, so both are declared here
 // explicitly per project.
 const unitTests = [
@@ -25,6 +25,7 @@ const unitTests = [
   'tests/workspace-nav-tree.test.ts',
   'tests/workspace-path-suffix.test.ts',
   'tests/login-shell-environment.test.ts',
+  'tests/desktop-shell.test.ts',
 ];
 
 // Built plugin bundles are final esbuild ESM artifacts: importing them through Node's native
