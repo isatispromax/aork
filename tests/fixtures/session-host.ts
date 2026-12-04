@@ -86,8 +86,19 @@ export async function sessionHost(replacement: boolean | 'turns' | 'recovery' | 
   async function launch(port = 0) {
     const child = spawn(process.execPath, [...hostArguments,'dist/server/main.mjs', '--data-dir', options.dataDir, '--distribution-dir', distributionDir, '--port', String(port), '--insecure-loopback']);
     const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
-    const info = await new Promise<{ url: string; accessUrl: string }>((resolve, reject) => { let output = ''; let errors = ''; child.stdout.on('data', chunk => { output += String(chunk); const line = output.split('\n').find(line => line.includes('host.listening')); if (line) resolve(JSON.parse(line)); }); child.stderr.on('data', chunk => { errors += String(chunk); }); child.once('error', reject); child.once('exit', () => reject(new Error(`Host exited before startup: ${errors}`))); });
-    return { ...info, async crash(){child.kill('SIGKILL');await exited;}, async close() { child.kill('SIGTERM'); await exited; } };
+    const stdout: string[] = [];
+    // The Host may exit before a request reaches its standard input; the broken pipe is not the test's failure.
+    child.stdin?.on('error', () => {});
+    const info = await new Promise<{ url: string; accessUrl: string }>((resolve, reject) => { let output = ''; let errors = ''; child.stdout.on('data', chunk => { const text = String(chunk); stdout.push(text); output += text; const line = output.split('\n').find(line => line.includes('host.listening')); if (line) resolve(JSON.parse(line)); }); child.stderr.on('data', chunk => { errors += String(chunk); }); child.once('error', reject); child.once('exit', () => reject(new Error(`Host exited before startup: ${errors}`))); });
+    return { ...info, stdout, async crash(){child.kill('SIGKILL');await exited;}, async close() { child.kill('SIGTERM'); await exited; },
+      /** The explicit shutdown channel: one line on the Host's standard input, without an external signal. */
+      async requestShutdown(options: { text?: string; end?: boolean } = {}) {
+        const text = options.text ?? 'shutdown\n';
+        if (options.end) child.stdin!.end(text); else child.stdin!.write(text);
+        await exited; return child.exitCode;
+      },
+      /** An external signal, for the comparison the channel must not change. */
+      async signal(name: NodeJS.Signals) { child.kill(name); await exited; return child.exitCode; } };
   }
   let host = await launch();
   const exchange = await fetch(host.accessUrl!, { redirect: 'manual' });

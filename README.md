@@ -20,6 +20,8 @@ pnpm dev --data-dir .aork/personal --port 6688 --insecure-loopback
 
 数据目录保存 SQLite、绑定配置及精确 profile。首次启动读取 `profiles/personal-server.json`，之后使用数据库中的组合；显式 `--host`／`--port` 成功启动后会保存。一个数据实例只允许一个 Host 或维护命令取得 OS `flock`；进程暂停不会释放锁，崩溃后由 OS 回收。数据只支持本机文件系统，运行时不要删除或替换 `host.lock`。
 
+运行中的 Host 有一条显式停机通道：向它的标准输入写一行 `shutdown`，它按既有停止语义优雅关闭——停止接单、等待运行停止后才释放工作区占用、关闭存储与传输，然后以成功状态退出并释放数据目录锁，下一个 Host 可以接管同一数据目录。外部信号 SIGINT 与 SIGTERM 触发同一套关闭流程。
+
 独立预构建插件可在**首次 Host 启动之前**通过 `pnpm aork plugin install <archive> [--profile <file>] --data-dir <blank-directory>` 安装。安装只增加候选；显式初始 profile 才选择独立布局、扩展、主题与图标。已有数据库或其他历史状态一律拒绝，停止 Host 不能代替完整维护安装。[独立插件说明](docs/plugins.md) 包含作者构建、公开 CLI、Quiet Aork 示例与归档格式。
 
 ## Token 与浏览器授权
