@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionEnvironment, sessionHost } from './session-host.js';
+import { fixtureArchive } from './fixture-build-cache.js';
 import { waitUntil as waitInput } from './wait-until.js';
 export { waitInput };
 export const formRequest = { sessionId: 'input-native', mode: 'form', message: 'Plan the research', toolCallId: 'research-1', requestedSchema: { type: 'object', properties: { topic: { type: 'string', title: 'Topic', minLength: 3, maxLength: 20 }, style: { type: 'string', title: 'Style', enum: ['brief', 'detailed'], default: 'brief' }, count: { type: 'integer', title: 'Count', minimum: 1, maximum: 5, default: 2 }, publish: { type: 'boolean', title: 'Publish', default: false } }, required: ['topic', 'style', 'count'] } };
@@ -46,7 +47,7 @@ export async function structuredHost() {
         const archive = join(directory, 'independent-structured-view.aork-plugin');
         const profileFile = join(directory, 'structured-profile.json');
         await writeFile(profileFile, JSON.stringify(profile));
-        await promisify(execFile)(process.execPath, ['scripts/plugin-build.mjs', '--dir', 'tests/fixtures/structured-view', '--out', archive]);
+        await writeFile(archive, await fixtureArchive('tests/fixtures/structured-view'));
         await promisify(execFile)(process.execPath, ['dist/server/main.mjs', 'plugin', 'install', archive, '--data-dir', join(directory, 'data'), '--distribution-dir', distributionDir, '--profile', profileFile]);
     });
 }

@@ -1,0 +1,49 @@
+{
+  "manifestVersion": 1,
+  "id": "agent-proxy",
+  "version": "0.1.0",
+  "sdkRange": "^0.1.0",
+  "server": "server.js",
+  "client": "client.js",
+  "maintenance": "maintenance.js",
+  "assets": [
+    "client.css"
+  ],
+  "requires": [
+    "aork.agent.credentials@1"
+  ],
+  "provides": [
+    "aork.agent.launch-overrides@1"
+  ],
+  "capabilities": [],
+  "ui": {
+    "providers": [],
+    "extensions": [
+      {
+        "id": "agent-proxy",
+        "target": "aork.settings.sections@1",
+        "order": 20,
+        "label": "Agent 代理",
+        "icon": "settings"
+      }
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "listenAddress": {
+        "type": "string",
+        "default": "127.0.0.1",
+        "pattern": "^[0-9a-fA-F.:]+$",
+        "maxLength": 45
+      },
+      "listenPort": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 65535,
+        "default": 0
+      }
+    },
+    "additionalProperties": false
+  }
+}

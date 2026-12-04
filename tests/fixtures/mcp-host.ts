@@ -1,9 +1,9 @@
-import { build } from 'esbuild';
 import { join } from 'node:path';
 import { sessionHost, sessionEnvironment } from './session-host.js';
+import { fixtureArchive, fixtureBundle } from './fixture-build-cache.js';
 import { waitUntil as waitMcp } from './wait-until.js';
 export { waitMcp };
-export async function mcpHost(augment?: Parameters<typeof sessionHost>[1]) { return sessionHost(false, async (options) => { await augment?.(options); await build({ entryPoints: ['tests/fixtures/mcp-agent.ts'], outfile: join(options.directory, 'controlled-agent.mjs'), bundle: true, format: 'esm', platform: 'node', target: 'node24', define:{AORK_MCP_FIXTURE_STATE:JSON.stringify(join(options.directory,'mcp-native-state.json'))},banner: { js: "import {createRequire} from 'node:module';const require=createRequire(import.meta.url);" } }); }); }
+export async function mcpHost(augment?: Parameters<typeof sessionHost>[1]) { return sessionHost(false, async (options) => { await augment?.(options); await writeFile(join(options.directory, 'controlled-agent.mjs'), await fixtureBundle('tests/fixtures/mcp-agent.ts')); }); }
 export async function startMcp(f: Awaited<ReturnType<typeof sessionHost>>, select = ['workspace-tools.read_text', 'workspace-tools.write_text']) {
     const env = await sessionEnvironment(f);
     const { tools } = await (await f.query('tools.catalog')).json();
@@ -57,9 +57,9 @@ export async function installConformance(options: Parameters<NonNullable<Paramet
     if (replaceUi)
         options.profile.ui.providers['aork.tools.selection@1'] = 'tool-conformance:selection';
     await writeFile(profileFile, JSON.stringify(options.profile));
-    await promisify(execFile)(process.execPath, ['scripts/plugin-build.mjs', '--dir', 'tests/fixtures/tool-provider', '--out', archive]);
+    await writeFile(archive, await fixtureArchive('tests/fixtures/tool-provider'));
     await promisify(execFile)(process.execPath, ['dist/server/main.mjs', 'plugin', 'install', archive, '--data-dir', join(options.directory, 'data'), '--distribution-dir', options.distributionDir, '--profile', profileFile]);
 }
-export async function installSchemaTools(options: Parameters<NonNullable<Parameters<typeof sessionHost>[1]>>[0]) { const archive = join(options.directory, 'schema-tools.aork-plugin'); const profileFile = join(options.directory, 'schema-profile.json'); options.profile.plugins.push({ id: 'schema-tools', version: '0.1.0', enabled: true }); await writeFile(profileFile, JSON.stringify(options.profile)); await promisify(execFile)(process.execPath, ['scripts/plugin-build.mjs', '--dir', 'tests/fixtures/schema-tools', '--out', archive]); await promisify(execFile)(process.execPath, ['dist/server/main.mjs', 'plugin', 'install', archive, '--data-dir', join(options.directory, 'data'), '--distribution-dir', options.distributionDir, '--profile', profileFile]); }
+export async function installSchemaTools(options: Parameters<NonNullable<Parameters<typeof sessionHost>[1]>>[0]) { const archive = join(options.directory, 'schema-tools.aork-plugin'); const profileFile = join(options.directory, 'schema-profile.json'); options.profile.plugins.push({ id: 'schema-tools', version: '0.1.0', enabled: true }); await writeFile(profileFile, JSON.stringify(options.profile)); await writeFile(archive, await fixtureArchive('tests/fixtures/schema-tools')); await promisify(execFile)(process.execPath, ['dist/server/main.mjs', 'plugin', 'install', archive, '--data-dir', join(options.directory, 'data'), '--distribution-dir', options.distributionDir, '--profile', profileFile]); }
 export async function callDetail(f: Awaited<ReturnType<typeof sessionHost>>, callId: string) { const response = await fetch(`${f.host.url}/api/resources/tools.call?callId=${callId}`, { headers: { Cookie: f.cookie } }); if (response.status !== 200)
     throw Error(await response.text()); return response.json(); }

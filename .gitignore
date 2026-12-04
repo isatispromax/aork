@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist.previous/
 .aork/
 playwright-report/
 test-results/

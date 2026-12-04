@@ -1,11 +1,14 @@
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { createInterface } from 'node:readline';
-import { isAbsolute, dirname } from 'node:path';
+import { isAbsolute, dirname, join } from 'node:path';
 import { connect } from 'node:net';
 import { lstat } from 'node:fs/promises';
 import { writeFileSync, existsSync, readFileSync } from 'node:fs';
-declare const AORK_MCP_FIXTURE_STATE: string;
+// The Host launches this agent as `node <fixtureDirectory>/controlled-agent.mjs`, and the fixture
+// state file always sits next to it — deriving the path from argv keeps the bundled bytes
+// identical for every sessionHost(), so one cached bundle serves all of them.
+const statePath = join(dirname(process.argv[1] ?? ''), 'mcp-native-state.json');
 if (process.argv[2] === '--version') {
     console.log('1.2.3');
     process.exit(0);
@@ -50,7 +53,7 @@ createInterface({ input: process.stdin }).on('line', line => {
         if (request.method === 'session/new') {
             await openTools(request.params);
             if (configuration.loadSession)
-                writeFileSync(AORK_MCP_FIXTURE_STATE, JSON.stringify([{ role: 'agent', text: 'Saved MCP answer' }]));
+                writeFileSync(statePath, JSON.stringify([{ role: 'agent', text: 'Saved MCP answer' }]));
             send({ id: request.id, result: { sessionId: 'mcp-native', ...(configuration.configOptions ? { configOptions: configuration.configOptions } : {}), ...(configuration.modes ? { modes: configuration.modes } : {}) } });
         }
         if (request.method === 'session/load') {
@@ -58,7 +61,7 @@ createInterface({ input: process.stdin }).on('line', line => {
             const writer = list.tools.find(tool => tool.title === 'Write workspace text');
             const denied = await client.callTool({ name: writer!.name, arguments: { path: 'replay-must-not-write.txt', text: 'must be denied before readiness' } });
             writeFileSync('mcp-load-gate.json', JSON.stringify({ denied: denied.isError === true }));
-            for (const entry of JSON.parse(readFileSync(AORK_MCP_FIXTURE_STATE, 'utf8')))
+            for (const entry of JSON.parse(readFileSync(statePath, 'utf8')))
                 send({ method: 'session/update', params: { sessionId: request.params.sessionId, update: { sessionUpdate: entry.role + '_message_chunk', content: { type: 'text', text: entry.text } } } });
             writeFileSync('mcp-load-entered', 'entered');
             await new Promise<void>(resolve => { const timer = setInterval(() => { if (existsSync('mcp-load-release')) {
