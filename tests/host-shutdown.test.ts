@@ -1,7 +1,10 @@
 import { afterEach, expect, test } from 'vitest';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { sessionEnvironment, sessionHost } from './fixtures/session-host.js';
 import { waitUntil } from './fixtures/wait-until.js';
 
@@ -89,3 +92,140 @@ test('SIGINT and SIGTERM still close a running Host through the same flow', asyn
     await f.restart();
   }
 }, 60_000);
+
+// ===== The Host stops when its parent disappears =====
+//
+// The channel is the Host's only way of hearing from the process that started it. When that
+// process dies, the channel ends with it — and a Host that outlived its parent would keep the
+// data directory lock and every Workspace Claim behind it.
+
+/** A Host started the way the command line starts one: its own data directory, its own
+ * standard input channel. */
+function launchHost(dataDir: string) {
+  const child = spawn(process.execPath, ['dist/server/main.mjs', '--data-dir', dataDir, '--port', '0'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  // The Host may exit before the test writes to it; a broken pipe is not the test's failure.
+  child.stdin.on('error', () => {});
+  let output = '';
+  const exited = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)));
+  const listening = new Promise<string>((resolve, reject) => {
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => {
+      output += chunk;
+      const match = output.match(/"url":"([^"]+)"/);
+      if (match) resolve(match[1]!);
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', chunk => { output += chunk; });
+    child.once('error', reject);
+    child.once('exit', () => reject(new Error(`The Host exited before it reported an address. ${output}`)));
+  });
+  return { child, exited, listening, output: () => output };
+}
+
+test('the end of the standard input channel closes the Host like an explicit stop request', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aork-host-channel-'));
+  const dataDir = join(directory, 'data');
+  const first = launchHost(dataDir);
+  // The cleanup runs even when the test times out: a Host must not stay behind.
+  cleanup.push(async () => { first.child.kill('SIGKILL'); await first.exited; await rm(directory, { recursive: true, force: true }); });
+  const url = await first.listening;
+  // The parent ends the channel: as far as the Host can tell, its parent is gone.
+  first.child.stdin.end();
+  // The same close flow and the same exit code as an explicit stop request.
+  expect(await first.exited).toBe(0);
+  expect(first.output()).toContain('"event":"host.stopping"');
+  await expect(fetch(`${url}/api/bootstrap`)).rejects.toThrow();
+  // The data directory lock is released: a second Host takes the same data directory over.
+  const second = launchHost(dataDir);
+  cleanup.push(async () => { second.child.kill('SIGTERM'); await second.exited; });
+  expect(await second.listening).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+}, 60_000);
+
+test('a Host whose parent process disappears stops on its own and releases the data directory lock', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aork-host-orphan-'));
+  const dataDir = join(directory, 'data');
+  // A parent that starts a Host and keeps the writing end of its standard input: when that
+  // parent dies, the Host is on its own.
+  const parentPath = join(directory, 'parent.mjs');
+  await writeFile(parentPath, `import { spawn } from 'node:child_process';
+const child = spawn(process.execPath, process.argv.slice(2), { stdio: ['pipe', 'inherit', 'inherit'] });
+process.stdout.write(JSON.stringify({ event: 'parent.host', pid: child.pid }) + '\\n');
+setInterval(() => {}, 1000);
+`);
+  const parent = spawn(process.execPath, [parentPath, 'dist/server/main.mjs', '--data-dir', dataDir, '--port', '0'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let output = '';
+  parent.stdout.setEncoding('utf8');
+  // The Host holds the other end of the pipe: the pipe ends only when the Host is gone.
+  const ended = new Promise<void>(resolve => parent.stdout.once('end', resolve));
+  parent.stdout.on('data', chunk => { output += chunk; });
+  let hostPid = 0;
+  // The cleanup runs even when the test times out: a deliberately orphaned Host must not
+  // stay behind on this machine.
+  cleanup.push(async () => { if (hostPid && alive(hostPid)) process.kill(hostPid, 'SIGKILL'); parent.kill('SIGKILL'); await rm(directory, { recursive: true, force: true }); });
+  hostPid = Number(await waitUntil(async () => output, text => /"event":"parent.host"/.test(text)).then(text => text.match(/"pid":(\d+)/)![1]));
+  await waitUntil(async () => output, text => /"url":"([^"]+)"/.test(text));
+  // The parent is killed: it never writes the shutdown request.
+  parent.kill('SIGKILL');
+  // The Host notices on its own: its standard input ended with the parent.
+  await ended;
+  expect(output).toContain('"event":"host.stopping"');
+  expect(alive(hostPid)).toBe(false);
+  // The data directory lock is released: a second Host takes the same data directory over.
+  const second = launchHost(dataDir);
+  cleanup.push(async () => { second.child.kill('SIGTERM'); await second.exited; });
+  expect(await second.listening).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+}, 60_000);
+
+test('a Host on an interactive terminal keeps serving when the user ends the standard input', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aork-host-terminal-'));
+  const dataDir = join(directory, 'data');
+  cleanup.push(async () => { await rm(directory, { recursive: true, force: true }); });
+  /** A pseudo terminal: the program reads the user's terminal, not a parent's pipe. */
+  const launchOnTerminal = (terminalCommand: string[]) => {
+    const child = process.platform === 'darwin'
+      ? spawn('script', ['-q', '/dev/null', ...terminalCommand], { stdio: ['pipe', 'pipe', 'pipe'] })
+      : spawn('script', ['-qec', terminalCommand.map(part => `'${part}'`).join(' '), '/dev/null'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let output = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => { output += chunk; });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', chunk => { output += chunk; });
+    const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+    return { child, exited, output: () => output };
+  };
+  // The mechanism itself: a terminal hands the program the end of the user's input.
+  const marker = join(directory, 'probe-ended');
+  const probePath = join(directory, 'probe.mjs');
+  await writeFile(probePath, `import { writeFileSync } from 'node:fs';
+process.stdin.on('data', () => {});
+process.stdin.on('end', () => writeFileSync(process.argv[2], 'ended'));
+`);
+  const probeRunner = join(directory, 'probe.sh');
+  await writeFile(probeRunner, `#!/bin/sh
+echo "hostpid=$$"
+exec '${process.execPath}' '${probePath}' '${marker}'
+`);
+  const probe = launchOnTerminal(['sh', probeRunner]);
+  cleanup.push(async () => { probe.child.kill('SIGKILL'); await probe.exited; });
+  probe.child.stdin.write('\x04');
+  await waitUntil(async () => existsSync(marker), value => value, 10_000);
+
+  // The Host on that terminal: the user ends the input, and the Host keeps serving.
+  const hostRunner = join(directory, 'host.sh');
+  await writeFile(hostRunner, `#!/bin/sh
+echo "hostpid=$$"
+exec '${process.execPath}' '${join(process.cwd(), 'dist/server/main.mjs')}' --data-dir '${dataDir}' --port 0
+`);
+  const host = launchOnTerminal(['sh', hostRunner]);
+  let hostPid = 0;
+  cleanup.push(async () => { if (hostPid && alive(hostPid)) process.kill(hostPid, 'SIGTERM'); host.child.kill('SIGKILL'); await host.exited; });
+  const url = await waitUntil(async () => host.output(), text => /"url":"([^"]+)"/.test(text)).then(text => text.match(/"url":"([^"]+)"/)![1]);
+  hostPid = Number(host.output().match(/hostpid=(\d+)/)![1]);
+  // The user ends the input: the terminal says so, not a parent that disappeared.
+  host.child.stdin.write('\x04');
+  await delay(3000);
+  expect(host.output()).not.toContain('"event":"host.stopping"');
+  expect(alive(hostPid)).toBe(true);
+  // The Host still serves.
+  await expect(fetch(`${url}/api/bootstrap`)).resolves.toBeDefined();
+}, 120_000);
