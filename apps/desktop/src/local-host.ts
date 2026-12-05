@@ -44,6 +44,9 @@ export function localHostArguments(options: { distributionDir: string; dataDir: 
 export async function startLocalHost(options: LocalHostOptions): Promise<LocalHost> {
   const timeoutMs = options.startupTimeoutMs ?? 60_000;
   const child = spawn(options.executable, localHostArguments(options), { stdio: ['pipe', 'pipe', 'pipe'] });
+  // The shell's log names the process it started: a Local Host that must not linger is
+  // found by its pid.
+  options.log.write('host.spawned', { pid: child.pid });
   const exited = new Promise<HostExit>(resolveExit => {
     child.once('exit', (code, signal) => resolveExit({ code, signal }));
   });
