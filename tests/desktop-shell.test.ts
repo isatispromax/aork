@@ -1,12 +1,19 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { chmod, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { permissionSchema } from '@aork/contracts/interaction';
+import { publicRunSchema } from '@aork/contracts/runtime';
+import { turnSchema } from '@aork/contracts/session';
+import { structuredInputSchema } from '@aork/contracts/structured-input';
 import { parseSessionCookie, storeSessionCookie } from '../apps/desktop/src/access.js';
 import { resolveLocalHostDataDirectory } from '../apps/desktop/src/data-directory.js';
+import { createDesktopNotifier } from '../apps/desktop/src/desktop-notifier.js';
 import { localHostArguments, redactAccessUrl } from '../apps/desktop/src/local-host.js';
+import { createNotificationDecider, notificationFor, notificationText } from '../apps/desktop/src/notification.js';
 import { bundledRuntimePath, resolveHostRuntime, verifyHostRuntime } from '../apps/desktop/src/runtime.js';
 import { isRunInFlight, summarizeRunStatus } from '../apps/desktop/src/run-status.js';
+import { sessionAddress } from '../apps/desktop/src/session-lookup.js';
 import { shellTheme } from '../apps/desktop/src/theme.js';
 import { trayMenuItems, trayTooltip } from '../apps/desktop/src/tray-menu.js';
 import { windowChrome } from '../apps/desktop/src/window-chrome.js';
@@ -196,4 +203,145 @@ test('the tray menu names the Runs that are going', () => {
   expect(trayMenuItems({ running: 2, total: 4 }).find(item => item.id === 'runStatus')?.label).toBe('正在运行：2 个运行实例');
   expect(trayTooltip({ running: 2, total: 4 })).toContain('2');
   expect(trayTooltip({ running: 0, total: 4 })).toBe('Aork');
+});
+
+/** The events the Host publishes carry the contracts' own payloads: the shell reads the same
+ * shapes the Sessions and Interactions owners write. */
+const uuid = () => crypto.randomUUID();
+const sessionId = uuid();
+const runPayload = (state: string) => publicRunSchema.parse({
+  runId: uuid(), sessionId, generation: 1, hostEpoch: uuid(), state,
+  directory: '/srv/work', profileRevision: 1, providerDefinitionVersion: '1.0.0', detectedVersion: '1.0.0',
+  runtime: { nodeVersion: '24.22.3', acpSdkVersion: '2.7.0', platform: 'linux', osRelease: '6.1' },
+  environment: { inherited: false, names: [] }, pluginGraphHash: 'graph', usedPluginIds: [],
+});
+const turnPayload = (state: string) => turnSchema.parse({
+  id: uuid(), sessionId, runId: uuid(), generation: 1, state, acceptanceOrder: 1, createdAt: new Date().toISOString(),
+});
+const permissionPayload = (state: string) => permissionSchema.parse({
+  id: uuid(), sessionId, runId: uuid(), generation: 1, hostEpoch: uuid(), turnId: uuid(),
+  nativeSessionId: 'native-1', requestId: 'request-1', title: '允许执行 ls 吗', options: [{ optionId: 'yes', name: '允许', kind: 'allow' }], state,
+});
+const questionPayload = (state: string) => structuredInputSchema.parse({
+  id: uuid(), sessionId, runId: uuid(), generation: 1, hostEpoch: uuid(), turnId: uuid(),
+  nativeSessionId: 'native-1', requestId: 'request-2', title: '选择要发布的分支', state,
+  kind: 'structured', source: { method: 'elicitation/create', providerId: 'acp' },
+  requestedSchema: { type: 'object', properties: { branch: { type: 'string', title: '分支' } } },
+});
+const event = (type: string, entityId: string, payload: unknown) => ({ type, entityId, payload });
+
+test('a pending Interaction is announced, an answered one is not', () => {
+  const permission = permissionPayload('pending');
+  expect(notificationFor(event('interactions.changed', permission.id, permission))).toMatchObject({
+    kind: 'interaction', sessionId, title: '待处理交互', detail: '允许执行 ls 吗',
+  });
+  const answered = permissionPayload('responded');
+  expect(notificationFor(event('interactions.changed', answered.id, answered))).toBeUndefined();
+});
+
+test('a structured question is announced like a permission request', () => {
+  const question = questionPayload('pending');
+  expect(notificationFor(event('interactions.inputChanged', question.id, question))).toMatchObject({
+    kind: 'interaction', sessionId, title: '待处理交互', detail: '选择要发布的分支',
+  });
+  const expired = questionPayload('expired');
+  expect(notificationFor(event('interactions.inputChanged', expired.id, expired))).toBeUndefined();
+});
+
+test('a Turn is announced when it ends, never while it goes', () => {
+  for (const state of ['accepted', 'queued', 'dispatching', 'running', 'cancelling']) {
+    const turn = turnPayload(state);
+    expect(notificationFor(event('sessions.turnChanged', turn.id, turn))).toBeUndefined();
+  }
+  const completed = turnPayload('completed');
+  expect(notificationFor(event('sessions.turnChanged', completed.id, completed))).toMatchObject({
+    kind: 'turn', sessionId, title: '执行轮次结束', detail: '已完成',
+  });
+  const failed = turnPayload('failed');
+  expect(notificationFor(event('sessions.turnChanged', failed.id, failed))).toMatchObject({ kind: 'turn', detail: '失败' });
+  const cancelled = turnPayload('cancelled');
+  expect(notificationFor(event('sessions.turnChanged', cancelled.id, cancelled))).toMatchObject({ kind: 'turn', detail: '已取消' });
+});
+
+test('a Run is announced when it stops or becomes unknown, never while it goes', () => {
+  for (const state of ['starting', 'ready', 'stopping']) {
+    const run = runPayload(state);
+    expect(notificationFor(event('sessions.runChanged', run.runId, run))).toBeUndefined();
+  }
+  const stopped = runPayload('stopped');
+  expect(notificationFor(event('sessions.runChanged', stopped.runId, stopped))).toMatchObject({
+    kind: 'run', sessionId, title: '运行实例已结束',
+  });
+  const unknown = runPayload('unknown');
+  expect(notificationFor(event('sessions.runChanged', unknown.runId, unknown))).toMatchObject({
+    kind: 'run', sessionId, title: '运行实例状态未知',
+  });
+});
+
+test('an event the shell has no rule for is never announced', () => {
+  const message = { id: uuid(), turnId: uuid(), role: 'agent', sequence: 1, text: '你好' };
+  expect(notificationFor(event('sessions.messageAdded', message.id, message))).toBeUndefined();
+  expect(notificationFor(event('sessions.queueChanged', sessionId, { sessionId, dispatchPaused: true }))).toBeUndefined();
+});
+
+test('the same fact is announced once', () => {
+  const decider = createNotificationDecider();
+  const turn = turnPayload('completed');
+  expect(decider.consider(event('sessions.turnChanged', turn.id, turn))).toMatchObject({ kind: 'turn' });
+  expect(decider.consider(event('sessions.turnChanged', turn.id, turn))).toBeUndefined();
+  // Another Turn of the same Session is its own fact.
+  const other = turnPayload('completed');
+  expect(decider.consider(event('sessions.turnChanged', other.id, other))).toMatchObject({ kind: 'turn' });
+});
+
+test('a notice names the Session it belongs to', () => {
+  const turn = turnPayload('completed');
+  const request = notificationFor(event('sessions.turnChanged', turn.id, turn))!;
+  expect(notificationText(request, '研究对话')).toEqual({ title: '执行轮次结束', body: '「研究对话」：已完成' });
+  expect(notificationText(request)).toEqual({ title: '执行轮次结束', body: '已完成' });
+});
+
+test('a notice opens the Session at its own workbench address', () => {
+  expect(sessionAddress('http://127.0.0.1:6693', { sessionId: 'b', workspaceId: 'a' })).toBe('http://127.0.0.1:6693/#workspace=a&session=b');
+  expect(sessionAddress('http://127.0.0.1:6693/', { sessionId: 'b' })).toBe('http://127.0.0.1:6693/#session=b');
+});
+
+/** The shell's own notices, with the platform's notice and the window standing in. */
+function notifierFixture(focused: boolean) {
+  const notices: Array<{ title: string; body: string; click?: () => void }> = [];
+  const opened: Array<{ sessionId: string; workspaceId?: string }> = [];
+  const records: Array<{ event: string; fields: Record<string, unknown> }> = [];
+  const notifier = createDesktopNotifier({
+    log: { file: 'shell.log', write: (event, fields = {}) => { records.push({ event, fields }); } },
+    isFocused: () => focused,
+    describe: async sessionId => ({ sessionId, workspaceId: 'workspace-1', name: '研究对话' }),
+    openSession: address => { opened.push({ sessionId: address.sessionId, ...(address.workspaceId ? { workspaceId: address.workspaceId } : {}) }); },
+    showNotice: (title, body) => {
+      const notice: { title: string; body: string; click?: () => void } = { title, body };
+      notices.push(notice);
+      return { onClick: handler => { notice.click = handler; } };
+    },
+  });
+  return { notifier, notices, opened, records };
+}
+
+test('a notice is asked for only while the window is in the background', async () => {
+  const background = notifierFixture(false);
+  background.notifier.announce({ kind: 'turn', sessionId: 'session-1', title: '执行轮次结束', detail: '已完成', key: 'turn:1:completed' });
+  await vi.waitFor(() => { expect(background.notices).toHaveLength(1); });
+  expect(background.notices[0]).toMatchObject({ title: '执行轮次结束', body: '「研究对话」：已完成' });
+  expect(background.records.find(record => record.event === 'notification.requested')?.fields).toMatchObject({ kind: 'turn', sessionId: 'session-1' });
+
+  const foreground = notifierFixture(true);
+  foreground.notifier.announce({ kind: 'turn', sessionId: 'session-1', title: '执行轮次结束', detail: '已完成', key: 'turn:1:completed' });
+  await vi.waitFor(() => { expect(foreground.records.length).toBe(0); });
+  expect(foreground.notices).toHaveLength(0);
+});
+
+test('clicking a notice opens the Session it belongs to', async () => {
+  const fixture = notifierFixture(false);
+  fixture.notifier.announce({ kind: 'run', sessionId: 'session-1', title: '运行实例已结束', detail: '', key: 'run:1:stopped' });
+  await vi.waitFor(() => { expect(fixture.notices).toHaveLength(1); });
+  fixture.notices[0]?.click?.();
+  expect(fixture.opened).toEqual([{ sessionId: 'session-1', workspaceId: 'workspace-1' }]);
 });

@@ -4,7 +4,7 @@
 
 **Blocked by:** 2: 外壳骨架：拉起本机 Host 并加载工作台
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] 外壳订阅宿主的公开事件流，并在应用侧决定通知：待处理交互（权限请求与结构化提问）、执行轮次结束（完成／失败／取消）、运行停止或状态未知。
 - [ ] 窗口已聚焦时不弹系统通知；未聚焦时按上述矩阵弹出。
@@ -18,3 +18,11 @@
 ## Comments
 
 - 2026-12-04：发布于 `.scratch/desktop-shell/`。注意没有"运行失败"这个运行状态，失败表现为运行状态未知或轮次失败；也没有工作区占用事件。
+- 2026-12-04：已实施。通知决策缝是纯模块 `apps/desktop/src/notification.ts`：按宿主公开事件的类型与状态判定——`interactions.changed` 与 `interactions.inputChanged` 的 `pending`（权限请求与结构化提问）、`sessions.turnChanged` 的 `completed`／`failed`／`cancelled`、`sessions.runChanged` 的 `stopped`／`unknown`；同一个事实只播报一次（键为"类型:实体:状态"）。单元测试用 `packages/contracts` 的真实 schema 造载荷（`publicRunSchema`／`turnSchema`／`permissionSchema`／`structuredInputSchema`）。没有"运行失败"这个运行状态，失败按规格表现为运行状态未知或轮次失败；没有工作区占用事件。
+- 2026-12-04：订阅走宿主自己的公开事件流，客户端在 `apps/desktop/src/event-stream.ts`：Node 的 WebSocket 客户端（`ws` 8.23.0，声明在 `apps/desktop` 自己的依赖里，锁文件同步）。升级握手要会话 Cookie 与与宿主一致的 `Origin`，浏览器的 WebSocket API 设不了头，所以客户端在主进程自己合成这两个头；升级串上 `cursor`／`streamId`／`graph` 三个参数缺一不可（缺一得 426，图不对得 409，`streamId` 不对得重同步）。
+- 2026-12-04：游标来自一次快照（`GET /api/snapshots/sessions.overview`，带 `X-Aork-Graph`），宿主只保留有限条事件，过期的游标只会换来 `resync`。快照取一次就留着：断线重连沿用同一个游标与 `streamId`，只有 `resync`（或插件图变更的 `reload`）才重新取快照——这与浏览器客户端的语义一致，也让"宿主重启后旧 `streamId` 要重同步"成为一条真实路径。`access` 帧表示会话被撤销：客户端就此停止，外壳不再产生新的系统通知。
+- 2026-12-04：每页事件读完立刻回 `{kind:'ack',cursor}`（宿主的确认期限是 5 秒，超时即重同步）；外壳同时只持有该身份的一条连接，重连前先释放旧连接，因此占用的是每身份 32 条配额里的一条。
+- 2026-12-04：只有窗口未聚焦时才弹通知，判定用 `BrowserWindow.isFocused()`。通知请求写进外壳自己的结构化日志（`<数据目录>/logs/desktop-shell.log` 的 `notification.requested`）：Electron 没有通知注册表，这是唯一被认可的观察缝，产品里不留测试后门。
+- 2026-12-04：点击通知把窗口带到前台并跳到对应会话。地址用工作台自己的片段键 `<宿主地址>/#workspace=<工作区>&session=<会话>`：工作台拿会话自身的工作区与地址里的工作区比对，只给会话不给工作区会显示"会话与所选环境不匹配"。所以外壳在弹通知时用宿主公开查询 `GET /api/queries/sessions.overview` 读一次会话的工作区与名字——名字进通知正文，工作区进跳转地址。
+- 2026-12-04：验收。单元新增 10 例（决策矩阵、同一事实只播报一次、通知正文与地址形状、通知模块的"未聚焦才请求"与"点击跳会话"），单元 200 通过／5 跳过；边界检查与类型检查通过。事件流对真实宿主的集成测试 2 例（`tests/desktop-event-stream.test.ts`）：合法游标、订阅、逐页确认（第二页只有确认了第一页才会来）、宿主重启后收到 `resync` 并重新取快照重订阅。端到端 3 例（`apps/desktop/tests/electron/notifications.spec.ts`，`xvfb-run -a`）：窗口未聚焦时运行停止确实请求了通知（正文带会话名）、窗口聚焦时同一事实不请求通知、通知打开的地址是真实工作台认得的地址。
+- 2026-12-04：刻意未做。其一，没有用工单 03 的运行状态轮询换事件流：事件流从快照游标开始，看不到外壳订阅之前就已经在跑的运行，托盘要的是"现在有几个在跑"的总量，只有公开查询给得出；换掉还会改动工单 03 的可观察行为。其二，轮次结束的判定严格按规格的完成／失败／取消三项，契约里还有 `interrupted`（宿主重启）与 `delivery_unknown`（交付不确定），二者都不是"这一轮做完了"的好消息，未纳入。其三，点击通知跳会话没能端到端验证：Electron 的 `Notification` 导出不可改写（`Cannot redefine property`），端到端无法代替用户点击真实通知，该行为由通知模块的单元测试覆盖（平台通知是注入进去的，测试自己触发点击）。

@@ -13,5 +13,8 @@
   "devDependencies": {
     "electron": "44.11.5",
     "esbuild": "0.28.2"
+  },
+  "dependencies": {
+    "ws": "8.23.0"
   }
 }
