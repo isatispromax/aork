@@ -26,6 +26,7 @@ const unitTests = [
   'tests/workspace-path-suffix.test.ts',
   'tests/login-shell-environment.test.ts',
   'tests/desktop-shell.test.ts',
+  'tests/desktop-runtime.test.ts',
 ];
 
 // Built plugin bundles are final esbuild ESM artifacts: importing them through Node's native

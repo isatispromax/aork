@@ -1,9 +1,11 @@
 import { execFile } from 'node:child_process';
 import { accessSync, constants, existsSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
+import { HOST_NODE_VERSION, bundledRuntimePath } from './bundled-runtime.js';
 
-/** The Host hard-checks this exact runtime before it serves anything (apps/server/src/main.ts). */
-export const HOST_NODE_VERSION = '24.22.3';
+/** The runtime the packaged application carries and the version the Host requires live in one
+ * place: the staging and the resolver must not disagree about where the runtime is. */
+export { HOST_NODE_VERSION, bundledRuntimePath };
 
 /** Where the Local Host's runtime comes from. */
 export type RuntimeSource = 'explicit' | 'search-path' | 'bundled';
@@ -22,11 +24,6 @@ export interface RuntimeEnvironment {
 
 export interface ResolvedRuntime { executable: string; source: RuntimeSource }
 
-/** The bundled runtime's place inside a packaged application; the packaged runtime lands here. */
-export function bundledRuntimePath(resourcesPath: string, platform: NodeJS.Platform = process.platform): string {
-  return join(resourcesPath, 'runtime', 'node', 'bin', platform === 'win32' ? 'node.exe' : 'node');
-}
-
 /** The runtime the Local Host runs under: an explicitly named one, a development checkout's own
  * Node, or the runtime the packaged application carries. */
 export function resolveHostRuntime(environment: RuntimeEnvironment): ResolvedRuntime {
@@ -37,8 +34,11 @@ export function resolveHostRuntime(environment: RuntimeEnvironment): ResolvedRun
     if (found) return { executable: found, source: 'search-path' };
     throw new Error('The Desktop Shell needs a Node runtime for the Local Host. Name one with AORK_DESKTOP_NODE, or put Node on PATH.');
   }
+  // A packaged application runs the runtime it carries and nothing else: a runtime found on the
+  // user's PATH would let the Host's version drift with the machine.
   const bundled = bundledRuntimePath(environment.resourcesPath ?? '', platform);
   if (!existsSync(bundled)) throw new Error(`The packaged Desktop Shell carries no Node runtime at ${bundled}.`);
+  try { accessSync(bundled, constants.X_OK); } catch { throw new Error(`The packaged Desktop Shell carries a Node runtime at ${bundled} that cannot be run.`); }
   return { executable: bundled, source: 'bundled' };
 }
 

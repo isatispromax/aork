@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist.previous/
 .aork/
+apps/desktop/resources/runtime/
 playwright-report/
 test-results/
 *.tsbuildinfo
