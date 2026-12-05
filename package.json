@@ -17,6 +17,8 @@
     "test:integration": "node scripts/build.mjs --if-needed && NODE_OPTIONS=--max-old-space-size=8192 vitest run --project integration",
     "test:fast": "pnpm check:boundaries && vitest run --project unit",
     "test:browser": "node scripts/build.mjs --if-needed && playwright test",
+    "test:desktop": "node scripts/desktop-tests.mjs",
+    "test:artifact": "node scripts/desktop-tests.mjs --artifact",
     "start": "node dist/server/main.mjs",
     "dev": "node scripts/dev.mjs",
     "aork": "node dist/server/main.mjs",

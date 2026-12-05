@@ -8,6 +8,7 @@ import { release as osRelease, availableParallelism } from 'node:os';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isDesktopOutput } from './desktop-outputs.mjs';
 
 if (process.versions.node !== '24.22.3') throw new Error('Build requires Node 24; see .node-version');
 const root = process.cwd();
@@ -24,18 +25,7 @@ const distribution = resolve(root, 'dist');
 // full build; `--force` or AORK_FORCE_BUILD=1 overrides a skip.
 const FINGERPRINT_VERSION = 1;
 const INPUT_ROOTS = ['apps', 'packages', 'plugins', 'profiles'];
-const INPUT_FILES = ['package.json', 'pnpm-lock.yaml', 'scripts/build.mjs', 'packages/sdk/src/shared.ts'];
-// The Desktop Shell builds and packages beside the Host, and its output lands under apps/desktop.
-// None of it is a Host input: the Host's distribution does not contain it. Leaving it in the
-// fingerprint would make the Host's recorded fingerprint — and the compatibility record it writes
-// — depend on whether somebody had packaged the desktop, and every build would hash gigabytes of
-// packaged application for nothing.
-const OUTPUT_PREFIXES = [
-  'apps/desktop/dist/',
-  'apps/desktop/release/',
-  'apps/desktop/.package/',
-  'apps/desktop/resources/runtime/',
-];
+const INPUT_FILES = ['package.json', 'pnpm-lock.yaml', 'scripts/build.mjs', 'scripts/desktop-outputs.mjs', 'packages/sdk/src/shared.ts'];
 const FORCE = process.argv.includes('--force') || process.env.AORK_FORCE_BUILD === '1';
 const IF_NEEDED = process.argv.includes('--if-needed');
 
@@ -77,7 +67,10 @@ async function sourceFingerprint() {
       const full = join(directory, entry.name);
       const child = `${prefix}${entry.name}/`;
       if (entry.isDirectory()) {
-        if (OUTPUT_PREFIXES.some(output => child.startsWith(output))) continue;
+        // The Desktop Shell's own output is not a Host input: the Host's distribution does not
+        // contain it. Leaving it in the fingerprint would make the recorded fingerprint depend on
+        // whether somebody had packaged the desktop.
+        if (isDesktopOutput(child)) continue;
         await walk(full, child);
       }
       else if (entry.isFile()) entries.push([`${prefix}${entry.name}`, full]);

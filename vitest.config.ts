@@ -3,7 +3,7 @@ import { BaseSequencer } from 'vitest/node';
 import type { TestSpecification } from 'vitest/node';
 import { availableParallelism } from 'node:os';
 
-// The sixteen pure unit files never touch dist/, a Host process or the test fixtures, so they run
+// The seventeen pure unit files never touch dist/, a Host process or the test fixtures, so they run
 // in a shared threads pool with no per-file process isolation; everything else (SQLite, in-process
 // Hosts, child-process Hosts) keeps the default forks pool and full isolation. `pnpm test` still
 // runs both projects — every test file in the repository, with no test moved or dropped.
