@@ -11,15 +11,23 @@ import { createDeepLinkHandler } from './deep-link-handler.js';
 import { workbenchWindow } from './deep-link-window.js';
 import { createEventStreamClient } from './event-stream.js';
 import type { EventStreamClient } from './event-stream.js';
+import { createHostSwitcher } from './host-switcher.js';
+import type { HostSwitcher, SwitcherHost } from './host-switcher.js';
+import { findHostSession, revokeHostSession } from './host-session.js';
+import type { HostSession } from './host-session.js';
+import { createHostStore, hostLabel } from './hosts.js';
+import type { HostEntry, HostState } from './hosts.js';
 import { startLocalHost } from './local-host.js';
 import type { LocalHost } from './local-host.js';
 import { createShellLog } from './log.js';
 import { createNotificationDecider } from './notification.js';
+import { exchangeRemoteAccess, resolveRemoteTarget } from './remote-host.js';
 import { resolveHostRuntime, verifyHostRuntime } from './runtime.js';
 import { createRunStatusProbe } from './run-status.js';
 import type { RunStatusProbe } from './run-status.js';
 import { findSession, sessionAddress } from './session-lookup.js';
 import { claimSingleInstance } from './single-instance.js';
+import type { SwitcherCommand } from './switcher-command.js';
 import { shellTheme } from './theme.js';
 import { createShellTray, resolveTrayIconPath } from './tray.js';
 import type { ShellTray } from './tray.js';
@@ -37,6 +45,16 @@ function resolveDistributionDirectory(): string {
   return resolve(__dirname, '..', '..', '..', 'dist');
 }
 
+/** The shell's own switcher page: a packaged application carries it beside its resources. */
+function resolveSwitcherPage(): string {
+  return app.isPackaged
+    ? join(process.resourcesPath, 'hosts.html')
+    : resolve(__dirname, '..', 'resources', 'hosts.html');
+}
+
+/** The Local Host's name in the shell's own lists. */
+const LOCAL_HOST_LABEL = '本机宿主';
+
 /** The Local Host's data directory: the shell's own, separate from the command line's. */
 const dataDirectoryOverride = process.env.AORK_DESKTOP_DATA_DIR;
 const dataDir = resolveLocalHostDataDirectory(dataDirectoryOverride ? { override: dataDirectoryOverride } : {});
@@ -52,12 +70,21 @@ app.setPath('sessionData', join(shellDirectory, 'session'));
 
 const log = createShellLog(join(dataDir, 'logs', 'desktop-shell.log'));
 
+/** The Hosts the shell remembers. It lives in the shell's own directory beside the session, and
+ * it holds addresses and names only — never a credential. */
+const hostStore = createHostStore(join(shellDirectory, 'hosts.json'));
+
 let host: LocalHost | undefined;
 let window: BrowserWindow | undefined;
 let tray: ShellTray | undefined;
 let probe: RunStatusProbe | undefined;
 let events: EventStreamClient | undefined;
+let switcher: HostSwitcher | undefined;
 let stopping = false;
+/** The Host the window is showing: the Local Host, or the Remote Host the user picked. */
+let selected: HostEntry | undefined;
+/** The Local Host's own session. */
+let localSession: HostSession | undefined;
 
 const ownsTheLock = claimSingleInstance({
   log,
@@ -101,11 +128,11 @@ if (!ownsTheLock) {
 
 // ===== 深链接 aork://（工单 05）=====
 // 深链接只在外壳这一层解析：服务器从来看不到它。外壳把它变成目标宿主 URL 上的一个片段——工作台
-// 已经理解的那几个键。目标宿主是参数：现在是外壳自己拉起的本机 Host，工单 06 之后是用户选中的
-// 那个 Host，深链接的落点不变。
+// 已经理解的那几个键。目标宿主是参数：外壳当前面对的是哪个 Host，深链接就落在哪个 Host 上——本机
+// Host，或者用户选中的那个远程 Host，深链接的落点不变。
 const deepLinks = createDeepLinkHandler({
   log,
-  hostUrl: () => host?.url,
+  hostUrl: () => selected?.origin,
   window: () => (window && !window.isDestroyed() ? workbenchWindow(window) : undefined),
   onFailure: report => {
     // The failure has to be visible: the log keeps the record, the window comes to the front and
@@ -152,8 +179,10 @@ if (ownsTheLock) {
   if (launchLink) void deepLinks.handle(launchLink, 'launch');
 }
 
-// The workbench has loaded: the deep link that waited for it is honoured now.
+// The workbench has loaded: the deep link that waited for it is honoured now. The shell's own
+// switcher window runs in another session partition and has nothing to do with deep links.
 app.on('browser-window-created', (_event, created) => {
+  if (created.webContents.session !== session.defaultSession) return;
   const settle = () => { void deepLinks.ready(); };
   created.webContents.once('did-finish-load', settle);
   created.webContents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => {
@@ -190,7 +219,21 @@ async function bootstrap() {
   // exchanged for the signed session cookie, and the window and the shell share that session.
   const cookie = await exchangeAccessToken(host.accessUrl);
   await storeSessionCookie(session.defaultSession.cookies, cookie, host.url);
+  localSession = { name: cookie.name, value: cookie.value };
   log.write('shell.access', { cookieName: cookie.name, url: host.url });
+
+  // The Hosts the shell knows: its own Local Host and the Remote Hosts the user named. A Remote
+  // Host the shell still holds a session for is the one the user was last looking at.
+  const local: HostEntry = { origin: host.url, label: LOCAL_HOST_LABEL, kind: 'local' };
+  const remembered = hostStore.read();
+  const restored = remembered.hosts.find(entry => entry.origin === remembered.selected);
+  const restoredSession = restored ? await findHostSession(session.defaultSession.cookies, restored.origin) : undefined;
+  selected = restored && restoredSession ? restored : local;
+  log.write('shell.host.selected', {
+    origin: selected.origin,
+    kind: selected.kind,
+    restored: Boolean(restored && restoredSession),
+  });
 
   // The window takes the platform's own chrome, the place the user left it at and the system's
   // colours.
@@ -209,7 +252,7 @@ async function bootstrap() {
   nativeTheme.themeSource = 'system';
 
   window = createWorkbenchWindow({
-    url: host.url,
+    url: selected.origin,
     bounds,
     maximized: state?.maximized === true,
     zoomFactor,
@@ -221,6 +264,14 @@ async function bootstrap() {
     onStateChanged: next => store.write(next),
   });
   window.webContents.on('did-finish-load', () => log.write('shell.window.loaded', { url: window?.webContents.getURL() }));
+  // The switcher has an entry of its own: the window answers Ctrl/Cmd+Shift+H.
+  window.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    if (!input.shift || !(input.control || input.meta)) return;
+    if (input.key.toLowerCase() !== 'h') return;
+    event.preventDefault();
+    switcher?.open();
+  });
   log.write('window.opened', {
     ...bounds,
     maximized: state?.maximized === true,
@@ -228,6 +279,17 @@ async function bootstrap() {
     chrome: windowChrome(process.platform),
     dark: theme.dark,
     themeSource: nativeTheme.themeSource,
+  });
+
+  // The switcher is the shell's own window: it draws the Hosts the shell remembers and asks the
+  // shell to carry out what the user picked.
+  switcher = createHostSwitcher({
+    pagePath: resolveSwitcherPage(),
+    hosts: () => switcherHosts(),
+    onCommand: command => carryOut(command),
+    onFailure: error => reportFailure(error),
+    log,
+    background: theme.background,
   });
 
   // The tray: the place the application stays when its window is closed.
@@ -239,6 +301,7 @@ async function bootstrap() {
         window.show();
         window.focus();
       },
+      switchHost: () => { switcher?.open(); },
       quit: () => {
         log.write('tray.quit', {});
         app.quit();
@@ -248,51 +311,9 @@ async function bootstrap() {
     state: { running: 0, total: 0 },
   });
 
-  // The shell reads the Run state from the Host's own public query. The event stream that would
-  // tell it the moment a Run starts belongs to the notification work.
-  probe = createRunStatusProbe({
-    source: { origin: host.url, cookie: `${cookie.name}=${cookie.value}` },
-    log,
-    onChange: status => tray?.update({ running: status.running, total: status.total }),
-  });
-  await probe.refresh();
-  probe.start();
-
-// The shell subscribes to the Host's public event stream: the only way it learns about a
-  // permission request, a finished Turn or a Run that stopped while the window is in the
-  // background. The subscription is one of this identity's connections and the only one the
-  // shell holds; a revoked session ends it.
-  const hostUrl = host.url;
-  const sessionCookie = `${cookie.name}=${cookie.value}`;
-  const decider = createNotificationDecider();
-  const notifier = createDesktopNotifier({
-    log,
-    isFocused: () => Boolean(window && !window.isDestroyed() && window.isFocused()),
-    describe: sessionId => findSession({ origin: hostUrl, cookie: sessionCookie }, sessionId),
-    openSession: address => {
-      if (!window || window.isDestroyed()) return;
-      window.show();
-      window.focus();
-      // The address is the workbench's own; a load that fails costs the notice its jump.
-      void window.loadURL(sessionAddress(hostUrl, address)).catch(() => {});
-    },
-    showNotice: (title, body) => {
-      const notice = new Notification({ title, body });
-      return { onClick: handler => { notice.on('click', handler); } };
-    },
-  });
-  events = createEventStreamClient({
-    origin: hostUrl,
-    cookie: sessionCookie,
-    snapshot: 'sessions.overview',
-    log,
-    onEvent: event => {
-      const request = decider.consider(event);
-      if (request) notifier.announce(request);
-    },
-    onAccess: state => log.write('shell.access.revoked', { state }),
-  });
-  events.start();
+  // The shell follows the Host the window is showing: its Run state and its public event stream
+  // belong to that Host, and they move with it.
+  await followHost(selected);
 
   // --- The updater ----------------------------------------------------------
   // It asks its own question, away from the window: it holds no reference to the window or to
@@ -324,4 +345,163 @@ async function stopHost(): Promise<number | null> {
   const exit = await host.stop();
   log.write('host.stopped', { code: exit.code, signal: exit.signal });
   return exit.code;
+}
+
+/** The Hosts the shell knows: its own Local Host and the Remote Hosts the user named. */
+function hostList(): HostEntry[] {
+  const local: HostEntry = { origin: host?.url ?? '', label: LOCAL_HOST_LABEL, kind: 'local' };
+  return [local, ...hostStore.read().hosts];
+}
+
+/** The session the shell holds for a Host: the Local Host's own, or the one in the cookie jar. */
+async function sessionOf(entry: HostEntry): Promise<HostSession | undefined> {
+  if (entry.kind === 'local' && host && entry.origin === host.url) return localSession;
+  return findHostSession(session.defaultSession.cookies, entry.origin);
+}
+
+/** The shell follows the Host the window is showing.
+ *
+ * The Run state and the public event stream belong to that Host: the shell reads the Run state
+ * from the Host's own public query, and it subscribes to the Host's public event stream — the
+ * only way it learns about a permission request, a finished Turn or a Run that stopped while
+ * the window is in the background. The subscription is one of this identity's connections; a
+ * revoked session ends it. */
+async function followHost(entry: HostEntry): Promise<void> {
+  probe?.stop();
+  events?.stop();
+  probe = undefined;
+  events = undefined;
+  const held = await sessionOf(entry);
+  if (!held) {
+    log.write('shell.host.session', { origin: entry.origin, state: 'absent' });
+    return;
+  }
+  const origin = entry.origin;
+  const cookie = `${held.name}=${held.value}`;
+  probe = createRunStatusProbe({
+    source: { origin, cookie },
+    log,
+    onChange: status => tray?.update({ running: status.running, total: status.total }),
+  });
+  await probe.refresh();
+  probe.start();
+  const decider = createNotificationDecider();
+  const notifier = createDesktopNotifier({
+    log,
+    isFocused: () => Boolean(window && !window.isDestroyed() && window.isFocused()),
+    describe: sessionId => findSession({ origin, cookie }, sessionId),
+    openSession: address => {
+      if (!window || window.isDestroyed()) return;
+      window.show();
+      window.focus();
+      // The address is the workbench's own; a load that fails costs the notice its jump.
+      void window.loadURL(sessionAddress(origin, address)).catch(() => {});
+    },
+    showNotice: (title, body) => {
+      const notice = new Notification({ title, body });
+      return { onClick: handler => { notice.on('click', handler); } };
+    },
+  });
+  events = createEventStreamClient({
+    origin,
+    cookie,
+    snapshot: 'sessions.overview',
+    log,
+    onEvent: event => {
+      const request = decider.consider(event);
+      if (request) notifier.announce(request);
+    },
+    onAccess: state => log.write('shell.access.revoked', { state }),
+  });
+  events.start();
+}
+
+/** The Hosts the switcher draws. */
+async function switcherHosts(): Promise<SwitcherHost[]> {
+  const hosts: SwitcherHost[] = [];
+  for (const entry of hostList()) {
+    hosts.push({
+      origin: entry.origin,
+      label: entry.label,
+      kind: entry.kind,
+      active: selected?.origin === entry.origin,
+      signedIn: Boolean(await sessionOf(entry)),
+    });
+  }
+  return hosts;
+}
+
+/** The user picked something in the switcher: the shell carries it out. */
+async function carryOut(command: SwitcherCommand): Promise<void> {
+  if (command.action === 'switch') {
+    await selectHost(command.origin);
+    return;
+  }
+  if (command.action === 'connect') {
+    // The exchange goes through the Host's own route and the Host's own origin rules: the shell
+    // adds no channel of its own, and it never retries the exchange on its own.
+    const target = resolveRemoteTarget(command.address, command.link);
+    const cookie = await exchangeRemoteAccess(target);
+    await storeSessionCookie(session.defaultSession.cookies, cookie, target.origin);
+    const entry: HostEntry = { origin: target.origin, label: hostLabel(target.origin), kind: 'remote' };
+    const state = hostStore.read();
+    hostStore.write({
+      selected: entry.origin,
+      hosts: [...state.hosts.filter(host => host.origin !== entry.origin), entry],
+    });
+    log.write('shell.host.connected', { origin: entry.origin });
+    await selectHost(entry.origin);
+    return;
+  }
+  if (command.action === 'signout') {
+    const held = await findHostSession(session.defaultSession.cookies, command.origin);
+    if (held) await revokeHostSession({ origin: command.origin, session: held, jar: session.defaultSession.cookies });
+    log.write('shell.host.signedOut', { origin: command.origin });
+    // The Host refuses that Host now: the window shows the access it no longer has.
+    if (selected?.origin === command.origin) await selectHost(command.origin);
+    return;
+  }
+  const state = hostStore.read();
+  const next: HostState = { hosts: state.hosts.filter(host => host.origin !== command.origin) };
+  if (state.selected && state.selected !== command.origin) next.selected = state.selected;
+  hostStore.write(next);
+  log.write('shell.host.forgotten', { origin: command.origin });
+  if (selected?.origin === command.origin) await selectHost(hostList()[0]?.origin ?? '');
+}
+
+/** The window shows another Host: its workbench loads, and the shell follows it. */
+async function selectHost(origin: string): Promise<void> {
+  const entry = hostList().find(candidate => candidate.origin === origin);
+  if (!entry) throw new Error(`The shell knows no Host at ${origin}.`);
+  selected = entry;
+  const state = hostStore.read();
+  const next: HostState = { hosts: state.hosts };
+  // The Local Host's address changes with every start: it is never the one to come back to.
+  if (entry.kind === 'remote') next.selected = entry.origin;
+  hostStore.write(next);
+  log.write('shell.host.selected', { origin: entry.origin, kind: entry.kind });
+  // The shell follows the new Host before the window travels there: a Host that does not answer
+  // still leaves the shell in one piece.
+  await followHost(entry);
+  if (window && !window.isDestroyed()) await window.loadURL(entry.origin);
+}
+
+/** A command the shell could not carry out: the log keeps the record, the screen says it. */
+function reportFailure(error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  // The failure has to be visible: the window comes to the front and the screen says what went
+  // wrong.
+  if (window && !window.isDestroyed()) {
+    window.show();
+    window.focus();
+  }
+  const notice = { type: 'error' as const, title: '宿主切换没有成功', message, detail: '' };
+  try {
+    const shown = window && !window.isDestroyed()
+      ? dialog.showMessageBox(window, notice)
+      : dialog.showMessageBox(notice);
+    void shown.catch(() => {});
+  } catch {
+    // The screen cannot say it: the log keeps the record.
+  }
 }
