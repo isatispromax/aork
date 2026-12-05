@@ -1,24 +1,27 @@
-/** 远程宿主的接入：用户填一次地址、粘贴一次启动链接，外壳就走宿主既有的 Token 交换路由。
+/** Reaching a Remote Host: the user enters an address once and pastes a launch link once, and the
+ * shell goes through the Host's own Token exchange route.
  *
- * 授权路径没有第二条：启动 Token → 精确根路径上的交换 → 签名 Cookie。远程宿主与本机宿主走同
- * 一条路，宿主因此不必为桌面端多开一个口子。 */
+ * There is no second authorization path: launch Token → exchange on the exact root path → signed
+ * Cookie. A Remote Host and the Local Host take the same road, so the Host opens no second door
+ * for the desktop. */
 
 import { exchangeAccessToken } from './access.js';
 import type { SessionCookie } from './access.js';
 import { normalizeOrigin } from './hosts.js';
 
-/** 一次远程接入要用的两样东西。 */
+/** The two things one remote connection needs. */
 export interface RemoteTarget {
-  /** 远程宿主的来源地址。 */
+  /** The Remote Host's origin address. */
   origin: string;
-  /** 宿主根路径上的访问链接：启动 Token 在它的查询参数里。 */
+  /** The access link on the Host's root path: the launch Token is in its query parameters. */
   accessUrl: string;
 }
 
-/** 把用户填的地址与粘贴的启动链接合成一次接入。
+/** Turns the address the user entered and the pasted launch link into one connection.
  *
- * 启动链接必须是宿主根路径上的那一条：Token 交换就发生在那个路由上，别处不行。链接的来源必
- * 须与填的地址一致——不然外壳会拿一台机器的链接去开另一台机器。 */
+ * The launch link must be the one on the Host's root path: the Token exchange happens on that
+ * route and nowhere else. The link's origin must match the address that was entered — otherwise
+ * the shell would open one machine with another machine's link. */
 export function resolveRemoteTarget(address: string, launchLink: string): RemoteTarget {
   const text = launchLink.trim();
   if (!text) throw new Error('Please paste the launch link of the remote Host.');
@@ -37,9 +40,10 @@ export function resolveRemoteTarget(address: string, launchLink: string): Remote
   return { origin, accessUrl: `${origin}/?token=${encodeURIComponent(tokens[0])}` };
 }
 
-/** 换一张签名 Cookie：走宿主既有的交换路由，一次，不重试。
+/** Trades in one signed Cookie: through the Host's own exchange route, once, without a retry.
  *
- * 宿主不信任转发头，代理之后所有远程客户端共用一个限流桶：外壳因此绝不自动重试交换。 */
+ * The Host does not trust forwarding headers, so behind a proxy every remote client shares one
+ * rate-limit bucket: the shell therefore never retries the exchange on its own. */
 export async function exchangeRemoteAccess(target: RemoteTarget): Promise<SessionCookie> {
   return exchangeAccessToken(target.accessUrl);
 }

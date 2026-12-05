@@ -1,9 +1,11 @@
-/** 外壳自绘的宿主切换器。
+/** The Host switcher the shell draws itself.
  *
- * 切换器是外壳自己的窗口、自己的页面：里面没有工作台的任何东西，工作台那边也什么都不知道。
- * 用户的选择变成页面里的一次导航，外壳在主进程里接住它——没有 preload 桥，也没有 IPC 契约。
+ * The switcher is the shell's own window and the shell's own page: nothing of the workbench is in
+ * it, and the workbench knows nothing about it. The user's choice becomes a navigation inside the
+ * page, which the shell catches in the main process — no preload bridge and no IPC contract.
  *
- * 页面跑在自己的会话分区里，而那个分区不落盘：启动链接只在内存里经过一次，从不写进磁盘。 */
+ * The page runs in its own session partition, and that partition is not written to disk: a launch
+ * link passes through memory once and never reaches the disk. */
 
 import { BrowserWindow } from 'electron';
 import { pathToFileURL } from 'node:url';
@@ -11,41 +13,42 @@ import type { ShellLog } from './log.js';
 import { parseSwitcherCommand } from './switcher-command.js';
 import type { SwitcherCommand } from './switcher-command.js';
 
-/** 切换器要画出来的一个宿主。 */
+/** One Host the switcher draws. */
 export interface SwitcherHost {
-  /** 宿主的来源地址。 */
+  /** The Host's origin address. */
   origin: string;
-  /** 外壳给它起的名字。 */
+  /** The name the shell gave it. */
   label: string;
-  /** 它是本机宿主还是远程宿主。 */
+  /** Whether it is the Local Host or a Remote Host. */
   kind: 'local' | 'remote';
-  /** 窗口当前面对它。 */
+  /** The window is facing it now. */
   active: boolean;
-  /** 外壳手里有它的会话。 */
+  /** The shell holds a session for it. */
   signedIn: boolean;
 }
 
-/** 外壳的宿主切换器。 */
+/** The shell's Host switcher. */
 export interface HostSwitcher {
-  /** 把切换器拿到前面来：它画的宿主由外壳给出。 */
+  /** Brings the switcher to the front: the Hosts it draws are given by the shell. */
   open(): void;
-  /** 关掉切换器。 */
+  /** Closes the switcher. */
   close(): void;
-  /** 切换器开着没有。 */
+  /** Whether the switcher is open. */
   readonly present: boolean;
 }
 
-/** 切换器自己的会话分区。它不落盘：页面里的一切都只留在内存里。 */
+/** The switcher's own session partition. It is not written to disk: everything in the page stays
+ * in memory. */
 const SWITCHER_PARTITION = 'aork-shell';
 
 export function createHostSwitcher(options: {
-  /** 外壳自己的那一页。 */
+  /** The shell's own page. */
   pagePath: string;
-  /** 页面要画的宿主。 */
+  /** The Hosts the page draws. */
   hosts: () => SwitcherHost[] | Promise<SwitcherHost[]>;
-  /** 用户选了什么：外壳去执行。 */
+  /** What the user picked: the shell carries it out. */
   onCommand: (command: SwitcherCommand) => Promise<void>;
-  /** 命令没有兑现时告诉用户。 */
+  /** Tells the user when a command could not be carried out. */
   onFailure: (error: unknown) => void;
   log: ShellLog;
   background: string;
@@ -77,7 +80,8 @@ export function createHostSwitcher(options: {
     try {
       await options.onCommand(command);
       options.log.write('shell.switcher.command', { action: command.action });
-      // 切换与连接之后，窗口已经在那个宿主上了；退出登录与移除之后，页面上的清单要跟上。
+      // After a switch or a connection the window is already on that Host; after a sign out or a
+      // removal the list on the page has to follow.
       if (command.action === 'switch' || command.action === 'connect') close();
       else await refresh();
     } catch (error) {
@@ -124,7 +128,7 @@ export function createHostSwitcher(options: {
       window.on('closed', () => { window = undefined; });
       window.webContents.on('will-navigate', (event, url) => {
         const command = parseSwitcherCommand(url, options.pagePath);
-        // 切换器这一页不往别处去：连无关的导航也拦下来。
+        // The switcher's page goes nowhere else: even an unrelated navigation is stopped.
         event.preventDefault();
         if (!command) {
           options.log.write('shell.switcher.ignored', {});

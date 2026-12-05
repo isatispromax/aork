@@ -1,35 +1,37 @@
-/** 外壳手里每个宿主的会话。
+/** The session the shell holds for each Host.
  *
- * 会话 Cookie 存在浏览器那样的 Cookie 罐子里，按来源地址各管各的：凭证加密是操作系统的
- * 事情，外壳只按常规做法保存与丢弃。退出登录走宿主既有的撤销语义——宿主先撤销，外壳再丢掉
- * 自己的那一份。 */
+ * The session cookies live in a cookie jar like a browser's, and each origin keeps its own:
+ * encrypting the credentials is the operating system's business, and the shell stores and drops
+ * them the usual way. A sign out follows the Host's own revocation semantics — the Host revokes
+ * first, and then the shell drops its own copy. */
 
 import { createHash, randomUUID } from 'node:crypto';
 
-/** Cookie 罐子：外壳读写会话 Cookie 用得到的那一小块。 */
+/** The cookie jar: the part of it the shell needs to read and write session cookies. */
 export interface CookieJar {
-  /** 某个来源地址上的 Cookie。 */
+  /** The cookies on one origin address. */
   get(details: { url: string }): Promise<Array<{ name: string; value: string }>>;
-  /** 丢掉一个 Cookie。 */
+  /** Drops one cookie. */
   remove(url: string, name: string): Promise<void>;
 }
 
-/** 外壳手里某个宿主的会话。 */
+/** A Host's session as the shell holds it. */
 export interface HostSession {
   name: string;
   value: string;
 }
 
-/** 某个宿主会话 Cookie 的名字：名字里带着宿主自己地址的摘要。
+/** The names of a Host's session cookies: the name carries a digest of the Host's own address.
  *
- * 明文回环的开发宿主与走系统信任链的宿主各发一种；两种都算。Cookie 本身不记端口，所以两个
- * 住在同一台机器上的宿主会共用一个 Cookie 罐子——名字里的摘要才是区分它们的依据。 */
+ * A development Host that runs in plaintext and a Host that goes through the system's chain of
+ * trust issue one name each; both count. A cookie itself does not carry the port, so two Hosts
+ * on the same machine share one cookie jar — the digest in the name is what tells them apart. */
 export function hostSessionCookieNames(origin: string): string[] {
   const digest = createHash('sha256').update(origin).digest('base64url');
   return [`aork_dev_session-${digest}`, `__Host-aork_session-${digest}`];
 }
 
-/** 外壳手里某个宿主的会话。罐子里没有就是没有会话。 */
+/** A Host's session as the shell holds it. Not in the jar means no session. */
 export async function findHostSession(jar: CookieJar, origin: string): Promise<HostSession | undefined> {
   const names = hostSessionCookieNames(origin);
   const cookies = await jar.get({ url: origin });
@@ -37,11 +39,13 @@ export async function findHostSession(jar: CookieJar, origin: string): Promise<H
   return found ? { name: found.name, value: found.value } : undefined;
 }
 
-/** 退出登录：宿主先撤销会话，外壳再丢掉罐子里的 Cookie。
+/** A sign out: the Host revokes the session first, and then the shell drops the cookie from the
+ * jar.
  *
- * 撤销走宿主既有的命令与来源规则。宿主已经不认识这个会话时，访问本来就被拒绝，外壳只需要把
- * 自己的那一份丢掉。网络上的失败不算撤销成功：服务端的会话还在，外壳就把 Cookie 留着，好让
- * 用户再试一次。 */
+ * The revocation goes through the Host's own command and its own origin rules. When the Host does
+ * not know the session any more, the access is refused already and the shell only has to drop its
+ * own copy. A failure on the network is not a successful revocation: the session on the server is
+ * still there, so the shell keeps the cookie and lets the user try again. */
 export async function revokeHostSession(options: {
   origin: string;
   session: HostSession;
@@ -62,7 +66,8 @@ export async function revokeHostSession(options: {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        // 宿主对写操作要求来源精确匹配：外壳按自己的地址说，不冒充别处。
+        // The Host requires an exact origin match for a write: the shell speaks with its own
+        // address and does not pretend to be somewhere else.
         Origin: options.origin,
         Cookie: cookie,
         'X-Aork-CSRF': csrfToken,
@@ -70,12 +75,13 @@ export async function revokeHostSession(options: {
       body: JSON.stringify({ apiVersion: 1, commandId: randomUUID(), pluginGraphHash: graph, payload: {} }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-    // 401 说宿主已经不认识这个会话：访问已经被拒绝，撤销也已经生效。
+    // A 401 says the Host does not know the session any more: the access is refused already and
+    // the revocation has taken effect.
     if (!response.ok && response.status !== 401) throw new Error(`The Host refused the sign out with ${response.status}.`);
     await response.body?.cancel();
   }
   await options.jar.remove(options.origin, options.session.name);
 }
 
-/** 外壳等宿主回答的时限。 */
+/** How long the shell waits for the Host to answer. */
 const REQUEST_TIMEOUT_MS = 10_000;
