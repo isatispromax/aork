@@ -23,6 +23,7 @@ import { claimSingleInstance } from './single-instance.js';
 import { shellTheme } from './theme.js';
 import { createShellTray, resolveTrayIconPath } from './tray.js';
 import type { ShellTray } from './tray.js';
+import { createUpdateCoordinator, resolveShellVersion } from './update.js';
 import { createWorkbenchWindow } from './window.js';
 import { windowChrome } from './window-chrome.js';
 import { createWindowStateStore, resolveWindowBounds, resolveZoomFactor } from './window-state.js';
@@ -257,7 +258,7 @@ async function bootstrap() {
   await probe.refresh();
   probe.start();
 
-  // The shell subscribes to the Host's public event stream: the only way it learns about a
+// The shell subscribes to the Host's public event stream: the only way it learns about a
   // permission request, a finished Turn or a Run that stopped while the window is in the
   // background. The subscription is one of this identity's connections and the only one the
   // shell holds; a revoked session ends it.
@@ -292,6 +293,30 @@ async function bootstrap() {
     onAccess: state => log.write('shell.access.revoked', { state }),
   });
   events.start();
+
+  // --- The updater ----------------------------------------------------------
+  // It asks its own question, away from the window: it holds no reference to the window or to
+  // the Host, so an update check never interrupts the workbench and never touches a Run that
+  // is going. Its answer reaches the log and nothing else. v1 ships an unsigned package with
+  // no publish source, and without one the updater asks nothing and says nothing.
+  const updateDelay = process.env.AORK_DESKTOP_UPDATE_DELAY_MS;
+  const updateDelayMs = updateDelay ? Number(updateDelay) : Number.NaN;
+  const updater = createUpdateCoordinator({
+    environment: {
+      ...(process.env.AORK_DESKTOP_UPDATE_FEED ? { feedUrl: process.env.AORK_DESKTOP_UPDATE_FEED } : {}),
+      ...(process.env.AORK_DESKTOP_UPDATE_PROVIDER ? { provider: process.env.AORK_DESKTOP_UPDATE_PROVIDER } : {}),
+    },
+    currentVersion: resolveShellVersion({
+      packaged: app.isPackaged,
+      packagedVersion: app.getVersion(),
+      packageJsonPath: join(__dirname, '..', 'package.json'),
+    }),
+    log,
+    ...(Number.isFinite(updateDelayMs) && updateDelayMs >= 0 ? { delayMs: updateDelayMs } : {}),
+  });
+  void updater.start();
+  app.on('before-quit', () => updater.stop());
+  // --- The end of the updater ------------------------------------------------
 }
 
 async function stopHost(): Promise<number | null> {

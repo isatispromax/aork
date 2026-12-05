@@ -13,12 +13,21 @@ import { deepLinkIn, parseDeepLink, resolveDeepLink } from '../apps/desktop/src/
 import { createDeepLinkHandler } from '../apps/desktop/src/deep-link-handler.js';
 import type { DeepLinkFailureReport } from '../apps/desktop/src/deep-link-handler.js';
 import { localHostArguments, redactAccessUrl } from '../apps/desktop/src/local-host.js';
+import { createShellLog, readShellLog } from '../apps/desktop/src/log.js';
 import { createNotificationDecider, notificationFor, notificationText } from '../apps/desktop/src/notification.js';
 import { bundledRuntimePath, resolveHostRuntime, verifyHostRuntime } from '../apps/desktop/src/runtime.js';
 import { isRunInFlight, summarizeRunStatus } from '../apps/desktop/src/run-status.js';
 import { sessionAddress } from '../apps/desktop/src/session-lookup.js';
 import { shellTheme } from '../apps/desktop/src/theme.js';
 import { trayMenuItems, trayTooltip } from '../apps/desktop/src/tray-menu.js';
+import {
+  createUpdateCoordinator,
+  decideUpdateAction,
+  isUpdateAvailable,
+  resolveShellVersion,
+  resolveUpdatePublishSource,
+} from '../apps/desktop/src/update.js';
+import type { UpdatePublishSource } from '../apps/desktop/src/update.js';
 import { windowChrome } from '../apps/desktop/src/window-chrome.js';
 import { createWindowStateStore, resolveWindowBounds, resolveZoomFactor } from '../apps/desktop/src/window-state.js';
 
@@ -474,4 +483,170 @@ test('a host that cannot be reached fails loudly instead of doing nothing', asyn
   await handler.ready();
   await handler.handle('aork://session/8f1c', 'second-instance');
   expect(failures).toMatchObject([{ reason: 'host-unreachable', source: 'second-instance' }]);
+});
+
+test('a shell without a publish source asks nothing and says nothing', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aork-update-'));
+  const file = join(directory, 'desktop-shell.log');
+  let asked = 0;
+  const updater = createUpdateCoordinator({
+    environment: {},
+    currentVersion: '0.1.0',
+    log: createShellLog(file),
+    checker: { latestVersion: async () => { asked += 1; return '9.9.9'; } },
+  });
+
+  expect(await updater.check()).toEqual({ kind: 'idle' });
+  // The feed was never asked, and the log never heard of it either.
+  expect(asked).toBe(0);
+  expect(readShellLog(file)).toEqual([]);
+});
+
+test('a feed that offers a newer version is offered to the user', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aork-update-'));
+  const file = join(directory, 'desktop-shell.log');
+  let asked: UpdatePublishSource | undefined;
+  const updater = createUpdateCoordinator({
+    environment: { feedUrl: 'https://updates.example.com/feed.json' },
+    currentVersion: '0.1.0',
+    log: createShellLog(file),
+    checker: { latestVersion: async source => { asked = source; return '9.9.9'; } },
+  });
+
+  const outcome = await updater.check();
+  expect(outcome).toEqual({ kind: 'available', version: '9.9.9' });
+  expect(decideUpdateAction(outcome)).toEqual({ kind: 'offer', version: '9.9.9' });
+  // The feed the shell asked is the one it was configured with.
+  expect(asked).toEqual({ provider: 'generic', url: 'https://updates.example.com/feed.json' });
+  expect(readShellLog(file)).toMatchObject([{ event: 'update.available', version: '9.9.9' }]);
+});
+
+test('a feed that offers the version that runs changes nothing', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aork-update-'));
+  const file = join(directory, 'desktop-shell.log');
+  const updater = createUpdateCoordinator({
+    environment: { feedUrl: 'https://updates.example.com/feed.json' },
+    currentVersion: '0.1.0',
+    log: createShellLog(file),
+    checker: { latestVersion: async () => '0.1.0' },
+  });
+
+  const outcome = await updater.check();
+  expect(outcome).toEqual({ kind: 'current', version: '0.1.0' });
+  expect(decideUpdateAction(outcome)).toEqual({ kind: 'record', version: '0.1.0' });
+  expect(readShellLog(file)).toMatchObject([{ event: 'update.current', version: '0.1.0' }]);
+});
+
+test('a check that fails is a record in the log, never a failure of the shell', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aork-update-'));
+  const file = join(directory, 'desktop-shell.log');
+  const updater = createUpdateCoordinator({
+    environment: { feedUrl: 'https://updates.example.com/feed.json' },
+    currentVersion: '0.1.0',
+    log: createShellLog(file),
+    checker: { latestVersion: async () => { throw new Error('The update feed answered with 500.'); } },
+  });
+
+  // The question answers with a failure; the shell keeps standing.
+  const outcome = await updater.check();
+  expect(outcome).toEqual({ kind: 'failed', message: 'The update feed answered with 500.' });
+  expect(decideUpdateAction(outcome)).toEqual({ kind: 'report', message: 'The update feed answered with 500.' });
+  expect(readShellLog(file)).toMatchObject([{ event: 'update.failed', message: 'The update feed answered with 500.' }]);
+});
+
+test('a feed address the shell cannot use is a mistake of the configuration, not of the shell', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aork-update-'));
+  const file = join(directory, 'desktop-shell.log');
+  let asked = 0;
+  const updater = createUpdateCoordinator({
+    environment: { feedUrl: 'not an address' },
+    currentVersion: '0.1.0',
+    log: createShellLog(file),
+    checker: { latestVersion: async () => { asked += 1; return '9.9.9'; } },
+  });
+
+  const outcome = await updater.check();
+  expect(outcome.kind).toBe('failed');
+  expect(asked).toBe(0);
+  expect(readShellLog(file)).toMatchObject([{ event: 'update.failed' }]);
+});
+
+test('the publish source the shell is configured with', () => {
+  // Nothing configured: the updater has nothing to ask.
+  expect(resolveUpdatePublishSource({})).toEqual({ kind: 'absent' });
+  expect(resolveUpdatePublishSource({ feedUrl: '  ' })).toEqual({ kind: 'absent' });
+  expect(resolveUpdatePublishSource({ feedUrl: 'https://updates.example.com/feed.json', provider: 'github' })).toEqual({
+    kind: 'configured',
+    source: { provider: 'github', url: 'https://updates.example.com/feed.json' },
+  });
+  // A feed that names the version to install is only reached over https, unless it sits on the
+  // loopback interface, which a development feed does.
+  expect(resolveUpdatePublishSource({ feedUrl: 'http://updates.example.com/feed.json' }).kind).toBe('invalid');
+  expect(resolveUpdatePublishSource({ feedUrl: 'http://127.0.0.1:8080/feed.json' }).kind).toBe('configured');
+  // A provider the shell does not know is a mistake worth reporting.
+  expect(resolveUpdatePublishSource({ feedUrl: 'https://updates.example.com/feed.json', provider: 'ftp' }).kind).toBe('invalid');
+});
+
+test('a feed address that carries a signature never reaches the log', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aork-update-'));
+  const file = join(directory, 'desktop-shell.log');
+  const updater = createUpdateCoordinator({
+    environment: { feedUrl: 'http://updates.example.com/feed.json?signature=launch-secret' },
+    currentVersion: '0.1.0',
+    log: createShellLog(file),
+    checker: { latestVersion: async () => '9.9.9' },
+  });
+
+  await updater.check();
+  const records = readShellLog(file);
+  expect(records[0]?.event).toBe('update.failed');
+  expect(JSON.stringify(records)).not.toContain('launch-secret');
+});
+
+test('the version that runs is the version the application carries', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aork-update-'));
+  const file = join(directory, 'package.json');
+  await writeFile(file, JSON.stringify({ version: '1.2.3' }));
+  // A development checkout reads the application's own manifest.
+  expect(resolveShellVersion({ packaged: false, packageJsonPath: file })).toBe('1.2.3');
+  // A packaged application reports the version it was built with.
+  expect(resolveShellVersion({ packaged: true, packagedVersion: '2.0.0', packageJsonPath: file })).toBe('2.0.0');
+});
+
+test('a version on offer is compared with the version that runs', () => {
+  expect(isUpdateAvailable('0.1.0', '0.2.0')).toBe(true);
+  expect(isUpdateAvailable('0.1.0', '0.1.0')).toBe(false);
+  expect(isUpdateAvailable('0.2.0', '0.1.0')).toBe(false);
+  // A prerelease is older than the version it leads to.
+  expect(isUpdateAvailable('1.0.0-beta', '1.0.0')).toBe(true);
+  expect(isUpdateAvailable('1.0.0', '1.0.0-beta')).toBe(false);
+});
+
+test('the shell asks its feed later, and a question it gave up never asks anything', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aork-update-'));
+  const file = join(directory, 'desktop-shell.log');
+  let asked = 0;
+  const updater = createUpdateCoordinator({
+    environment: { feedUrl: 'https://updates.example.com/feed.json' },
+    currentVersion: '0.1.0',
+    log: createShellLog(file),
+    delayMs: 10,
+    checker: { latestVersion: async () => { asked += 1; return '9.9.9'; } },
+  });
+
+  updater.start();
+  await vi.waitFor(() => expect(asked).toBe(1));
+
+  let askedAgain = 0;
+  const givenUp = createUpdateCoordinator({
+    environment: { feedUrl: 'https://updates.example.com/feed.json' },
+    currentVersion: '0.1.0',
+    log: createShellLog(file),
+    delayMs: 10,
+    checker: { latestVersion: async () => { askedAgain += 1; return '9.9.9'; } },
+  });
+  givenUp.start();
+  givenUp.stop();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  expect(askedAgain).toBe(0);
 });
