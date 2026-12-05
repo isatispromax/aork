@@ -98,6 +98,23 @@ async function stageDistribution(destination) {
 export async function stageResources(options) {
   const { platform, architecture, destination } = options;
   const resources = destination;
+  // The native modules are compiled for the machine that built them, and they are the Host's
+  // only compiled parts. A package that carries the wrong ones cannot start its Local Host: it
+  // fails at the first load, on the user's machine, with an error that says nothing about the
+  // package. The build therefore refuses instead of shipping such an application. There is no
+  // prebuilt fs-ext for every platform and it cannot be cross-compiled, so a package for a
+  // platform other than this machine's has to be produced on that platform.
+  //
+  // The refusal comes first, before anything is staged: the answer cannot change later, and
+  // staging the target's runtime first would download tens of megabytes for a package that is
+  // never going to be built.
+  if (process.platform !== platform || process.arch !== architecture) {
+    throw new Error(
+      `The native modules are built for ${process.platform}-${process.arch}, and a package for `
+      + `${platform}-${architecture} needs them built for that platform. Produce this package on a `
+      + `${platform}-${architecture} machine.`,
+    );
+  }
   // The staging starts empty: a package carries exactly what this build put there.
   await rm(resources, { recursive: true, force: true });
   await mkdir(resources, { recursive: true });
@@ -120,19 +137,6 @@ export async function stageResources(options) {
   await stageDistribution(join(resources, 'aork'));
   const nativeModules = join(resources, 'aork', 'node_modules');
   await mkdir(nativeModules, { recursive: true });
-  // The native modules are compiled for the machine that built them, and they are the Host's
-  // only compiled parts. A package that carries the wrong ones cannot start its Local Host: it
-  // fails at the first load, on the user's machine, with an error that says nothing about the
-  // package. The build therefore refuses instead of shipping such an application. There is no
-  // prebuilt fs-ext for every platform and it cannot be cross-compiled, so a package for a
-  // platform other than this machine's has to be produced on that platform.
-  if (process.platform !== platform || process.arch !== architecture) {
-    throw new Error(
-      `The native modules are built for ${process.platform}-${process.arch}, and a package for `
-      + `${platform}-${architecture} needs them built for that platform. Produce this package on a `
-      + `${platform}-${architecture} machine.`,
-    );
-  }
   const closure = loadedNativeModules();
   for (const [name, directory] of closure) {
     await cp(directory, join(nativeModules, name), { recursive: true, dereference: true });
