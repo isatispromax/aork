@@ -1,3 +1,5 @@
+import { fetchSessionOverview } from './host-overview.js';
+import type { HostSource } from './host-source.js';
 import type { ShellLog } from './log.js';
 
 /** The execution states a Session's latest Run reports. A Session whose Run never started
@@ -30,30 +32,16 @@ export function isRunInFlight(state: string): boolean {
 
 /** Where the shell reads the Run state from: the Host's own public query, with the session the
  * shell already holds. */
-export interface RunStatusSource {
-  /** The Host's address. */
-  origin: string;
-  /** The session cookie the Host issued to the shell. */
-  cookie: string;
-}
+export type RunStatusSource = HostSource;
 
 /** Asks the Host which Runs are going. The query is the Host's public contract: the shell reads
  * a projection and decides nothing about the Runs themselves. */
 export async function fetchRunStatus(source: RunStatusSource): Promise<RunStatus> {
-  const response = await fetch(new URL('/api/queries/sessions.overview', source.origin).toString(), {
-    headers: { Cookie: source.cookie },
-    // A Host that stops answering must not hold the shell's question open forever.
-    signal: AbortSignal.timeout(RUN_STATUS_TIMEOUT_MS),
-  });
-  if (!response.ok) throw new Error(`The Host answered the session overview with ${response.status}.`);
-  return summarizeRunStatus(await response.json());
+  return summarizeRunStatus(await fetchSessionOverview(source));
 }
 
 /** How often the shell asks the Host whether a Run is going. */
 export const RUN_STATUS_INTERVAL_MS = 5_000;
-
-/** How long the shell waits for the Host's answer. */
-export const RUN_STATUS_TIMEOUT_MS = 10_000;
 
 /** The shell's own reading of the Run state. It asks the Host on an interval; the event stream
  * that would tell it immediately belongs to the notification work. */

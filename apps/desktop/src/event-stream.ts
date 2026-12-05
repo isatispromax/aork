@@ -1,4 +1,5 @@
 import WebSocket from 'ws';
+import type { HostSource } from './host-source.js';
 import type { ShellLog } from './log.js';
 import type { DurableEventLike } from './notification.js';
 
@@ -27,14 +28,9 @@ export interface DurableEvent {
 }
 
 /** Where the shell reads the stream from. */
-export interface EventStreamSource {
-  /** The Host's address. */
-  origin: string;
-  /** The session cookie the Host issued to the shell. */
-  cookie: string;
-}
+export type EventStreamSource = HostSource;
 
-export interface EventStreamOptions extends EventStreamSource {
+export interface EventStreamOptions extends HostSource {
   /** The public snapshot the legal cursor comes from. */
   snapshot: string;
   /** The shell's own log. */

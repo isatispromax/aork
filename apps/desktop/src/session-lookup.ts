@@ -2,13 +2,11 @@
  * Workspace and never reads a business table — it asks the Host the same question the workbench
  * asks. */
 
+import { fetchSessionOverview } from './host-overview.js';
+import type { HostSource } from './host-source.js';
+
 /** Where the shell reads from. */
-export interface SessionSource {
-  /** The Host's address. */
-  origin: string;
-  /** The session cookie the Host issued to the shell. */
-  cookie: string;
-}
+export type SessionSource = HostSource;
 
 /** One Session, as the Host knows it. */
 export interface SessionAddress {
@@ -20,18 +18,10 @@ export interface SessionAddress {
   name?: string;
 }
 
-/** How long the shell waits for the Host's answer. */
-const SESSION_LOOKUP_TIMEOUT_MS = 10_000;
-
 /** The Host's own view of one Session: the Workspace it belongs to and the name it has. A
  * Session the Host no longer lists is not an error: the shell simply has no address for it. */
 export async function findSession(source: SessionSource, sessionId: string): Promise<SessionAddress | undefined> {
-  const response = await fetch(new URL('/api/queries/sessions.overview', source.origin).toString(), {
-    headers: { Cookie: source.cookie },
-    signal: AbortSignal.timeout(SESSION_LOOKUP_TIMEOUT_MS),
-  });
-  if (!response.ok) throw new Error(`The Host answered the session overview with ${response.status}.`);
-  const session = readSession(await response.json(), sessionId);
+  const session = readSession(await fetchSessionOverview(source), sessionId);
   if (!session) return undefined;
   return {
     sessionId,
