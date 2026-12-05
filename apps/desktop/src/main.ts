@@ -399,6 +399,9 @@ async function followHost(entry: HostEntry): Promise<void> {
     },
     showNotice: (title, body) => {
       const notice = new Notification({ title, body });
+      // Electron does not display a notification until it is shown: constructing one is not
+      // enough, the user would never see it.
+      notice.show();
       return { onClick: handler => { notice.on('click', handler); } };
     },
   });

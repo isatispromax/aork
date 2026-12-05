@@ -4,7 +4,6 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readShellLog } from '../../src/log.js';
-import { sessionAddress } from '../../src/session-lookup.js';
 import { startShell, quitShell } from './shell.js';
 
 const shellLog = (dataDir: string) => readShellLog(join(dataDir, 'logs', 'desktop-shell.log'));
@@ -166,7 +165,7 @@ test('a window the user is looking at asks for no notification', async () => {
   }
 });
 
-test('the address a notice opens is one the workbench shows the Session at', async () => {
+test('clicking a notice opens the Session it belongs to, at the address the workbench shows', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'aork-desktop-'));
   const workspaceDirectory = await mkdtemp(join(tmpdir(), 'aork-workspace-'));
   const shell = await startShell(dataDir);
@@ -174,11 +173,42 @@ test('the address a notice opens is one the workbench shows the Session at', asy
     const page = await shell.firstWindow();
     await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\/$/);
     const { hostUrl, cookie } = await hostSession(shell, dataDir);
-    const { command, session, workspace } = await runInFlight(shell, hostUrl, cookie, workspaceDirectory);
+    await expect.poll(() => shellLog(dataDir).some(record => record.event === 'shell.events.subscribed'), { timeout: 30_000 }).toBe(true);
 
-    // The address the notice opens is the workbench's own address of a Session.
-    const address = sessionAddress(hostUrl, { sessionId: session.id, workspaceId: workspace.id });
-    await page.evaluate(url => { location.hash = new URL(url).hash; }, address);
+    // The platform's notice is watched from the outside: Electron does not display a
+    // notification until it is shown, so the notices that were shown are the ones the user
+    // could have seen. The product is not changed for this — the test only watches.
+    await shell.evaluate(({ Notification }) => {
+      const store = globalThis as unknown as { notices?: unknown[] };
+      store.notices = [];
+      const original = Notification.prototype.show;
+      Notification.prototype.show = function show(this: unknown) {
+        (store.notices as unknown[]).push(this);
+        return original.apply(this);
+      };
+    });
+
+    // The user is not looking at the window, so a Run that ends does ask for a notice.
+    await blurWindow(shell);
+    const { command, session, runId } = await runInFlight(shell, hostUrl, cookie, workspaceDirectory);
+    await command('sessions.endRun', { runId });
+    await expect.poll(() => shellLog(dataDir).filter(record => record.event === 'notification.requested').length, { timeout: 30_000 }).toBeGreaterThan(0);
+    // The notice was shown, not merely asked for.
+    await expect.poll(() => shell.evaluate(() => (globalThis as unknown as { notices?: unknown[] }).notices?.length ?? 0), { timeout: 30_000 }).toBeGreaterThan(0);
+
+    // The user clicks the notice. The click runs the shell's own handler — the same one the
+    // platform's notice triggers — so the address comes from the shell, not from this test.
+    const clicked = await shell.evaluate(() => {
+      const store = globalThis as unknown as { notices?: Array<{ emit(event: string): void }> };
+      const notice = store.notices?.[0];
+      if (!notice) return false;
+      notice.emit('click');
+      return true;
+    });
+    expect(clicked).toBe(true);
+
+    // The window is at the workbench's own address of that Session, and shows it.
+    await expect.poll(() => page.url(), { timeout: 30_000 }).toContain(`session=${session.id}`);
     await expect(page.getByRole('heading', { name: 'Research conversation' })).toBeVisible();
   } finally {
     await quitShell(shell);
