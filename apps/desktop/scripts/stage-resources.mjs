@@ -1,6 +1,6 @@
 // The resources a packaged Desktop Shell carries beside its own code: the Node runtime the Local
 // Host runs under, the Host distribution it serves, the two native modules the Host requires, and
-// the tray mark.
+// the shell's own resources — the tray mark and the pages the shell draws itself.
 //
 // The runtime comes from the existing staging script, which downloads the official Node
 // distribution and verifies it against the checksums Node publishes beside the archive. This
@@ -15,7 +15,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readRuntimeRecord } from '../src/bundled-runtime.ts';
+import { bundledRuntimeRelativePath, readRuntimeRecord } from '../src/bundled-runtime.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = resolve(here, '..');
@@ -94,7 +94,7 @@ async function stageDistribution(destination) {
 
 /** Stages everything a package for one target carries, and returns what it carries.
  * The destination is the resources directory of the package: the place the shell resolves the
- * runtime, the Host distribution and the tray mark from. */
+ * runtime, the Host distribution and its own resources from. */
 export async function stageResources(options) {
   const { platform, architecture, destination } = options;
   const resources = destination;
@@ -145,7 +145,7 @@ export async function stageResources(options) {
       node: runtime.node,
       platform: runtime.platform,
       architecture: runtime.architecture,
-      executable: 'runtime/node/bin/node',
+      executable: bundledRuntimeRelativePath(platform),
       record: 'runtime/compatibility.json',
       source: runtime.source,
       sha256: runtime.sha256,

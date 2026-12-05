@@ -6,8 +6,7 @@
 // ones that target runs on — while one configuration describes every target.
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stageResources } from './stage-resources.mjs';
 
@@ -74,12 +73,4 @@ await run(process.execPath, [
   },
 });
 
-// What the build produced, so the acceptance can find the artifact without guessing its name.
-const release = join(desktopRoot, 'release');
-await mkdir(release, { recursive: true });
-const indexPath = join(release, 'artifacts.json');
-const index = await readFile(indexPath, 'utf8').then(content => JSON.parse(content)).catch(() => ({}));
-const key = `${target.platform}-${architecture}`;
-index[key] = { ...(index[key] ?? {}), manifest: staged.manifest };
-await writeFile(indexPath, `${JSON.stringify(index, null, 2)}\n`);
-console.log(`The artifacts for ${key} are under ${relative(desktopRoot, release)}.`);
+console.log(`The artifacts for ${target.platform}-${architecture} are under ${join(desktopRoot, 'release')}.`);

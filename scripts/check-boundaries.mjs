@@ -1,11 +1,18 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 const failures = [];
+/** Whether a directory holds project source. The Desktop Shell's packaging output does not: it
+ * carries the Host's own distribution, and the Host imports what the Host imports. */
+function holdsSource(directory) {
+  if (directory === join('apps', 'desktop', 'release')) return false;
+  if (directory === join('apps', 'desktop', '.package')) return false;
+  return true;
+}
 async function walk(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
     // Installed dependencies are not project source; a package such as `highlight.js` would even read as one.
-    if (entry.isDirectory()) { if (entry.name !== 'node_modules') await walk(path); }
+    if (entry.isDirectory()) { if (entry.name !== 'node_modules' && holdsSource(path)) await walk(path); }
     else if (/\.[cm]?[jt]sx?$/.test(path)) {
       const source = await readFile(path, 'utf8');
       const imports = [...source.matchAll(/(?:from\s*|import\s*\()(['"])([^'"]+)\1/g)].map(match => match[2]);

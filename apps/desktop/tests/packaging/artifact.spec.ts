@@ -8,8 +8,8 @@ import { expect, test } from '@playwright/test';
 import { _electron } from '@playwright/test';
 import type { ElectronApplication } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { readShellLog } from '../../src/log.js';
@@ -82,11 +82,31 @@ async function resolveArtifact(): Promise<Artifact> {
   return describe(discover(releaseDirectory));
 }
 
+/** The acceptance runs what this machine can run. A package for another platform is inspected as
+ * far as the machine allows; what cannot run there is skipped with the reason, never assumed. */
+function skipWhenNotRunnable(manifest: PackageManifest) {
+  if (manifest.target.platform === process.platform) return;
+  const reason = `The package runs on ${manifest.target.platform}; this machine runs ${process.platform}.`;
+  test.info().annotations.push({ type: 'skip-reason', description: reason });
+  console.log(`Skipped: ${reason}`);
+  test.skip(true, reason);
+}
+
 test.beforeAll(async () => {
   // The build itself takes minutes; the acceptance waits for it.
   test.setTimeout(30 * 60_000);
   artifact = await resolveArtifact();
 });
+
+/** The environment the application is started with. The runtime and the distribution are
+ * deliberately not named in it: the package has to resolve both from its own resources. */
+function inheritedEnvironment(): Record<string, string> {
+  const inherited: Record<string, string> = {};
+  for (const [name, value] of Object.entries(process.env)) if (value !== undefined) inherited[name] = value;
+  delete inherited.AORK_DESKTOP_NODE;
+  delete inherited.AORK_DESKTOP_DISTRIBUTION_DIR;
+  return inherited;
+}
 
 test('the package carries the runtime, the Host distribution and the tray mark', () => {
   const { resources, manifest } = artifact;
@@ -114,7 +134,7 @@ test('the package carries the runtime, the Host distribution and the tray mark',
 
 test('the packaged runtime is the locked Node and loads the Host native modules', () => {
   const { resources, manifest } = artifact;
-  test.skip(manifest.target.platform !== process.platform, `The package runs on ${manifest.target.platform}; this machine runs ${process.platform}.`);
+  skipWhenNotRunnable(manifest);
   const runtime = join(resources, manifest.runtime.executable);
   const report = JSON.parse(execFileSync(runtime, ['-p', 'JSON.stringify({node: process.versions.node, abi: process.versions.modules})'], { encoding: 'utf8' })) as { node: string; abi: string };
   expect(report.node).toBe(manifest.runtime.node);
@@ -137,7 +157,7 @@ test('the packaged runtime is the locked Node and loads the Host native modules'
 
 test('the packaged application brings up the Local Host, shows the workbench and stops gracefully', async () => {
   const { application, manifest } = artifact;
-  test.skip(manifest.target.platform !== process.platform, `The package runs on ${manifest.target.platform}; this machine runs ${process.platform}.`);
+  skipWhenNotRunnable(manifest);
   const dataDir = await mkdtemp(join(tmpdir(), 'aork-artifact-'));
   let application_: ElectronApplication | undefined;
   try {
@@ -146,7 +166,7 @@ test('the packaged application brings up the Local Host, shows the workbench and
     application_ = await _electron.launch({
       executablePath: executableOf(application),
       args: ['--no-sandbox', '--disable-dev-shm-usage'],
-      env: { ...process.env, AORK_DESKTOP_DATA_DIR: dataDir },
+      env: { ...inheritedEnvironment(), AORK_DESKTOP_DATA_DIR: dataDir },
       timeout: 120_000,
     });
     const page = await application_.firstWindow();
