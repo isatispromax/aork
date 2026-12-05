@@ -106,7 +106,7 @@ export function parseDeepLink(link: string): DeepLinkParse {
 }
 
 /** 把一条深链接解析成目标宿主上的 URL。目标宿主是参数：外壳当前连接的是哪个 Host，深链接
- * 就落在哪个 Host 上——本机 Host，或者工单 06 之后用户选中的那个。 */
+ * 就落在哪个 Host 上——本机 Host，或者用户选中的那个远程 Host。 */
 export function resolveDeepLink(link: string, hostUrl: string): DeepLinkResolution {
   const parsed = parseDeepLink(link);
   if (!parsed.ok) return parsed;

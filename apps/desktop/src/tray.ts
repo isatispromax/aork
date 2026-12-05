@@ -24,7 +24,7 @@ export interface ShellTray {
 
 export function createShellTray(options: {
   iconPath: string;
-  actions: { showWindow: () => void; quit: () => void };
+  actions: { showWindow: () => void; switchHost: () => void; quit: () => void };
   log: ShellLog;
   state: TrayMenuState;
 }): ShellTray {
@@ -52,6 +52,7 @@ export function createShellTray(options: {
       if (item.separator) return { type: 'separator' };
       const entry: MenuItemConstructorOptions = { label: item.label, enabled: item.enabled };
       if (item.action === 'show') entry.click = () => options.actions.showWindow();
+      if (item.action === 'switchHost') entry.click = () => options.actions.switchHost();
       if (item.action === 'quit') entry.click = () => options.actions.quit();
       return entry;
     });
