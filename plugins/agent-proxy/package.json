@@ -1,0 +1,1 @@
+{"name":"@aork/plugin-agent-proxy","version":"0.1.0","private":true,"type":"module","dependencies":{"@aork/sdk":"workspace:*","@aork/contracts":"workspace:*","react":"19.2.3","zod":"4.6.7","drizzle-orm":"0.45.4","smol-toml":"^1.9.1","@dnd-kit/core":"^6.3.1","@dnd-kit/sortable":"^10.0.0"}}

@@ -20,7 +20,17 @@ pnpm dev --data-dir .aork/personal --port 6688 --insecure-loopback
 
 数据目录保存 SQLite、绑定配置及精确 profile。首次启动读取 `profiles/personal-server.json`，之后使用数据库中的组合；显式 `--host`／`--port` 成功启动后会保存。一个数据实例只允许一个 Host 或维护命令取得 OS `flock`；进程暂停不会释放锁，崩溃后由 OS 回收。数据只支持本机文件系统，运行时不要删除或替换 `host.lock`。
 
+运行中的 Host 有一条显式停机通道：向它的标准输入写一行 `shutdown`，它按既有停止语义优雅关闭——停止接单、等待运行停止后才释放工作区占用、关闭存储与传输，然后以成功状态退出并释放数据目录锁，下一个 Host 可以接管同一数据目录。外部信号 SIGINT 与 SIGTERM 触发同一套关闭流程。拉起它的父进程消失时（标准输入通道随之结束），宿主按同一套关闭流程自行停止，不留下占着数据目录锁的孤儿；交互式终端上用户自己结束标准输入（Ctrl-D）不是父进程消失，宿主继续服务。
+
 独立预构建插件可在**首次 Host 启动之前**通过 `pnpm aork plugin install <archive> [--profile <file>] --data-dir <blank-directory>` 安装。安装只增加候选；显式初始 profile 才选择独立布局、扩展、主题与图标。已有数据库或其他历史状态一律拒绝，停止 Host 不能代替完整维护安装。[独立插件说明](docs/plugins.md) 包含作者构建、公开 CLI、Quiet Aork 示例与归档格式。
+
+## 桌面外壳
+
+`apps/desktop` 是 Aork 的桌面外壳，一个 Electron 应用。它把一个窗口指向某个 Host——自己启动的本机宿主，或用户另行部署的远程宿主——加载该 Host 提供的插件 Web UI，自己只提供窗口外壳、托盘常驻、系统通知、深链接、宿主切换、自动更新接线与进程编排。工作台的界面全部由插件经公开契约提供，外壳不持有任何业务界面，不新增 preload 桥，也不引入 IPC 契约。
+
+界面永远来自目标 Host：外壳不打包工作台，远程模式下客户端与服务端没有版本偏差，离线不可用。外壳自己启动本机宿主，用独立的数据目录 `~/.aork/desktop`，与命令行维护所用的目录分开。接入远程宿主只需填一次地址、粘贴一次启动链接，走宿主既有的 Token 交换路由；证书走系统信任链，外壳不做例外。关掉窗口只是收进托盘；从托盘退出时外壳向宿主写一行显式停机指令，宿主按同一套关闭流程优雅停机并释放数据目录锁。v1 只做 macOS，先出未签名包。
+
+[桌面外壳说明](docs/desktop/shell.md) 记录启动、远程接入、退出语义、数据目录、深链接与通知的完整行为。
 
 ## Token 与浏览器授权
 
@@ -88,6 +98,7 @@ pnpm test:browser
 | --- | --- |
 | `apps/server` | 启动、装配、同锁本地维护分发 |
 | `apps/web` | 引导、共享模块加载、访问强制及最小错误兜底 |
+| `apps/desktop` | 桌面外壳：窗口、托盘、通知、深链接、自动更新、宿主切换与进程编排；不持有业务界面，不新增 preload 桥与 IPC 契约 |
 | `packages/sdk` | 0.1.x 公开 server/client/maintenance 契约与静态校验 |
 | `packages/kernel` | 静态图、显式 UI 选择、私有 Cordis 作用域与独立维护入口加载 |
 | `packages/storage` | 唯一 SQLite 写连接、WAL、Drizzle、配置及插件作用域状态 |

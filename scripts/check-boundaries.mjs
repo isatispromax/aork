@@ -1,11 +1,14 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isDesktopOutput } from './desktop-outputs.mjs';
 const failures = [];
 async function walk(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
     // Installed dependencies are not project source; a package such as `highlight.js` would even read as one.
-    if (entry.isDirectory()) { if (entry.name !== 'node_modules') await walk(path); }
+    // The Desktop Shell's own output is not source either: it carries the Host's own distribution,
+    // and the Host imports what the Host imports.
+    if (entry.isDirectory()) { if (entry.name !== 'node_modules' && !isDesktopOutput(path)) await walk(path); }
     else if (/\.[cm]?[jt]sx?$/.test(path)) {
       const source = await readFile(path, 'utf8');
       const imports = [...source.matchAll(/(?:from\s*|import\s*\()(['"])([^'"]+)\1/g)].map(match => match[2]);
@@ -16,6 +19,9 @@ async function walk(directory) {
         if (path.startsWith('plugins/') && /@aork\/(kernel|storage|transport-http)|cordis|fastify|better-sqlite3|\.\.\/\.\.\/[^s]/.test(imported)) failures.push(`${path} imports private ${imported}`);
         if (path.startsWith('plugins/') && imported.startsWith('drizzle-orm') && !/^plugins\/[^/]+\/src\/persistence\//.test(path)) failures.push(`${path} imports server-only query compiler ${imported}`);
         if (path.startsWith('apps/web/') && /@aork\/sdk\/server|node:|packages\/(storage|kernel)|plugins\//.test(imported)) failures.push(`${path} imports server implementation ${imported}`);
+        // The Desktop Shell wraps the Host's web UI over HTTP; it holds no business interface and
+        // reaches no Host or plugin implementation. It must not grow one by importing it.
+        if (path.startsWith('apps/desktop/') && /plugins\/|@aork\/(kernel|storage|transport-http)|packages\/(storage|kernel)|cordis|fastify|drizzle|better-sqlite3|fs-ext/.test(imported)) failures.push(`${path} imports Host or plugin implementation ${imported}`);
       }
     }
   }

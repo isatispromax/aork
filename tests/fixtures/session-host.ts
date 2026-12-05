@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { fixtureArchive } from './fixture-build-cache.js';
 import type { Bootstrap, DistributionProfile } from '@aork/sdk';
 
 /** The switch file that turns on the optional test Providers ('Controlled Plain Agent' and
@@ -69,15 +70,35 @@ export async function sessionHost(replacement: boolean | 'turns' | 'recovery' | 
   const options = { dataDir: join(directory, 'data'), distributionDir, port: 0, insecureLoopback: true };
   const profileFile = join(directory, 'profile.json'); await writeFile(profileFile, JSON.stringify(profile));
   if (replacement) {
+    const fixture = replacement === 'recovery' ? 'tests/fixtures/recovery-view' : replacement === 'turns' ? 'tests/fixtures/turn-view' : replacement === 'artifacts' ? 'tests/fixtures/artifacts-view' : 'tests/fixtures/session-view';
     const archive = join(directory, `${replacement === 'recovery' ? 'independent-recovery-view' : replacement === 'turns' ? 'independent-turn-view' : replacement === 'artifacts' ? 'independent-artifacts-view' : 'independent-session-view'}.aork-plugin`);
-    await promisify(execFile)(process.execPath, ['scripts/plugin-build.mjs', '--dir', replacement === 'recovery' ? 'tests/fixtures/recovery-view' : replacement === 'turns' ? 'tests/fixtures/turn-view' : replacement === 'artifacts' ? 'tests/fixtures/artifacts-view' : 'tests/fixtures/session-view', '--out', archive]);
+    await writeFile(archive, await fixtureArchive(fixture));
     await promisify(execFile)(process.execPath, ['dist/server/main.mjs', 'plugin', 'install', archive, '--data-dir', options.dataDir, '--distribution-dir', distributionDir, '--profile', profileFile]);
-  } else await promisify(execFile)(process.execPath, ['dist/server/main.mjs', 'profile', 'apply', profileFile, '--data-dir', options.dataDir, '--distribution-dir', distributionDir]);
+  } else {
+    // A never-started instance applies initial-profile.json itself at startup (apps/server/src/host.ts
+    // reads it when no profile is persisted yet), so the extra `profile apply` process performed
+    // exactly this write at the cost of a full Node start per sessionHost(). The CLI keeps its own
+    // coverage in the plugin-install/plugin-compatibility/plugin-lifecycle tests and in the
+    // crashAndRestart live-instance path below.
+    await mkdir(options.dataDir, { recursive: true });
+    await writeFile(join(options.dataDir, 'initial-profile.json'), JSON.stringify(profile));
+  }
   async function launch(port = 0) {
     const child = spawn(process.execPath, [...hostArguments,'dist/server/main.mjs', '--data-dir', options.dataDir, '--distribution-dir', distributionDir, '--port', String(port), '--insecure-loopback']);
     const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
-    const info = await new Promise<{ url: string; accessUrl: string }>((resolve, reject) => { let output = ''; let errors = ''; child.stdout.on('data', chunk => { output += String(chunk); const line = output.split('\n').find(line => line.includes('host.listening')); if (line) resolve(JSON.parse(line)); }); child.stderr.on('data', chunk => { errors += String(chunk); }); child.once('error', reject); child.once('exit', () => reject(new Error(`Host exited before startup: ${errors}`))); });
-    return { ...info, async crash(){child.kill('SIGKILL');await exited;}, async close() { child.kill('SIGTERM'); await exited; } };
+    const stdout: string[] = [];
+    // The Host may exit before a request reaches its standard input; the broken pipe is not the test's failure.
+    child.stdin?.on('error', () => {});
+    const info = await new Promise<{ url: string; accessUrl: string }>((resolve, reject) => { let output = ''; let errors = ''; child.stdout.on('data', chunk => { const text = String(chunk); stdout.push(text); output += text; const line = output.split('\n').find(line => line.includes('host.listening')); if (line) resolve(JSON.parse(line)); }); child.stderr.on('data', chunk => { errors += String(chunk); }); child.once('error', reject); child.once('exit', () => reject(new Error(`Host exited before startup: ${errors}`))); });
+    return { ...info, stdout, async crash(){child.kill('SIGKILL');await exited;}, async close() { child.kill('SIGTERM'); await exited; },
+      /** The explicit shutdown channel: one line on the Host's standard input, without an external signal. */
+      async requestShutdown(options: { text?: string; end?: boolean } = {}) {
+        const text = options.text ?? 'shutdown\n';
+        if (options.end) child.stdin!.end(text); else child.stdin!.write(text);
+        await exited; return child.exitCode;
+      },
+      /** An external signal, for the comparison the channel must not change. */
+      async signal(name: NodeJS.Signals) { child.kill(name); await exited; return child.exitCode; } };
   }
   let host = await launch();
   const exchange = await fetch(host.accessUrl!, { redirect: 'manual' });

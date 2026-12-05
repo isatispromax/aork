@@ -23,6 +23,7 @@
     "providers": []
   },
   "optionalRequires": [
-    "aork.execution.writers@1"
+    "aork.execution.writers@1",
+    "aork.agent.launch-overrides@1"
   ]
 }

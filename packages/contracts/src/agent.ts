@@ -6,8 +6,12 @@ export const AGENT_PROFILES_SERVICE = 'aork.agent.profiles@1';
 export const CREDENTIAL_BROKER = 'aork.agent.credentials@1';
 export const LAUNCH_ENVIRONMENT = 'aork.agent.launch-environment@1';
 /** Provider-controllable launch environment names. Runtime base names (PATH,
- * LANG, LC_ALL, TMPDIR) are reserved and can never come from a Provider. */
-export const PROVIDER_LAUNCH_ENVIRONMENT_NAMES = ['HOME', 'CLAUDE_CONFIG_DIR', 'CLAUDE_AGENT_ACP_PROTOCOL', 'ANTHROPIC_API_KEY', 'NO_BROWSER', 'CODEX_HOME', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'] as const;
+ * LANG, LC_ALL, TMPDIR) are reserved and can never come from a Provider. The
+ * ANTHROPIC_* base-URL/auth/model names plus OPENAI_BASE_URL,
+ * GOOGLE_GEMINI_BASE_URL and GEMINI_MODEL carry provider and model selection to
+ * Agents driven through a workspace-scoped local proxy (launch overrides) as
+ * well as directly. */
+export const PROVIDER_LAUNCH_ENVIRONMENT_NAMES = ['HOME', 'CLAUDE_CONFIG_DIR', 'CLAUDE_AGENT_ACP_PROTOCOL', 'ANTHROPIC_API_KEY', 'NO_BROWSER', 'CODEX_HOME', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_SMALL_FAST_MODEL', 'OPENAI_BASE_URL', 'GOOGLE_GEMINI_BASE_URL', 'GEMINI_MODEL'] as const;
 /** Host environment names the Runtime may pass from the server account's resolved login shell to a
  * managed Agent. No Provider declares them; a Provider plan still overrides any of these names. */
 export const HOST_LAUNCH_ENVIRONMENT_NAMES = ['HOME', 'PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'USER', 'LOGNAME', 'SHELL', 'TERM', 'COLORTERM', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME'] as const;
@@ -142,4 +146,26 @@ export interface LaunchEnvironmentGrant { readonly environmentNames: readonly st
 export interface LaunchEnvironmentService {
   bind(snapshot: AgentLaunchSnapshot, run: Readonly<{runId:string;generation:number;hostEpoch:string}>): LaunchEnvironmentGrant;
   consume(grant: LaunchEnvironmentGrant, apply: (environment: Readonly<Record<string,string>>) => void): void;
+}
+
+/** Workspace-scoped launch environment overrides, provided by an enabled Plugin on top of the
+ * assembled Provider plan. Synchronous: consumed inside the Runtime's spawn callback, where
+ * values live only in memory — never persisted, never serialized into facts or receipts.
+ * Resolutions are last-writer-wins over the Provider plan (see mergeLaunchOverrides) and
+ * must fail closed on their own unavailability. */
+export const LAUNCH_OVERRIDES = 'aork.agent.launch-overrides@1';
+export interface LaunchEnvironmentOverrides {
+  resolveOverrides(input: { readonly workspaceId: string; readonly providerId: string; readonly profileId: string; readonly authentication: AuthenticationMethod }): Readonly<Record<string, string>>;
+}
+/** Merges launch-environment overrides on top of an assembled environment, last-writer-wins
+ * (overrides > Provider plan > host). A name outside PROVIDER_LAUNCH_ENVIRONMENT_NAMES throws:
+ * overrides owners are trusted Plugin code, so a foreign name is a defect, never silently
+ * dropped. Host-reserved Runtime base names stay unreachable because they are not on the list. */
+export function mergeLaunchOverrides(base: Readonly<Record<string, string>>, overrides: Readonly<Record<string, string>>): Record<string, string> {
+  const merged: Record<string, string> = { ...base };
+  for (const [name, value] of Object.entries(overrides)) {
+    if (!(PROVIDER_LAUNCH_ENVIRONMENT_NAMES as readonly string[]).includes(name)) throw new Error(`Launch override name ${name} is outside the provider whitelist`);
+    merged[name] = value;
+  }
+  return merged;
 }

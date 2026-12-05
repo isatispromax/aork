@@ -17,8 +17,8 @@ import { RUNNER_SERVICE, RUNNER_INSPECTION } from '@aork/contracts/runner';
 import type { LocalRunner, ManagedProcess, RecordedProcessInspection } from '@aork/contracts/runner';
 import { WORKSPACE_SERVICE } from '@aork/contracts/workspace';
 import type { WorkspaceService } from '@aork/contracts/workspace';
-import { AGENT_PROFILES_SERVICE, HOST_LAUNCH_ENVIRONMENT_NAMES, LAUNCH_ENVIRONMENT } from '@aork/contracts/agent';
-import type { AgentProfilesService, LaunchEnvironmentGrant, LaunchEnvironmentService } from '@aork/contracts/agent';
+import { AGENT_PROFILES_SERVICE, HOST_LAUNCH_ENVIRONMENT_NAMES, LAUNCH_ENVIRONMENT, LAUNCH_OVERRIDES, mergeLaunchOverrides } from '@aork/contracts/agent';
+import type { AgentProfilesService, LaunchEnvironmentGrant, LaunchEnvironmentOverrides, LaunchEnvironmentService } from '@aork/contracts/agent';
 import { ACP_RUNTIME, runtimeFactSchema, runSchema } from '@aork/contracts/runtime';
 import type { AcpRuntime, RuntimeRun } from '@aork/contracts/runtime';
 import { boundedIngress } from './ingress.js';
@@ -53,6 +53,11 @@ export function activate(context:ServerPluginContext){
   let launchEnvironment:LaunchEnvironmentService=context.service<LaunchEnvironmentService>(LAUNCH_ENVIRONMENT);
   let launchEnvironmentGraph=context.owner.pluginGraphHash;
   const currentLaunchEnvironment=()=>{const graph=context.owner.pluginGraphHash;if(graph!==launchEnvironmentGraph){launchEnvironment=context.service<LaunchEnvironmentService>(LAUNCH_ENVIRONMENT);launchEnvironmentGraph=graph;}return launchEnvironment;};
+  // Workspace-scoped provider bindings (agent-proxy), rebound per graph generation like the
+  // launch-environment facade. Absent entirely while the overrides owner is disabled; the
+  // manifest declares the optional dependency, so service() never hits SERVICE_UNDECLARED.
+  let launchOverrides:LaunchEnvironmentOverrides|undefined;let launchOverridesGraph=context.owner.pluginGraphHash;
+  const currentLaunchOverrides=()=>{const owner=context.owner.serviceOwners[LAUNCH_OVERRIDES];if(!owner)return undefined;if(!launchOverrides||launchOverridesGraph!==context.owner.pluginGraphHash){launchOverrides=context.service<LaunchEnvironmentOverrides>(LAUNCH_OVERRIDES);launchOverridesGraph=context.owner.pluginGraphHash;}return launchOverrides;};
   const authorities=new Map<string,WorkspaceRunAuthority>();
   const selectedSessions=(consumer:OwnerDescriptor,owner:OwnerDescriptor)=>{context.verifyOwner(consumer);context.verifyOwner(owner);const selected=context.owner.serviceOwners['aork.sessions@1'];if(consumer.pluginId!==owner.pluginId||consumer.version!==owner.version||consumer.hostEpoch!==owner.hostEpoch||consumer.pluginId!==selected?.pluginId||consumer.version!==selected.version)throw new AorkError('RUN_OWNER_INVALID','Only the actual selected Session lifecycle consumer may mutate a Run',403);};
   const selectedInteractions=(consumer:OwnerDescriptor,owner:OwnerDescriptor)=>{context.verifyOwner(consumer);context.verifyOwner(owner);const selected=context.owner.serviceOwners['aork.interactions@1'];if(consumer.pluginId!==owner.pluginId||consumer.version!==owner.version||consumer.hostEpoch!==owner.hostEpoch||consumer.pluginId!==selected?.pluginId||consumer.version!==selected.version)throw new AorkError('RUN_OWNER_INVALID','Only the actual selected Interactions consumer may respond',403);};
@@ -150,6 +155,13 @@ export function activate(context:ServerPluginContext){
       // assembled values and any credential live only inside this callback scope.
       currentLaunchEnvironment().consume(held.grant,providerEnvironment=>{
         for(const[name,value]of Object.entries(providerEnvironment))environment[name]=value;
+        // Workspace-scoped overrides merge after the Provider plan, last-writer-wins: a route
+        // binding's proxy placeholder must overwrite the real credential the plan injected, so
+        // no secret reaches the loopback proxy through the child environment. Every name is
+        // validated against the provider whitelist; a missing facade (owner disabled) skips, a
+        // resolution throw fails the Run closed through the Profiles owner's consume boundary.
+        const overrides=currentLaunchOverrides();
+        if(overrides)for(const[name,value]of Object.entries(mergeLaunchOverrides(environment,overrides.resolveOverrides({workspaceId:op.launch.workspace.id,providerId:op.launch.agent.profile.providerId,profileId:op.launch.agent.profile.id,authentication:op.launch.agent.profile.authentication}))))environment[name]=value;
         environmentNames=[...Object.keys(environment).sort(),...(process.platform==='darwin'?['__CF_USER_TEXT_ENCODING']:[])].sort();
         spawned.process=runner.spawn(context.owner,{executable:op.launch.agent.launch.executable,arguments:op.launch.agent.launch.arguments,cwd:op.launch.workspace.directory,environment},{changed(state){context.transactions.run(tx=>{const current=repository.get(op.launch.run.runId,tx);if(!current?.writers)throw new AorkError('RUN_WRITER_COVERAGE_MISSING','Managed work requires durable writer coverage',409);repository.update(tx,{...current,writers:{...current.writers,registeredWork:state}});});}});
       });

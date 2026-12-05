@@ -1,6 +1,10 @@
 node_modules/
 dist/
+dist.previous/
 .aork/
+apps/desktop/resources/runtime/
+apps/desktop/.package/
+apps/desktop/release/
 playwright-report/
 test-results/
 *.tsbuildinfo

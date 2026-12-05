@@ -1,20 +1,143 @@
 import { SHARED_CLIENT_IMPORTS } from '../packages/sdk/src/shared.ts';
 import { build as esbuild } from 'esbuild';
 import { build as viteBuild } from 'vite';
-import { mkdir, writeFile, readFile, rm, cp, rename } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, rm, cp, rename, readdir, open } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { resolve, basename, dirname, relative } from 'node:path';
-import { release as osRelease } from 'node:os';
+import { resolve, basename, dirname, relative, join } from 'node:path';
+import { release as osRelease, availableParallelism } from 'node:os';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { isDesktopOutput } from './desktop-outputs.mjs';
 
 if (process.versions.node !== '24.22.3') throw new Error('Build requires Node 24; see .node-version');
 const root = process.cwd();
 // The build assembles a sibling directory and swaps it in at the end: a concurrent test or Host
 // never observes a missing or half-written dist, and a failed build leaves the previous one standing.
 const out = resolve(root, 'dist.next');
-await rm(out, { recursive: true, force: true });
-await mkdir(resolve(out, 'runtime'), { recursive: true });
+const distribution = resolve(root, 'dist');
+
+// Incremental plumbing: `--if-needed` skips the build only when every input byte matches the run
+// that produced the current dist — all sources under apps/packages/plugins/profiles, the build
+// script and the SDK shared-import list it reads, the root manifest, the lockfile, the Node
+// version — and the recorded output manifest still matches dist byte for byte, so an externally
+// edited or truncated dist is never treated as fresh. `pnpm build` (no flag) always performs the
+// full build; `--force` or AORK_FORCE_BUILD=1 overrides a skip.
+const FINGERPRINT_VERSION = 1;
+const INPUT_ROOTS = ['apps', 'packages', 'plugins', 'profiles'];
+const INPUT_FILES = ['package.json', 'pnpm-lock.yaml', 'scripts/build.mjs', 'scripts/desktop-outputs.mjs', 'packages/sdk/src/shared.ts'];
+const FORCE = process.argv.includes('--force') || process.env.AORK_FORCE_BUILD === '1';
+const IF_NEEDED = process.argv.includes('--if-needed');
+
+const PLUGINS = ['auth-single-user', 'workbench', 'workspace', 'plugin-diagnostics', 'plugin-management', 'agent-profiles', 'runner-local', 'runtime-acp', 'providers-acp', 'interactions', 'tools', 'workspace-tools', 'sessions', 'artifacts', 'browser', 'preview', 'terminal', 'agent-proxy'];
+
+// A `pnpm dev` loop, a `pnpm test` and a manual build can all fire at once; they must not assemble
+// or swap dist.next concurrently, or one builder's `rm(dist.next)` deletes another's half-written
+// plugins and a partial dist gets published. The lock file names its holder's pid, so a lock left
+// behind by a killed build is stolen instead of blocking forever.
+const buildLockPath = resolve(root, '.aork/build.lock');
+async function withBuildLock(run) {
+  await mkdir(dirname(buildLockPath), { recursive: true });
+  const deadline = Date.now() + 120_000;
+  for (;;) {
+    let handle;
+    try { handle = await open(buildLockPath, 'wx'); }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      let holder = 0;
+      try { holder = JSON.parse(await readFile(buildLockPath, 'utf8')).pid ?? 0; } catch {}
+      const alive = holder > 0 && await new Promise(resolve => { try { process.kill(holder, 0); resolve(true); } catch (signal) { resolve(signal?.code === 'EPERM'); } });
+      if (alive && Date.now() < deadline) { await delay(150); continue; }
+      await rm(buildLockPath, { force: true });
+      continue;
+    }
+    try { await handle.writeFile(JSON.stringify({ pid: process.pid, startedAt: Date.now() })); } finally { await handle.close(); }
+    break;
+  }
+  try { return await run(); } finally { await rm(buildLockPath, { force: true }); }
+}
+
+const hashFile = async path => createHash('sha256').update(await readFile(path)).digest();
+
+async function sourceFingerprint() {
+  const entries = [];
+  async function walk(directory, prefix) {
+    for (const entry of (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name === 'node_modules') continue;
+      const full = join(directory, entry.name);
+      const child = `${prefix}${entry.name}/`;
+      if (entry.isDirectory()) {
+        // The Desktop Shell's own output is not a Host input: the Host's distribution does not
+        // contain it. Leaving it in the fingerprint would make the recorded fingerprint depend on
+        // whether somebody had packaged the desktop.
+        if (isDesktopOutput(child)) continue;
+        await walk(full, child);
+      }
+      else if (entry.isFile()) entries.push([`${prefix}${entry.name}`, full]);
+    }
+  }
+  for (const item of INPUT_ROOTS) await walk(resolve(root, item), `${item}/`);
+  for (const item of INPUT_FILES) entries.push([item, resolve(root, item)]);
+  entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const hash = createHash('sha256');
+  hash.update(`fingerprints-v${FINGERPRINT_VERSION}\nnode:${process.versions.node}\n`);
+  for (const [name, path] of entries) { hash.update(name); hash.update('\0'); hash.update(await hashFile(path)); }
+  return hash.digest('hex');
+}
+
+async function outputManifest(directory) {
+  const outputs = {};
+  async function walk(dir, prefix) {
+    for (const entry of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) await walk(full, `${prefix}${entry.name}/`);
+      else if (entry.isFile() && entry.name !== '.build-fingerprint') outputs[`${prefix}${entry.name}`] = (await hashFile(full)).toString('hex');
+    }
+  }
+  await walk(directory, '');
+  return outputs;
+}
+
+async function distributionIsFresh(inputHash) {
+  try {
+    const recorded = JSON.parse(await readFile(resolve(distribution, '.build-fingerprint'), 'utf8'));
+    if (recorded?.version !== FINGERPRINT_VERSION || recorded?.input !== inputHash) return false;
+    const outputs = await outputManifest(distribution);
+    const expected = recorded.outputs ?? {};
+    const names = Object.keys(outputs);
+    if (names.length !== Object.keys(expected).length) return false;
+    // Completeness: every built-in plugin's manifest and server bundle plus the well-known
+    // entrypoints must be present, so a dist that lost entries to an interrupted or racing build
+    // can never be accepted as fresh even if its own fingerprint file claims otherwise.
+    for (const id of PLUGINS) {
+      const manifest = JSON.parse(await readFile(resolve(root, 'plugins', id, 'aork.plugin.json'), 'utf8'));
+      const prefix = `plugins/${id}/${manifest.version}/`;
+      if (!(prefix + 'aork.plugin.json' in outputs) || !(prefix + manifest.server in outputs)) return false;
+    }
+    for (const required of ['compatibility.json', 'server/main.mjs', 'web/index.html', 'runtime/import-map.json', 'profiles/personal-server.json']) if (!(required in outputs)) return false;
+    return names.every(name => expected[name] === outputs[name]);
+  } catch { return false; }
+}
+
+// Bounded parallelism: each esbuild/Vite call runs its own native build service, so overlapping
+// the runtime, the seventeen plugins, the Host server and the web build uses the real cores
+// while the per-plugin validation order stays exactly as before.
+async function pooled(items, limit, run) {
+  const lanes = [];
+  let index = 0;
+  let failure;
+  const lane = async () => {
+    while (index < items.length && failure === undefined) {
+      const item = items[index++];
+      try { await run(item); } catch (error) { failure ??= error; }
+    }
+  };
+  const concurrency = Math.max(1, Math.min(limit, items.length));
+  for (let slot = 0; slot < concurrency; slot++) lanes.push(lane());
+  await Promise.all(lanes);
+  if (failure !== undefined) throw failure;
+}
+
 const shared = [...SHARED_CLIENT_IMPORTS];
 const imports = {};
 const sharedRequire = createRequire(pathToFileURL(resolve(root, 'apps/web/package.json')));
@@ -32,47 +155,60 @@ const runtimeEntries = new Map([
   ['@aork/ui', "export * from '@aork/ui'"],
 ]);
 // One split build owns every shared dependency, so React has exactly one module identity.
-const runtimeBuild = await esbuild({
-  entryPoints: Object.fromEntries([...runtimeEntries.keys()].map(name => [name.replaceAll(/[^a-z0-9]/g, '-'), `aork-runtime:${name}`])),
-  outdir: resolve(out, 'runtime'), bundle: true, splitting: true, format: 'esm', platform: 'browser', target: 'es2022',
-  jsx: 'automatic', minify: true, metafile: true, entryNames: '[name]-[hash]', chunkNames: 'shared-[hash]',
-  define: { 'process.env.NODE_ENV': '"production"' },
-  plugins: [{ name: 'shared-runtime-entries', setup(build) {
-    build.onResolve({ filter: /^aork-runtime:/ }, args => ({ path: args.path.slice('aork-runtime:'.length), namespace: 'runtime-entry' }));
-    build.onLoad({ filter: /.*/, namespace: 'runtime-entry' }, args => ({ contents: runtimeEntries.get(args.path), resolveDir: resolve(root, 'apps/web') }));
-  } }],
-});
-for (const [file, metadata] of Object.entries(runtimeBuild.metafile.outputs)) {
-  if (!metadata.entryPoint) continue;
-  const name = metadata.entryPoint.slice('runtime-entry:'.length);
-  imports[name] = `/runtime/${file.split('/').at(-1)}`;
+async function buildRuntime() {
+  const runtimeBuild = await esbuild({
+    entryPoints: Object.fromEntries([...runtimeEntries.keys()].map(name => [name.replaceAll(/[^a-z0-9]/g, '-'), `aork-runtime:${name}`])),
+    outdir: resolve(out, 'runtime'), bundle: true, splitting: true, format: 'esm', platform: 'browser', target: 'es2022',
+    jsx: 'automatic', minify: true, metafile: true, entryNames: '[name]-[hash]', chunkNames: 'shared-[hash]',
+    define: { 'process.env.NODE_ENV': '"production"' },
+    plugins: [{ name: 'shared-runtime-entries', setup(build) {
+      build.onResolve({ filter: /^aork-runtime:/ }, args => ({ path: args.path.slice('aork-runtime:'.length), namespace: 'runtime-entry' }));
+      build.onLoad({ filter: /.*/, namespace: 'runtime-entry' }, args => ({ contents: runtimeEntries.get(args.path), resolveDir: resolve(root, 'apps/web') }));
+    } }],
+  });
+  for (const [file, metadata] of Object.entries(runtimeBuild.metafile.outputs)) {
+    if (!metadata.entryPoint) continue;
+    const name = metadata.entryPoint.slice('runtime-entry:'.length);
+    imports[name] = `/runtime/${file.split('/').at(-1)}`;
+  }
+  await writeFile(resolve(out, 'runtime/import-map.json'), JSON.stringify({ imports }));
 }
-await writeFile(resolve(out, 'runtime/import-map.json'), JSON.stringify({ imports }));
-for (const id of ['auth-single-user', 'workbench', 'workspace', 'plugin-diagnostics', 'plugin-management', 'agent-profiles', 'runner-local', 'runtime-acp', 'providers-acp', 'interactions', 'tools', 'workspace-tools', 'sessions', 'artifacts', 'browser', 'preview', 'terminal']) {
+
+async function buildPlugin(id) {
   const directory = resolve(root, 'plugins', id);
   const manifest = JSON.parse(await readFile(resolve(directory, 'aork.plugin.json'), 'utf8'));
   const target = resolve(out, 'plugins', id, manifest.version);
   await mkdir(target, { recursive: true });
   await esbuild({ entryPoints: [resolve(directory, 'src/server.ts')], outfile: resolve(target, manifest.server), bundle: true, format: 'esm', platform: 'node', target: 'node24' });
-  for(const entry of manifest.executables??[]) await esbuild({entryPoints:[resolve(directory,'src',entry.replace(/\.m?js$/,'.ts'))],outfile:resolve(target,entry),bundle:true,format:'esm',platform:'node',target:'node24'});
+  for (const entry of manifest.executables ?? []) await esbuild({ entryPoints: [resolve(directory, 'src', entry.replace(/\.m?js$/, '.ts'))], outfile: resolve(target, entry), bundle: true, format: 'esm', platform: 'node', target: 'node24' });
   if (manifest.maintenance) await esbuild({ entryPoints: [resolve(directory, 'src/maintenance.ts')], outfile: resolve(target, manifest.maintenance), bundle: true, format: 'esm', platform: 'node', target: 'node24' });
   if (manifest.client) {
-  const clientBuild = await esbuild({ metafile: true, entryPoints: [resolve(directory, 'src/client.tsx')], outfile: resolve(target, manifest.client), bundle: true, format: 'esm', platform: 'browser', target: 'es2022', jsx: 'automatic', external: shared, minifyWhitespace: true, minifySyntax: true, minifyIdentifiers: false, plugins: [{ name: 'plugin-css-namespace', setup(build) {
-    build.onResolve({ filter: /\.module\.css$/ }, args => ({ path: `${id}-${createHash('sha256').update(relative(directory, resolve(args.resolveDir, args.path))).digest('hex').slice(0, 12)}-${basename(args.path)}`, namespace: 'plugin-css', pluginData: { file: resolve(args.resolveDir, args.path) } }));
-    build.onLoad({ filter: /.*/, namespace: 'plugin-css' }, async args => ({ contents: await readFile(args.pluginData.file, 'utf8'), loader: 'local-css' }));
-  } }] });
-  for (const output of Object.values(clientBuild.metafile.outputs)) for (const dependency of output.imports) {
-    if (dependency.external && !shared.includes(dependency.path)) throw new Error(`${id} imports unsupported shared entry ${dependency.path}`);
-  }
-  if (Object.keys(clientBuild.metafile.inputs).some(path => /drizzle-orm|plugins[\\/][^\\/]+[\\/]src[\\/]persistence[\\/]/.test(path))) throw new Error(`${id} bundled private server persistence into its client`);
-  if (Object.keys(clientBuild.metafile.inputs).some(path => /node_modules[\\/]react(?:-dom)?[\\/]/.test(path))) throw new Error(`${id} bundled a duplicate React runtime`);
+    const clientBuild = await esbuild({ metafile: true, entryPoints: [resolve(directory, 'src/client.tsx')], outfile: resolve(target, manifest.client), bundle: true, format: 'esm', platform: 'browser', target: 'es2022', jsx: 'automatic', external: shared, minifyWhitespace: true, minifySyntax: true, minifyIdentifiers: false, plugins: [{ name: 'plugin-css-namespace', setup(build) {
+      build.onResolve({ filter: /\.module\.css$/ }, args => ({ path: `${id}-${createHash('sha256').update(relative(directory, resolve(args.resolveDir, args.path))).digest('hex').slice(0, 12)}-${basename(args.path)}`, namespace: 'plugin-css', pluginData: { file: resolve(args.resolveDir, args.path) } }));
+      build.onLoad({ filter: /.*/, namespace: 'plugin-css' }, async args => ({ contents: await readFile(args.pluginData.file, 'utf8'), loader: 'local-css' }));
+    } }] });
+    for (const output of Object.values(clientBuild.metafile.outputs)) for (const dependency of output.imports) {
+      if (dependency.external && !shared.includes(dependency.path)) throw new Error(`${id} imports unsupported shared entry ${dependency.path}`);
+    }
+    if (Object.keys(clientBuild.metafile.inputs).some(path => /drizzle-orm|plugins[\\/][^\\/]+[\\/]src[\\/]persistence[\\/]/.test(path))) throw new Error(`${id} bundled private server persistence into its client`);
+    if (Object.keys(clientBuild.metafile.inputs).some(path => /node_modules[\\/]react(?:-dom)?[\\/]/.test(path))) throw new Error(`${id} bundled a duplicate React runtime`);
   }
   await cp(resolve(directory, 'aork.plugin.json'), resolve(target, 'aork.plugin.json'));
 }
-await mkdir(resolve(out, 'profiles'), { recursive: true });
-await cp(resolve(root, 'profiles/personal-server.json'), resolve(out, 'profiles/personal-server.json'));
-await esbuild({ entryPoints: [resolve(root, 'apps/server/src/main.ts')], outfile: resolve(out, 'server/main.mjs'), bundle: true, format: 'esm', platform: 'node', target: 'node24', external: ['better-sqlite3', 'fs-ext'], banner: { js: "import { createRequire as __aorkCreateRequire } from 'node:module'; const require = __aorkCreateRequire(import.meta.url);" } });
-await viteBuild({ configFile: false, root: resolve(root, 'apps/web'), build: { outDir: resolve(out, 'web'), emptyOutDir: true, target: 'es2022', rollupOptions: { external: shared } } });
+
+async function copyProfiles() {
+  await mkdir(resolve(out, 'profiles'), { recursive: true });
+  await cp(resolve(root, 'profiles/personal-server.json'), resolve(out, 'profiles/personal-server.json'));
+}
+
+async function buildServer() {
+  await esbuild({ entryPoints: [resolve(root, 'apps/server/src/main.ts')], outfile: resolve(out, 'server/main.mjs'), bundle: true, format: 'esm', platform: 'node', target: 'node24', external: ['better-sqlite3', 'fs-ext'], banner: { js: "import { createRequire as __aorkCreateRequire } from 'node:module'; const require = __aorkCreateRequire(import.meta.url);" } });
+}
+
+async function buildWeb() {
+  await viteBuild({ configFile: false, root: resolve(root, 'apps/web'), build: { outDir: resolve(out, 'web'), emptyOutDir: true, target: 'es2022', rollupOptions: { external: shared } } });
+}
+
 async function installedVersion(name, workspace) {
   const require = createRequire(pathToFileURL(resolve(root, workspace, 'package.json')));
   let directory = dirname(require.resolve(name));
@@ -82,9 +218,31 @@ async function installedVersion(name, workspace) {
   }
   throw new Error(`Cannot locate installed version of ${name}`);
 }
-const dependencyVersions = {};
-for (const [name, workspace] of [['@deepseek-ai/cordis', 'packages/kernel'], ['fastify', 'packages/transport-http'], ['react', 'apps/web'], ['react-dom', 'apps/web'], ['better-sqlite3', 'packages/storage'], ['drizzle-orm', 'packages/storage'], ['fs-ext', 'packages/storage'], ['zod', 'packages/sdk'], ['typescript', '.'], ['vite', '.'], ['vitest', '.'], ['@playwright/test', '.'], ['@agentclientprotocol/sdk','plugins/runtime-acp'],['@modelcontextprotocol/server','plugins/tools'],['acorn','packages/kernel']]) dependencyVersions[name] = await installedVersion(name, workspace);
-await writeFile(resolve(out, 'compatibility.json'), JSON.stringify({ node: process.versions.node, nodeAbi: process.versions.modules, platform: process.platform, architecture: process.arch, osRelease: osRelease(), sdk: '0.1.0', api: 1, dependencies: dependencyVersions, plugins: ['auth-single-user@0.1.0', 'workbench@0.1.0', 'workspace@0.1.0', 'plugin-diagnostics@0.1.0', 'plugin-management@0.1.0', 'agent-profiles@0.1.0', 'sessions@0.1.0', 'runner-local@0.1.0', 'runtime-acp@0.1.0', 'providers-acp@0.1.0', 'interactions@0.1.0', 'tools@0.1.0', 'workspace-tools@0.1.0', 'artifacts@0.1.0', 'browser@0.1.0', 'preview@0.1.0', 'terminal@0.1.0'], shared, lockfileSha256: createHash('sha256').update(await readFile(resolve(root, 'pnpm-lock.yaml'))).digest('hex') }, null, 2));
-await rm(resolve(root, 'dist'), { recursive: true, force: true });
-await rename(out, resolve(root, 'dist'));
-console.log('Built Host, browser bootstrap, shared runtime and default plugin ESM artifacts.');
+
+await withBuildLock(async () => {
+  const inputHash = await sourceFingerprint();
+  if (IF_NEEDED && !FORCE && await distributionIsFresh(inputHash)) {
+    console.log('dist already matches the current sources; skipping the full build.');
+    return;
+  }
+  await rm(out, { recursive: true, force: true });
+  await mkdir(resolve(out, 'runtime'), { recursive: true });
+  const tasks = [buildRuntime, ...PLUGINS.map(id => () => buildPlugin(id)), copyProfiles, buildServer, buildWeb];
+  await pooled(tasks, Math.min(8, availableParallelism()), task => task());
+  const dependencyVersions = {};
+  const DEPENDENCIES = [['@deepseek-ai/cordis', 'packages/kernel'], ['fastify', 'packages/transport-http'], ['react', 'apps/web'], ['react-dom', 'apps/web'], ['better-sqlite3', 'packages/storage'], ['drizzle-orm', 'packages/storage'], ['fs-ext', 'packages/storage'], ['zod', 'packages/sdk'], ['typescript', '.'], ['vite', '.'], ['vitest', '.'], ['@playwright/test', '.'], ['@agentclientprotocol/sdk', 'plugins/runtime-acp'], ['@modelcontextprotocol/server', 'plugins/tools'], ['acorn', 'packages/kernel']];
+  await Promise.all(DEPENDENCIES.map(async ([name, workspace]) => { dependencyVersions[name] = await installedVersion(name, workspace); }));
+  await writeFile(resolve(out, 'compatibility.json'), JSON.stringify({ node: process.versions.node, nodeAbi: process.versions.modules, platform: process.platform, architecture: process.arch, osRelease: osRelease(), sdk: '0.1.0', api: 1, dependencies: dependencyVersions, plugins: ['auth-single-user@0.1.0', 'workbench@0.1.0', 'workspace@0.1.0', 'plugin-diagnostics@0.1.0', 'plugin-management@0.1.0', 'agent-profiles@0.1.0', 'sessions@0.1.0', 'runner-local@0.1.0', 'runtime-acp@0.1.0', 'providers-acp@0.1.0', 'interactions@0.1.0', 'tools@0.1.0', 'workspace-tools@0.1.0', 'artifacts@0.1.0', 'browser@0.1.0', 'preview@0.1.0', 'terminal@0.1.0', 'agent-proxy@0.1.0'], shared, lockfileSha256: createHash('sha256').update(await readFile(resolve(root, 'pnpm-lock.yaml'))).digest('hex') }, null, 2));
+  const outputs = await outputManifest(out);
+  await writeFile(resolve(out, '.build-fingerprint'), JSON.stringify({ version: FINGERPRINT_VERSION, input: inputHash, outputs }));
+  // The final swap keeps dist continuously present as far as possible: move the old dist aside
+  // with one rename instead of a slow recursive delete, rename the new one in, and only then
+  // delete the previous tree. A failure putting the new tree in place restores the old one.
+  const previous = resolve(root, 'dist.previous');
+  await rm(previous, { recursive: true, force: true });
+  try { await rename(distribution, previous); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  try { await rename(out, distribution); }
+  catch (error) { await rename(previous, distribution).catch(() => {}); throw error; }
+  await rm(previous, { recursive: true, force: true });
+  console.log('Built Host, browser bootstrap, shared runtime and default plugin ESM artifacts.');
+});

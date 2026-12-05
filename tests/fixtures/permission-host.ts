@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionEnvironment, sessionHost } from './session-host.js';
+import { fixtureArchive } from './fixture-build-cache.js';
 import { waitUntil as waitPermission } from './wait-until.js';
 export { waitPermission };
 /** The normal path uses the actual default Session Detail. Replacement archives
@@ -13,7 +14,7 @@ export async function permissionHost(replacement:boolean|'cards'=false){if(!repl
   if(replacement==='cards')profile.ui.providers['aork.interactions.cards@1']='independent-permission-view:pending-cards';
   const archive=join(directory,'independent-permission-view.aork-plugin');const profileFile=join(directory,'permission-profile.json');
   await writeFile(profileFile,JSON.stringify(profile));
-  await promisify(execFile)(process.execPath,['scripts/plugin-build.mjs','--dir','tests/fixtures/permission-view','--out',archive]);
+  await writeFile(archive, await fixtureArchive('tests/fixtures/permission-view'));
   await promisify(execFile)(process.execPath,['dist/server/main.mjs','plugin','install',archive,'--data-dir',join(directory,'data'),'--distribution-dir',distributionDir,'--profile',profileFile]);
 });}
 export const permissionAgent=`import{createInterface}from'node:readline';import{appendFileSync,existsSync}from'node:fs';import{dirname,join}from'node:path';import{fileURLToPath}from'node:url';
