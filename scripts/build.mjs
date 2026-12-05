@@ -25,6 +25,17 @@ const distribution = resolve(root, 'dist');
 const FINGERPRINT_VERSION = 1;
 const INPUT_ROOTS = ['apps', 'packages', 'plugins', 'profiles'];
 const INPUT_FILES = ['package.json', 'pnpm-lock.yaml', 'scripts/build.mjs', 'packages/sdk/src/shared.ts'];
+// The Desktop Shell builds and packages beside the Host, and its output lands under apps/desktop.
+// None of it is a Host input: the Host's distribution does not contain it. Leaving it in the
+// fingerprint would make the Host's recorded fingerprint — and the compatibility record it writes
+// — depend on whether somebody had packaged the desktop, and every build would hash gigabytes of
+// packaged application for nothing.
+const OUTPUT_PREFIXES = [
+  'apps/desktop/dist/',
+  'apps/desktop/release/',
+  'apps/desktop/.package/',
+  'apps/desktop/resources/runtime/',
+];
 const FORCE = process.argv.includes('--force') || process.env.AORK_FORCE_BUILD === '1';
 const IF_NEEDED = process.argv.includes('--if-needed');
 
@@ -64,7 +75,11 @@ async function sourceFingerprint() {
     for (const entry of (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       if (entry.name === 'node_modules') continue;
       const full = join(directory, entry.name);
-      if (entry.isDirectory()) await walk(full, `${prefix}${entry.name}/`);
+      const child = `${prefix}${entry.name}/`;
+      if (entry.isDirectory()) {
+        if (OUTPUT_PREFIXES.some(output => child.startsWith(output))) continue;
+        await walk(full, child);
+      }
       else if (entry.isFile()) entries.push([`${prefix}${entry.name}`, full]);
     }
   }
