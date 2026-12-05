@@ -1,0 +1,44 @@
+# The Desktop Shell's packaging configuration. It describes one unsigned application: v1 ships a
+# locally installable package, and signing and notarization belong to a later ticket (ADR-0007).
+#
+# The resources are staged before the build — the runtime for the target platform, the Host
+# distribution and the native modules the Host needs — and the staging directory is named by the
+# build, so one configuration serves every target.
+appId: com.aork.desktop
+productName: Aork
+
+directories:
+  output: release
+
+# The application's own code: the bundled main process, its source map and the manifest. The one
+# runtime dependency it has is collected with them.
+files:
+  - dist/main.js
+  - dist/main.js.map
+  - package.json
+
+# The runtime, the Host distribution, the native modules and the tray mark sit beside the
+# application, not inside it: the Host runs the first three as ordinary files, and the runtime
+# has to stay executable. The staged tree lands in the resources as it is, because that is the
+# layout the shell resolves them from.
+extraResources:
+  - from: ${env.AORK_PACKAGE_STAGE}
+
+mac:
+  # A directory and a zip: a zip is what a user carries to another Mac, and a directory is what
+  # the acceptance inspects. A disk image needs macOS itself to be built.
+  target:
+    - target: dir
+    - target: zip
+  category: public.app-category.developer-tools
+  # v1 is unsigned: no identity is looked for, and nothing is notarized.
+  identity: null
+  notarize: false
+  hardenedRuntime: false
+
+linux:
+  target:
+    - target: dir
+  category: Development
+  synopsis: The Aork Desktop Shell
+  executableName: aork
