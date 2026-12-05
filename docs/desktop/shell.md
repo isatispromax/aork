@@ -1,6 +1,6 @@
 # 桌面外壳
 
-桌面外壳（Desktop Shell）是 Aork 的桌面客户端，`apps/desktop` 里是一个 Electron 应用。它把一个窗口指向某个 Host——自己启动的本机宿主（Local Host），或者用户另行部署的远程宿主（Remote Host）——加载该 Host 提供的插件 Web UI。
+桌面外壳（Desktop Shell）是 Aork 的桌面应用，`apps/desktop` 里是一个 Electron 应用。它把一个窗口指向某个 Host——自己启动的本机宿主（Local Host），或者用户另行部署的远程宿主（Remote Host）——加载该 Host 提供的插件 Web UI。
 
 外壳只提供原生外壳能力：窗口外壳、托盘常驻、系统通知、深链接、Host 切换与进程编排。它**不持有任何业务界面**，不新增 preload 桥，也不引入 IPC 契约；工作台的一切界面仍然全部由插件经公开契约提供（[ADR-0004](../../GLOSSARY.md)、[ADR-0007](../adr/0007-desktop-shell-wraps-plugin-web-ui.md)）。
 
@@ -26,6 +26,20 @@ cd apps/desktop && node scripts/ensure-electron-runtime.mjs && node scripts/buil
 
 打包后的应用双击即可运行：它自己启动本机宿主，打开工作台。
 
+## 打包
+
+```sh
+pnpm build                 # 宿主发行目录
+cd apps/desktop
+pnpm package:mac           # 或 pnpm package:linux
+```
+
+产出是一个**未签名**的应用包（`apps/desktop/release/`）：一个 `.app` 目录、一份 zip，以及一份 `package-manifest.json`，记着包里带了什么、运行时来自哪里。
+
+包必须在**目标平台**的机器上产出。宿主只有两个编译过的部件（`better-sqlite3` 与 `fs-ext`），它们是构建机编译的产物，`fs-ext` 没有官方预编译包也无法交叉编译——一份带着别处编译的原生模块的包在用户机器上第一次加载就失败。因此构建在目标平台与构建机不一致时直接失败并说明原因，而不是产出这样一份包。
+
+验收在真实构建产物上做：`pnpm test:artifact` 构建应用包，再在包上断言——资源布局、随包运行时的版本与摘要、两个原生模块能否由随包运行时经宿主自身的解析加载、以及打包后的应用能不能真的拉起宿主、显示工作台、退出时优雅停机。
+
 ## 远程宿主
 
 用户可以接入自己另行部署的远程宿主：填一次地址、粘贴一次启动链接，外壳就走宿主**既有**的 Token 交换路由（根路径上的 `GET /?token=…`），换回一张签名 Cookie。没有第二条授权路径——远程宿主与本机宿主走同一条路。
@@ -47,11 +61,23 @@ cd apps/desktop && node scripts/ensure-electron-runtime.mjs && node scripts/buil
 外壳有自己的数据目录，默认是 `~/.aork/desktop`，与命令行维护所用的数据目录分开，因此桌面端和 `pnpm aork …` 不会互相排斥。目录里有：
 
 - `logs/desktop-shell.log`——外壳自己的结构化日志。这是外壳唯一的观察缝：窗口状态、托盘、通知、深链接、宿主生命周期与更新检查都写在这里。
-- `shell/`——窗口状态与 Electron 的会话数据。签名 Cookie 由操作系统密钥设施加密后存在这里，凭证不落在明文文件里。
+- `shell/`——Electron 的会话数据。签名 Cookie 由操作系统密钥设施加密后存在这里，凭证不落在明文文件里。
 - `shell/hosts.json`——外壳记住的宿主：只有来源地址与名字，没有凭据。
+- `window-state.json`——窗口上次的大小、位置与缩放。
 - 宿主的数据目录本身。
 
 环境变量 `AORK_DESKTOP_DATA_DIR` 可以把数据目录指向别处，测试用它做隔离。
+
+## 从命令行维护
+
+外壳的数据目录和命令行维护所用的目录是分开的，但维护命令可以指向它：先从托盘退出应用（宿主因此停下并释放数据目录锁），再把同一个目录交给维护命令。
+
+```sh
+pnpm aork doctor --data-dir ~/.aork/desktop
+pnpm aork profile show --data-dir ~/.aork/desktop
+```
+
+一个数据实例只允许一个 Host 或维护命令取得它的锁，所以外壳的宿主还在跑的时候维护命令会被拒绝——这与命令行维护自己那份目录时的规矩一样。
 
 ## 退出语义
 
