@@ -130,6 +130,11 @@ test('the package carries the runtime, the Host distribution and the tray mark',
   }
   // The Electron version is the pinned one.
   expect(manifest.electron).toBe('44.11.5');
+  // The native modules are the Host's only compiled parts: a package that carries the wrong
+  // ones cannot start its Local Host. The build refuses to stage them for another platform, so
+  // they always match the package.
+  expect(manifest.nativeModules.platform).toBe(manifest.target.platform);
+  expect(manifest.nativeModules.architecture).toBe(manifest.target.architecture);
 });
 
 test('the packaged runtime is the locked Node and loads the Host native modules', () => {

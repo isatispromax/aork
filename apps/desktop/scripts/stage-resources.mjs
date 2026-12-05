@@ -120,6 +120,19 @@ export async function stageResources(options) {
   await stageDistribution(join(resources, 'aork'));
   const nativeModules = join(resources, 'aork', 'node_modules');
   await mkdir(nativeModules, { recursive: true });
+  // The native modules are compiled for the machine that built them, and they are the Host's
+  // only compiled parts. A package that carries the wrong ones cannot start its Local Host: it
+  // fails at the first load, on the user's machine, with an error that says nothing about the
+  // package. The build therefore refuses instead of shipping such an application. There is no
+  // prebuilt fs-ext for every platform and it cannot be cross-compiled, so a package for a
+  // platform other than this machine's has to be produced on that platform.
+  if (process.platform !== platform || process.arch !== architecture) {
+    throw new Error(
+      `The native modules are built for ${process.platform}-${process.arch}, and a package for `
+      + `${platform}-${architecture} needs them built for that platform. Produce this package on a `
+      + `${platform}-${architecture} machine.`,
+    );
+  }
   const closure = loadedNativeModules();
   for (const [name, directory] of closure) {
     await cp(directory, join(nativeModules, name), { recursive: true, dereference: true });
@@ -156,8 +169,9 @@ export async function stageResources(options) {
     },
     nativeModules: {
       directory: 'aork/node_modules',
-      // The native modules are build outputs: they are the ones the build machine compiled, and
-      // a package built for another platform says so here rather than failing at the first load.
+      // The native modules are build outputs, and the build only stages them for the platform it
+      // ran on: a package for another platform is refused before it is built, not annotated
+      // afterwards.
       platform: process.platform,
       architecture: process.arch,
       packages: [...closure.keys()].sort(),
