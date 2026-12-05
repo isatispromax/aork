@@ -582,16 +582,18 @@ test('the publish source the shell is configured with', () => {
   // Nothing configured: the updater has nothing to ask.
   expect(resolveUpdatePublishSource({})).toEqual({ kind: 'absent' });
   expect(resolveUpdatePublishSource({ feedUrl: '  ' })).toEqual({ kind: 'absent' });
-  expect(resolveUpdatePublishSource({ feedUrl: 'https://updates.example.com/feed.json', provider: 'github' })).toEqual({
+  expect(resolveUpdatePublishSource({ feedUrl: 'https://updates.example.com/feed.json' })).toEqual({
     kind: 'configured',
-    source: { provider: 'github', url: 'https://updates.example.com/feed.json' },
+    source: { provider: 'generic', url: 'https://updates.example.com/feed.json' },
   });
   // A feed that names the version to install is only reached over https, unless it sits on the
   // loopback interface, which a development feed does.
   expect(resolveUpdatePublishSource({ feedUrl: 'http://updates.example.com/feed.json' }).kind).toBe('invalid');
   expect(resolveUpdatePublishSource({ feedUrl: 'http://127.0.0.1:8080/feed.json' }).kind).toBe('configured');
-  // A provider the shell does not know is a mistake worth reporting.
+  // A provider the shell does not know is a mistake worth reporting. v1 reads one kind of feed:
+  // the others come with the publish source that brings their own reader.
   expect(resolveUpdatePublishSource({ feedUrl: 'https://updates.example.com/feed.json', provider: 'ftp' }).kind).toBe('invalid');
+  expect(resolveUpdatePublishSource({ feedUrl: 'https://updates.example.com/feed.json', provider: 'github' }).kind).toBe('invalid');
 });
 
 test('a feed address that carries a signature never reaches the log', async () => {

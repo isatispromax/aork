@@ -14,8 +14,10 @@ import type { ShellLog } from './log.js';
  * The signing work brings the publish source, and with it the standard updater's own reader
  * takes the place of the one below — the decisions above it stay as they are. */
 
-/** The kinds of feed a publish source can be. */
-export const UPDATE_PROVIDERS = ['generic', 'github', 's3', 'custom'] as const;
+/** The kinds of feed a publish source can be. v1 reads one: the shell's own minimal document.
+ * The signing work brings the publish source, and with it the kinds that have readers of their
+ * own — until then a kind the shell does not know is reported rather than guessed at. */
+export const UPDATE_PROVIDERS = ['generic'] as const;
 
 export type UpdateProvider = (typeof UPDATE_PROVIDERS)[number];
 
