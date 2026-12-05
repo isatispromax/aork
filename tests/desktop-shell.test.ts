@@ -9,6 +9,9 @@ import { structuredInputSchema } from '@aork/contracts/structured-input';
 import { parseSessionCookie, storeSessionCookie } from '../apps/desktop/src/access.js';
 import { resolveLocalHostDataDirectory } from '../apps/desktop/src/data-directory.js';
 import { createDesktopNotifier } from '../apps/desktop/src/desktop-notifier.js';
+import { deepLinkIn, parseDeepLink, resolveDeepLink } from '../apps/desktop/src/deep-link.js';
+import { createDeepLinkHandler } from '../apps/desktop/src/deep-link-handler.js';
+import type { DeepLinkFailureReport } from '../apps/desktop/src/deep-link-handler.js';
 import { localHostArguments, redactAccessUrl } from '../apps/desktop/src/local-host.js';
 import { createNotificationDecider, notificationFor, notificationText } from '../apps/desktop/src/notification.js';
 import { bundledRuntimePath, resolveHostRuntime, verifyHostRuntime } from '../apps/desktop/src/runtime.js';
@@ -344,4 +347,131 @@ test('clicking a notice opens the Session it belongs to', async () => {
   await vi.waitFor(() => { expect(fixture.notices).toHaveLength(1); });
   fixture.notices[0]?.click?.();
   expect(fixture.opened).toEqual([{ sessionId: 'session-1', workspaceId: 'workspace-1' }]);
+});
+
+// ===== 深链接 aork://（工单 05）=====
+
+test('a deep link names one target and nothing else', () => {
+  expect(parseDeepLink('aork://session/8f1c')).toEqual({ ok: true, fragment: 'session=8f1c' });
+});
+
+test('a deep link carries the other fragment keys the workbench understands', () => {
+  expect(parseDeepLink('aork://session/8f1c?workspace=ws-1&reply=act-2')).toEqual({
+    ok: true,
+    fragment: 'workspace=ws-1&session=8f1c&reply=act-2',
+  });
+});
+
+test('a file deep link keeps its path and its line', () => {
+  expect(parseDeepLink('aork://file/docs/readme.md?workspace=ws-1&line=12')).toEqual({
+    ok: true,
+    fragment: 'workspace=ws-1&file=docs%2Freadme.md&line=12',
+  });
+});
+
+test('an artifact deep link names the version it shows', () => {
+  expect(parseDeepLink('aork://artifact/art-1?workspace=ws-1&artifactVersion=v-2')).toEqual({
+    ok: true,
+    fragment: 'workspace=ws-1&artifact=art-1&artifactVersion=v-2',
+  });
+});
+
+test('a deep link that names a target the shell does not know is refused', () => {
+  expect(parseDeepLink('aork://colour/blue')).toMatchObject({ ok: false, reason: 'unknown-target' });
+});
+
+test('a malformed deep link is refused', () => {
+  expect(parseDeepLink('https://aork.example.com/session/8f1c')).toMatchObject({ ok: false, reason: 'not-a-link' });
+  expect(parseDeepLink('aork://session')).toMatchObject({ ok: false, reason: 'malformed' });
+  expect(parseDeepLink('aork://session/%zz')).toMatchObject({ ok: false, reason: 'malformed' });
+  expect(parseDeepLink('aork://session/8f1c#workspace=ws-1')).toMatchObject({ ok: false, reason: 'malformed' });
+});
+
+test('a deep link that names a fragment key the workbench does not know is refused', () => {
+  expect(parseDeepLink('aork://session/8f1c?colour=blue')).toMatchObject({ ok: false, reason: 'unknown-key' });
+});
+
+test('a fragment key the workbench cannot use is refused', () => {
+  expect(parseDeepLink('aork://session/8f1c?workspace=')).toMatchObject({ ok: false, reason: 'invalid-value' });
+  expect(parseDeepLink('aork://file/notes.md?line=first')).toMatchObject({ ok: false, reason: 'invalid-value' });
+  expect(parseDeepLink('aork://session/8f1c?session=other')).toMatchObject({ ok: false, reason: 'duplicate-key' });
+});
+
+test('a deep link resolves against the host the shell is connected to', () => {
+  expect(resolveDeepLink('aork://session/8f1c', 'http://127.0.0.1:41895/')).toEqual({
+    ok: true,
+    url: 'http://127.0.0.1:41895/#session=8f1c',
+    fragment: 'session=8f1c',
+  });
+});
+
+test('a deep link resolves against any host the shell points at', () => {
+  expect(resolveDeepLink('aork://session/8f1c', 'https://aork.example.com/base/')).toEqual({
+    ok: true,
+    url: 'https://aork.example.com/base/#session=8f1c',
+    fragment: 'session=8f1c',
+  });
+});
+
+test('the deep link is found among the arguments the application was started with', () => {
+  expect(deepLinkIn(['/usr/bin/aork', '--flag', 'aork://session/8f1c'])).toBe('aork://session/8f1c');
+  expect(deepLinkIn(['/usr/bin/aork', '--flag'])).toBeUndefined();
+});
+
+test('a deep link that arrives before the shell is ready waits for it', async () => {
+  const opened: string[] = [];
+  const handler = createDeepLinkHandler({
+    log: { file: 'test', write: () => {} },
+    hostUrl: () => 'http://127.0.0.1:41895/',
+    window: () => ({
+      isDestroyed: () => false,
+      show: () => {},
+      focus: () => {},
+      navigate: async (url: string) => { opened.push(url); },
+    }),
+    onFailure: () => { throw new Error('the deep link should have been honoured'); },
+  });
+  const waiting = handler.handle('aork://session/8f1c', 'launch');
+  expect(opened).toEqual([]);
+  await handler.ready();
+  await waiting;
+  expect(opened).toEqual(['http://127.0.0.1:41895/#session=8f1c']);
+});
+
+test('a deep link that cannot be honoured fails loudly instead of doing nothing', async () => {
+  const failures: DeepLinkFailureReport[] = [];
+  const opened: string[] = [];
+  const handler = createDeepLinkHandler({
+    log: { file: 'test', write: () => {} },
+    hostUrl: () => 'http://127.0.0.1:41895/',
+    window: () => ({
+      isDestroyed: () => false,
+      show: () => {},
+      focus: () => {},
+      navigate: async (url: string) => { opened.push(url); },
+    }),
+    onFailure: report => { failures.push(report); },
+  });
+  await handler.ready();
+  await handler.handle('aork://colour/blue', 'open-url');
+  expect(failures).toMatchObject([{ reason: 'unknown-target', source: 'open-url' }]);
+  expect(opened).toEqual([]);
+});
+
+test('a host that cannot be reached fails loudly instead of doing nothing', async () => {
+  const failures: DeepLinkFailureReport[] = [];
+  const handler = createDeepLinkHandler({
+    log: { file: 'test', write: () => {} },
+    hostUrl: () => 'http://127.0.0.1:41895/',
+    window: () => ({
+      isDestroyed: () => false,
+      show: () => {},
+      focus: () => {},
+      navigate: async () => { throw new Error('ERR_CONNECTION_REFUSED'); },
+    }),
+    onFailure: report => { failures.push(report); },
+  });
+  await handler.ready();
+  await handler.handle('aork://session/8f1c', 'second-instance');
+  expect(failures).toMatchObject([{ reason: 'host-unreachable', source: 'second-instance' }]);
 });

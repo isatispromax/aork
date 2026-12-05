@@ -1,4 +1,4 @@
-import { app, nativeTheme, Notification, screen, session } from 'electron';
+import { app, dialog, nativeTheme, Notification, screen, session } from 'electron';
 import type { BrowserWindow } from 'electron';
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -6,6 +6,9 @@ import { exchangeAccessToken, storeSessionCookie } from './access.js';
 import { readRuntimeRecord } from './bundled-runtime.js';
 import { resolveLocalHostDataDirectory } from './data-directory.js';
 import { createDesktopNotifier } from './desktop-notifier.js';
+import { DEEP_LINK_SCHEME, deepLinkIn } from './deep-link.js';
+import { createDeepLinkHandler } from './deep-link-handler.js';
+import { workbenchWindow } from './deep-link-window.js';
 import { createEventStreamClient } from './event-stream.js';
 import type { EventStreamClient } from './event-stream.js';
 import { startLocalHost } from './local-host.js';
@@ -94,6 +97,69 @@ if (!ownsTheLock) {
   // tray to come back to.
   app.on('window-all-closed', () => app.quit());
 }
+
+// ===== 深链接 aork://（工单 05）=====
+// 深链接只在外壳这一层解析：服务器从来看不到它。外壳把它变成目标宿主 URL 上的一个片段——工作台
+// 已经理解的那几个键。目标宿主是参数：现在是外壳自己拉起的本机 Host，工单 06 之后是用户选中的
+// 那个 Host，深链接的落点不变。
+const deepLinks = createDeepLinkHandler({
+  log,
+  hostUrl: () => host?.url,
+  window: () => (window && !window.isDestroyed() ? workbenchWindow(window) : undefined),
+  onFailure: report => {
+    // The failure has to be visible: the log keeps the record, the window comes to the front and
+    // the screen says what went wrong.
+    if (window && !window.isDestroyed()) {
+      window.show();
+      window.focus();
+    }
+    const notice = { type: 'error' as const, title: '深链接打不开', message: report.detail, detail: report.link };
+    try {
+      const shown = window && !window.isDestroyed()
+        ? dialog.showMessageBox(window, notice)
+        : dialog.showMessageBox(notice);
+      void shown.catch(() => {});
+    } catch {
+      // The screen cannot say it: the log keeps the record.
+    }
+  },
+});
+
+// The protocol registration: a packaged application is taken over by the system's default handler,
+// a development run brings its own entry.
+const developmentEntry = process.argv[1];
+if (process.defaultApp && developmentEntry) {
+  app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME, process.execPath, [resolve(developmentEntry)]);
+} else {
+  app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME);
+}
+
+// macOS hands a deep link over through the open-url event; Linux and Windows hand it over in the
+// arguments of the second copy of the application.
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  void deepLinks.handle(url, 'open-url');
+});
+app.on('second-instance', (_event, argv) => {
+  const link = deepLinkIn(argv);
+  if (link) void deepLinks.handle(link, 'second-instance');
+});
+
+// The application was started by a deep link: the link is in its own arguments.
+if (ownsTheLock) {
+  const launchLink = deepLinkIn(process.argv);
+  if (launchLink) void deepLinks.handle(launchLink, 'launch');
+}
+
+// The workbench has loaded: the deep link that waited for it is honoured now.
+app.on('browser-window-created', (_event, created) => {
+  const settle = () => { void deepLinks.ready(); };
+  created.webContents.once('did-finish-load', settle);
+  created.webContents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => {
+    if (isMainFrame) settle();
+  });
+});
+// ===== 工单 05 结束 =====
 
 async function bootstrap() {
   const distributionDir = resolveDistributionDirectory();
