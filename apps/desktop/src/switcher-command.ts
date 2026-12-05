@@ -1,18 +1,20 @@
-/** 切换器页面与外壳之间的话。
+/** What the switcher page says to the shell.
  *
- * 页面是外壳自己的页面：它把用户的选择变成一次导航，外壳在主进程里接住这次导航。这里没有
- * preload 桥，也没有 IPC 契约——工作台那一侧什么都不知道，外壳也不碰工作台的界面。 */
+ * The page is the shell's own page: it turns the user's choice into a navigation, which the shell
+ * catches in the main process. There is no preload bridge here and no IPC contract — the
+ * workbench side knows nothing about it, and the shell does not touch the workbench's interface. */
 
 import { fileURLToPath } from 'node:url';
 
-/** 切换器能请外壳做的事。 */
+/** What the switcher can ask the shell to do. */
 export type SwitcherCommand =
   | { action: 'switch'; origin: string }
   | { action: 'connect'; address: string; link: string }
   | { action: 'signout'; origin: string }
   | { action: 'forget'; origin: string };
 
-/** 页面的一次导航说的是哪条命令。不是切换器自己的导航就不是命令。 */
+/** Which command a navigation of the page says. A navigation that is not the switcher's own is
+ * not a command. */
 export function parseSwitcherCommand(url: string, pagePath: string): SwitcherCommand | undefined {
   let target: URL;
   try { target = new URL(url); } catch { return undefined; }

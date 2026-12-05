@@ -126,10 +126,11 @@ if (!ownsTheLock) {
   app.on('window-all-closed', () => app.quit());
 }
 
-// ===== 深链接 aork://（工单 05）=====
-// 深链接只在外壳这一层解析：服务器从来看不到它。外壳把它变成目标宿主 URL 上的一个片段——工作台
-// 已经理解的那几个键。目标宿主是参数：外壳当前面对的是哪个 Host，深链接就落在哪个 Host 上——本机
-// Host，或者用户选中的那个远程 Host，深链接的落点不变。
+// --- Deep links ---
+// A deep link is parsed only at the shell's own layer: the server never sees it. The shell turns
+// it into a fragment on the target Host's URL — the keys the workbench already understands. The
+// target Host is a parameter: the deep link lands on whichever Host the shell is facing — the
+// Local Host, or the Remote Host the user picked — and the landing point does not change.
 const deepLinks = createDeepLinkHandler({
   log,
   hostUrl: () => selected?.origin,
@@ -189,7 +190,7 @@ app.on('browser-window-created', (_event, created) => {
     if (isMainFrame) settle();
   });
 });
-// ===== 工单 05 结束 =====
+// --- The end of the deep links ---
 
 async function bootstrap() {
   const distributionDir = resolveDistributionDirectory();

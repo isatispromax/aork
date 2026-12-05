@@ -1,16 +1,19 @@
-/** 深链接的处理：外壳收到一条 `aork://` 链接后，把它变成目标宿主 URL 上的导航。
+/** What the shell does with a deep link: once it receives an `aork://` link, it turns it into a
+ * navigation on the target Host's URL.
  *
- * 这一层只做三件事：等外壳就绪、解析链接、把窗口带到目标 URL。解析不了或者打不开的链接
- * 明确失败——日志留下记录，界面告诉用户——不静默无反应。 */
+ * This layer does three things and no more: wait for the shell to be ready, parse the link and
+ * bring the window to the target URL. A link that cannot be parsed or opened fails explicitly —
+ * the log keeps the record and the interface tells the user — it never fails silently. */
 
 import { resolveDeepLink } from './deep-link.js';
 import type { DeepLinkFailure } from './deep-link.js';
 import type { ShellLog } from './log.js';
 
-/** 深链接从哪里来。 */
+/** Where a deep link comes from. */
 export type DeepLinkSource = 'launch' | 'open-url' | 'second-instance';
 
-/** 深链接为什么不能兑现。解析不了的是链接本身，等不到的是外壳、窗口或者宿主。 */
+/** Why a deep link cannot be honoured. A link that cannot be parsed is at fault itself; one that
+ * cannot be waited for is missing the shell, the window or the Host. */
 export type DeepLinkFailureReason =
   | DeepLinkFailure
   | 'no-host'
@@ -24,29 +27,31 @@ export interface DeepLinkFailureReport {
   source: DeepLinkSource;
 }
 
-/** 深链接导航去的地方：外壳的工作台窗口。 */
+/** Where a deep link navigates: the shell's workbench window. */
 export interface DeepLinkWindow {
   isDestroyed(): boolean;
   show(): void;
   focus(): void;
-  /** 把窗口带到目标地址。 */
+  /** Brings the window to the target address. */
   navigate(url: string): Promise<void>;
 }
 
 export interface DeepLinkHandlerOptions {
   log: ShellLog;
-  /** 目标宿主：外壳当前连接的 Host。深链接落在它上面，不要求服务器解析深链接。 */
+  /** The target Host: the Host the shell is connected to. The deep link lands on it, and the
+   * server is never asked to parse a deep link. */
   hostUrl: () => string | undefined;
-  /** 目标窗口：外壳打开工作台之后才有。 */
+  /** The target window: it exists only once the shell has opened the workbench. */
   window: () => DeepLinkWindow | undefined;
-  /** 深链接不能兑现时告诉用户。 */
+  /** Tells the user when a deep link cannot be honoured. */
   onFailure: (report: DeepLinkFailureReport) => void;
 }
 
 export interface DeepLinkHandler {
-  /** 处理一条深链接。外壳还没就绪时它先等着，就绪之后再兑现。 */
+  /** Handles one deep link. While the shell is not ready it waits, and is honoured once the
+   * shell is. */
   handle(link: string, source: DeepLinkSource): Promise<void>;
-  /** 外壳就绪了：等着的那条深链接现在兑现。 */
+  /** The shell is ready: the deep link that waited for it is honoured now. */
   ready(): Promise<void>;
 }
 

@@ -1,20 +1,25 @@
-/** 深链接只在外壳这一层解析：服务器从来看不到它。外壳把一条 `aork://` 链接变成目标宿主
- * URL 上的一个片段——工作台已经理解的那几个键。导航因此只改变 URL，不要求服务器解析深链接。
+/** A deep link is parsed only at the shell's own layer: the server never sees it. The shell turns
+ * an `aork://` link into a fragment on the target Host's URL — the keys the workbench already
+ * understands. The navigation therefore only changes the URL; the server never has to parse a deep
+ * link.
  *
- * 文法：
+ * The grammar:
  *
  *     aork://<target>/<id>[?<key>=<value>…]
  *
- * `<target>` 是工作台 URL 片段里的一个键（工作区、会话、文件、目录、产物），`<id>` 是它的值，
- * 查询参数是同一次导航要带的其余片段键。片段键的顺序固定，链接因此总是解析成同一个片段。 */
+ * `<target>` is one key of the workbench's URL fragment (workspace, session, file, directory,
+ * artifact) and `<id>` is its value; the query parameters carry the remaining fragment keys of the
+ * same navigation. The order of the fragment keys is fixed, so a link always resolves to the same
+ * fragment. */
 
-/** 外壳响应的协议。 */
+/** The protocol the shell answers to. */
 export const DEEP_LINK_SCHEME = 'aork';
 
-/** 深链接可以指名的目标：每一个都是工作台 URL 片段里的一个键。 */
+/** The targets a deep link may name: each of them is a key of the workbench's URL fragment. */
 export const DEEP_LINK_TARGETS = ['workspace', 'session', 'file', 'directory', 'artifact'] as const;
 
-/** 工作台已经理解的片段键。深链接只认这些；别的键明确失败，不静默忽略。 */
+/** The fragment keys the workbench already understands. A deep link knows only these; any other
+ * key fails explicitly instead of being ignored in silence. */
 export const DEEP_LINK_FRAGMENT_KEYS = [
   'workspace',
   'session',
@@ -29,7 +34,7 @@ export const DEEP_LINK_FRAGMENT_KEYS = [
 export type DeepLinkTarget = (typeof DEEP_LINK_TARGETS)[number];
 export type DeepLinkFragmentKey = (typeof DEEP_LINK_FRAGMENT_KEYS)[number];
 
-/** 深链接为什么不能兑现。每一种都说得出是什么不对。 */
+/** Why a deep link cannot be honoured. Each of them says what is wrong with it. */
 export type DeepLinkFailure =
   | 'not-a-link'
   | 'unknown-target'
@@ -46,7 +51,7 @@ export type DeepLinkResolution =
   | { ok: true; url: string; fragment: string }
   | { ok: false; reason: DeepLinkFailure; detail: string };
 
-/** 把一条深链接解析成工作台的 URL 片段。 */
+/** Parses a deep link into the workbench's URL fragment. */
 export function parseDeepLink(link: string): DeepLinkParse {
   const text = link.trim();
   const prefix = `${DEEP_LINK_SCHEME}://`;
@@ -105,8 +110,9 @@ export function parseDeepLink(link: string): DeepLinkParse {
   return { ok: true, fragment };
 }
 
-/** 把一条深链接解析成目标宿主上的 URL。目标宿主是参数：外壳当前连接的是哪个 Host，深链接
- * 就落在哪个 Host 上——本机 Host，或者用户选中的那个远程 Host。 */
+/** Parses a deep link into a URL on the target Host. The target Host is a parameter: whichever
+ * Host the shell is connected to is the one the deep link lands on — the Local Host, or the
+ * Remote Host the user picked. */
 export function resolveDeepLink(link: string, hostUrl: string): DeepLinkResolution {
   const parsed = parseDeepLink(link);
   if (!parsed.ok) return parsed;
@@ -122,7 +128,8 @@ export function resolveDeepLink(link: string, hostUrl: string): DeepLinkResoluti
   return { ok: true, url: `${base.origin}${base.pathname}#${parsed.fragment}`, fragment: parsed.fragment };
 }
 
-/** 命令行里那条深链接：操作系统用协议唤起应用时，链接就在应用的参数里。 */
+/** The deep link in the command line: when the operating system wakes the application through
+ * the protocol, the link is among the application's own arguments. */
 export function deepLinkIn(argv: readonly string[]): string | undefined {
   const prefix = `${DEEP_LINK_SCHEME}://`;
   for (const argument of argv) {

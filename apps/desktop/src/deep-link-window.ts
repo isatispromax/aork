@@ -1,13 +1,15 @@
-/** 工作台窗口作为深链接需要的那一小块能力：把窗口带到目标地址。
+/** The little a workbench window needs to serve a deep link: bringing the window to the target
+ * address.
  *
- * 这里有两件 Electron 的事：同一份文档只改它的片段（`loadURL` 拒绝只差片段的地址），以及
- * 目标宿主必须答话（打不开的宿主是明确的失败，不是一扇开着的空窗）。 */
+ * Two things belong to Electron here: a document only has its fragment changed (`loadURL` refuses
+ * an address that differs only in the fragment), and the target Host has to answer — a Host that
+ * cannot be opened is an explicit failure, not an open empty window. */
 
 import { once } from 'node:events';
 import type { BrowserWindow, WebContents } from 'electron';
 import type { DeepLinkWindow } from './deep-link-handler.js';
 
-/** 外壳等目标宿主答话的时限。 */
+/** How long the shell waits for the target Host to answer. */
 export const HOST_PROBE_TIMEOUT_MS = 5_000;
 
 export function workbenchWindow(window: BrowserWindow): DeepLinkWindow {

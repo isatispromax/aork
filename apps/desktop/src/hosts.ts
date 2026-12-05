@@ -1,37 +1,40 @@
-/** 外壳记住的宿主：本机宿主与用户自己填的远程宿主。
+/** The Hosts the shell remembers: the Local Host and the Remote Hosts the user entered.
  *
- * 「连哪个宿主」是外壳自己的关注点，不是工作台的业务界面，因此这份清单由外壳保管：它只记
- * 地址与名字，不记任何凭据。 */
+ * Which Host to talk to is the shell's own concern, not a business screen of the workbench, so
+ * the shell keeps this list itself: it holds addresses and names only, never a credential. */
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-/** 外壳记住的一个宿主。 */
+/** One Host the shell remembers. */
 export interface HostEntry {
-  /** 宿主的来源地址：协议、主机与端口。 */
+  /** The Host's origin address: the protocol, the host and the port. */
   origin: string;
-  /** 外壳给它起的名字。 */
+  /** The name the shell gave it. */
   label: string;
-  /** 它是外壳自己拉起的本机宿主，还是用户填的远程宿主。 */
+  /** Whether it is the Local Host the shell started itself or a Remote Host the user entered. */
   kind: 'local' | 'remote';
 }
 
-/** 外壳记住的全部状态：用户填过的远程宿主，以及窗口当前面对的那个。 */
+/** Everything the shell remembers: the Remote Hosts the user entered and the one the window is
+ * facing now. */
 export interface HostState {
-  /** 窗口当前面对的宿主来源地址；重启后外壳回到它。 */
+  /** The origin address of the Host the window is facing; the shell returns to it after a
+   * restart. */
   selected?: string;
-  /** 用户填过的远程宿主。 */
+  /** The Remote Hosts the user entered. */
   hosts: HostEntry[];
 }
 
-/** 还没记住任何宿主时的状态。 */
+/** The state before any Host is remembered. */
 export const emptyHostState: HostState = { hosts: [] };
 
-/** 把用户填的地址变成宿主的来源地址。
+/** Turns the address the user entered into the Host's origin address.
  *
- * 用户填的可能是 `aork.example.com`，也可能是完整的 `https://aork.example.com`。没有协议的
- * 地址按 https 处理：远程宿主走系统信任链，明文只在本机开发时用。地址里不许带路径、参数或
- * 凭据——宿主的工作台就在它的根路径上。 */
+ * The user may type `aork.example.com` or the full `https://aork.example.com`. An address without
+ * a protocol is taken as https: a Remote Host goes through the system's chain of trust, and
+ * plaintext is only for development on the machine itself. The address may not carry a path, a
+ * query or a credential — the Host's workbench sits on its root path. */
 export function normalizeOrigin(address: string): string {
   const text = address.trim();
   if (!text) throw new Error('Please enter the remote Host address.');
@@ -45,20 +48,20 @@ export function normalizeOrigin(address: string): string {
   return url.origin;
 }
 
-/** 外壳给宿主起的名字：来源地址里的主机名。 */
+/** The name the shell gives a Host: the host name in its origin address. */
 export function hostLabel(origin: string): string {
   try { return new URL(origin).host; } catch { return origin; }
 }
 
-/** 外壳自己的宿主清单。 */
+/** The shell's own list of Hosts. */
 export interface HostStore {
-  /** 记住的状态；清单读不出来就是空的。 */
+  /** The remembered state; a list that cannot be read is empty. */
   read(): HostState;
-  /** 记住新的状态。 */
+  /** Remembers a new state. */
   write(state: HostState): void;
 }
 
-/** 外壳的宿主清单文件：一份 JSON，只有地址与名字，没有凭据。 */
+/** The shell's Host list file: one JSON document with addresses and names, without credentials. */
 export function createHostStore(file: string): HostStore {
   return {
     read() {
@@ -73,7 +76,8 @@ export function createHostStore(file: string): HostStore {
   };
 }
 
-/** 清单文件的内容：读得懂就是清单，读不懂就是空清单——一份坏文件不该带走整个应用。 */
+/** The content of the list file: what can be read is the list, what cannot is an empty list — a
+ * bad file must not take the whole application down. */
 function hostStateOf(value: unknown): HostState | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const record = value as { selected?: unknown; hosts?: unknown };
