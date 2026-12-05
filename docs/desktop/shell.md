@@ -34,7 +34,7 @@ cd apps/desktop
 pnpm package:mac           # 或 pnpm package:linux
 ```
 
-产出是一个**未签名**的应用包（`apps/desktop/release/`）：一个 `.app` 目录、一份 zip，以及一份 `package-manifest.json`，记着包里带了什么、运行时来自哪里。
+产出是一个**未签名**的应用包，放在 `apps/desktop/release/`：macOS 上是一个 `.app` 目录加一份 zip（zip 是用户带到另一台 Mac 的形态，目录是验收检查的形态；磁盘映像需要 macOS 自己才能打），其他平台是一个解包目录。旁边有一份 `package-manifest.json`，记着包里带了什么、运行时来自哪里。
 
 包必须在**目标平台**的机器上产出。宿主只有两个编译过的部件（`better-sqlite3` 与 `fs-ext`），它们是构建机编译的产物，`fs-ext` 没有官方预编译包也无法交叉编译——一份带着别处编译的原生模块的包在用户机器上第一次加载就失败。因此构建在目标平台与构建机不一致时直接失败并说明原因，而不是产出这样一份包。
 
@@ -120,7 +120,8 @@ aork://<target>/<id>[?<key>=<value>…]
 ```sh
 pnpm typecheck
 pnpm check:boundaries
-cd apps/desktop && xvfb-run -a pnpm test:e2e
+pnpm test:desktop      # 端到端缝：真实外壳进程连真实宿主
+pnpm test:artifact    # 产物缝：先构建应用包，再在包上验收
 ```
 
-桌面的端到端测试用 Playwright 的 Electron 支持启动真实外壳进程、连真实宿主，断言用户可见行为，不在产品里留测试后门。
+桌面的端到端测试用 Playwright 的 Electron 支持启动真实外壳进程、连真实宿主，断言用户可见行为，不在产品里留测试后门。Linux 上没有显示器时这两条自动走 Xvfb。
