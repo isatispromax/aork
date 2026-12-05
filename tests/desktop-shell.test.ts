@@ -1,7 +1,9 @@
 import { expect, test, vi } from 'vitest';
-import { chmod, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { permissionSchema } from '@aork/contracts/interaction';
 import { publicRunSchema } from '@aork/contracts/runtime';
 import { turnSchema } from '@aork/contracts/session';
@@ -12,7 +14,11 @@ import { createDesktopNotifier } from '../apps/desktop/src/desktop-notifier.js';
 import { deepLinkIn, parseDeepLink, resolveDeepLink } from '../apps/desktop/src/deep-link.js';
 import { createDeepLinkHandler } from '../apps/desktop/src/deep-link-handler.js';
 import type { DeepLinkFailureReport } from '../apps/desktop/src/deep-link-handler.js';
+import { createHostStore, hostLabel, normalizeOrigin } from '../apps/desktop/src/hosts.js';
+import { findHostSession, revokeHostSession } from '../apps/desktop/src/host-session.js';
 import { localHostArguments, redactAccessUrl } from '../apps/desktop/src/local-host.js';
+import { exchangeRemoteAccess, resolveRemoteTarget } from '../apps/desktop/src/remote-host.js';
+import { parseSwitcherCommand } from '../apps/desktop/src/switcher-command.js';
 import { createShellLog, readShellLog } from '../apps/desktop/src/log.js';
 import { createNotificationDecider, notificationFor, notificationText } from '../apps/desktop/src/notification.js';
 import { bundledRuntimePath, resolveHostRuntime, verifyHostRuntime } from '../apps/desktop/src/runtime.js';
@@ -203,10 +209,11 @@ test('an overview the shell cannot read costs the tray menu its count, not the a
   expect(summarizeRunStatus({ sessions: [{}] })).toEqual({ running: 0, total: 1, inFlight: [] });
 });
 
-test('the tray menu shows the workbench, the Runs that are going and a real exit', () => {
+test('the tray menu shows the workbench, the Hosts to switch between, the Runs that are going and a real exit', () => {
   const items = trayMenuItems({ running: 0, total: 3 });
-  expect(items.map(item => item.id)).toEqual(['show', 'runStatus', 'separator', 'quit']);
+  expect(items.map(item => item.id)).toEqual(['show', 'switchHost', 'runStatus', 'separator', 'quit']);
   expect(items.find(item => item.id === 'show')).toMatchObject({ label: '显示工作台', enabled: true, action: 'show' });
+  expect(items.find(item => item.id === 'switchHost')).toMatchObject({ enabled: true, action: 'switchHost' });
   expect(items.find(item => item.id === 'runStatus')).toMatchObject({ label: '没有正在运行的运行', enabled: false });
   expect(items.find(item => item.id === 'quit')).toMatchObject({ label: '退出 Aork', enabled: true, action: 'quit' });
 });
@@ -650,3 +657,249 @@ test('the shell asks its feed later, and a question it gave up never asks anythi
   await new Promise(resolve => setTimeout(resolve, 100));
   expect(askedAgain).toBe(0);
 });
+
+// ===== 远程宿主与宿主切换（工单 06）=====
+
+test('the address the user types becomes the Host origin', () => {
+  expect(normalizeOrigin('aork.example.com')).toBe('https://aork.example.com');
+  expect(normalizeOrigin('https://aork.example.com/')).toBe('https://aork.example.com');
+  expect(normalizeOrigin('http://127.0.0.1:6693')).toBe('http://127.0.0.1:6693');
+});
+
+test('an address the shell cannot use says what is wrong with it', () => {
+  expect(() => normalizeOrigin('')).toThrow(/address/i);
+  expect(() => normalizeOrigin('aork.example.com/workbench')).toThrow(/path/i);
+  expect(() => normalizeOrigin('ftp://aork.example.com')).toThrow(/http/i);
+  expect(() => normalizeOrigin('https://user:secret@aork.example.com')).toThrow(/user/i);
+});
+
+test('the shell names a Host after the host it runs on', () => {
+  expect(hostLabel('https://aork.example.com')).toBe('aork.example.com');
+  expect(hostLabel('http://127.0.0.1:6693')).toBe('127.0.0.1:6693');
+});
+
+test('the shell remembers the Hosts it was told about', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aork-hosts-'));
+  const file = join(directory, 'hosts.json');
+  const store = createHostStore(file);
+  expect(store.read()).toEqual({ hosts: [] });
+  store.write({
+    selected: 'https://aork.example.com',
+    hosts: [{ origin: 'https://aork.example.com', label: 'aork.example.com', kind: 'remote' }],
+  });
+  // The list survives a restart of the application: it is a file in the shell's own directory.
+  expect(createHostStore(file).read()).toEqual({
+    selected: 'https://aork.example.com',
+    hosts: [{ origin: 'https://aork.example.com', label: 'aork.example.com', kind: 'remote' }],
+  });
+});
+
+test('a host list the shell cannot read costs it the list, not the application', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aork-hosts-'));
+  const file = join(directory, 'hosts.json');
+  await writeFile(file, 'not a host list');
+  expect(createHostStore(file).read()).toEqual({ hosts: [] });
+  await writeFile(file, JSON.stringify({ hosts: [{ origin: 'not an origin', kind: 'remote' }] }));
+  expect(createHostStore(file).read()).toEqual({ hosts: [] });
+});
+
+test('the address and the launch link name the same remote Host', () => {
+  expect(resolveRemoteTarget('https://aork.example.com', 'https://aork.example.com/?token=launch-secret')).toEqual({
+    origin: 'https://aork.example.com',
+    accessUrl: 'https://aork.example.com/?token=launch-secret',
+  });
+  // The address may be left out: the launch link names the Host itself.
+  expect(resolveRemoteTarget('', 'https://aork.example.com/?token=launch-secret').origin).toBe('https://aork.example.com');
+});
+
+test('a launch link from another Host is refused', () => {
+  expect(() => resolveRemoteTarget('https://aork.example.com', 'https://other.example.com/?token=launch-secret')).toThrow(/other\.example\.com/);
+});
+
+test('a link that is not the Host access link is refused', () => {
+  expect(() => resolveRemoteTarget('', 'https://aork.example.com/workbench?token=launch-secret')).toThrow(/root/i);
+  expect(() => resolveRemoteTarget('', 'https://aork.example.com/')).toThrow(/token/i);
+  expect(() => resolveRemoteTarget('', 'https://aork.example.com/?token=one&token=two')).toThrow(/token/i);
+});
+
+test('the exchange goes to the Host access route once, and the shell never asks again', async () => {
+  const asked: string[] = [];
+  const server = createServer((request, response) => {
+    asked.push(request.url ?? '');
+    response.writeHead(303, { 'Set-Cookie': 'aork_dev_session-abc=xyz; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000' });
+    response.end();
+  });
+  await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  try {
+    const cookie = await exchangeRemoteAccess({ origin: `http://127.0.0.1:${port}`, accessUrl: `http://127.0.0.1:${port}/?token=launch-secret` });
+    expect(cookie).toMatchObject({ name: 'aork_dev_session-abc', value: 'xyz' });
+    // The Host sees the access route, once: behind a proxy every remote client shares one rate
+    // limit bucket, so the shell must not retry the exchange on its own.
+    expect(asked).toEqual(['/?token=launch-secret']);
+  } finally {
+    server.close();
+  }
+});
+
+test('the session in the cookie jar is the Host session', async () => {
+  // The cookie carries a digest of the Host's own address: two Hosts on one machine share the
+  // cookie jar, and the shell must not hand one Host's session to another.
+  const jar = {
+    get: async (details: { url: string }) => details.url.startsWith('http://127.0.0.1')
+      ? [
+        { name: 'aork_dev_session-qoxdpxO56B4EMmY7mch-5YgeJmnRfIuLY_BesalvmX0', value: 'xyz' },
+        { name: 'aork_dev_session-KPx3cbhetiINEUN99SUBx2etWsCZjoO7MiK6EWYZMJU', value: 'other' },
+      ]
+      : [],
+    remove: async () => {},
+  };
+  expect(await findHostSession(jar, 'http://127.0.0.1:6693')).toEqual({
+    name: 'aork_dev_session-qoxdpxO56B4EMmY7mch-5YgeJmnRfIuLY_BesalvmX0',
+    value: 'xyz',
+  });
+  // Another Host has its own session: the shell never hands one Host's session to another.
+  expect(await findHostSession(jar, 'http://127.0.0.1:46673')).toEqual({
+    name: 'aork_dev_session-KPx3cbhetiINEUN99SUBx2etWsCZjoO7MiK6EWYZMJU',
+    value: 'other',
+  });
+  expect(await findHostSession(jar, 'https://aork.example.com')).toBeUndefined();
+});
+
+test('signing out asks the Host to revoke the session and then drops the cookie', async () => {
+  const asked: Array<{ line: string; origin: string | undefined; csrf: string | undefined }> = [];
+  const server = createServer((request, response) => {
+    asked.push({
+      line: `${request.method} ${request.url}`,
+      origin: request.headers.origin,
+      csrf: request.headers['x-aork-csrf'] as string | undefined,
+    });
+    if (request.url === '/api/bootstrap') {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ access: { state: 'authenticated', csrfToken: 'csrf-token' }, pluginGraphHash: 'graph-hash' }));
+      return;
+    }
+    if (request.url === '/api/commands/auth.logout') {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ result: { signedOut: true } }));
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const origin = `http://127.0.0.1:${port}`;
+  const removed: string[] = [];
+  try {
+    await revokeHostSession({
+      origin,
+      session: { name: 'aork_dev_session-abc', value: 'xyz' },
+      jar: { get: async () => [], remove: async (_url, name) => { removed.push(name); } },
+    });
+    // The revocation goes through the Host's own command, under the Host's own origin rule.
+    expect(asked.map(entry => entry.line)).toEqual(['GET /api/bootstrap', 'POST /api/commands/auth.logout']);
+    expect(asked[1]?.origin).toBe(origin);
+    expect(asked[1]?.csrf).toBe('csrf-token');
+    // The shell's own copy of the session goes with it.
+    expect(removed).toEqual(['aork_dev_session-abc']);
+  } finally {
+    server.close();
+  }
+});
+
+test('a Host that no longer knows the session needs no revocation, only a forgotten cookie', async () => {
+  const asked: string[] = [];
+  const server = createServer((request, response) => {
+    asked.push(`${request.method} ${request.url}`);
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ access: { state: 'unauthenticated' }, pluginGraphHash: 'graph-hash' }));
+  });
+  await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const removed: string[] = [];
+  try {
+    await revokeHostSession({
+      origin: `http://127.0.0.1:${port}`,
+      session: { name: 'aork_dev_session-abc', value: 'xyz' },
+      jar: { get: async () => [], remove: async (_url, name) => { removed.push(name); } },
+    });
+    expect(asked).toEqual(['GET /api/bootstrap']);
+    expect(removed).toEqual(['aork_dev_session-abc']);
+  } finally {
+    server.close();
+  }
+});
+
+test('a revocation the Host refuses leaves the session where it is', async () => {
+  const server = createServer((request, response) => {
+    if (request.url === '/api/bootstrap') {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ access: { state: 'authenticated', csrfToken: 'csrf-token' }, pluginGraphHash: 'graph-hash' }));
+      return;
+    }
+    response.writeHead(500).end();
+  });
+  await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const removed: string[] = [];
+  try {
+    await expect(revokeHostSession({
+      origin: `http://127.0.0.1:${port}`,
+      session: { name: 'aork_dev_session-abc', value: 'xyz' },
+      jar: { get: async () => [], remove: async (_url, name) => { removed.push(name); } },
+    })).rejects.toThrow(/500/);
+    // The session is still alive on the Host: the shell keeps its copy so the user can try again.
+    expect(removed).toEqual([]);
+  } finally {
+    server.close();
+  }
+});
+
+test('the switcher page names a command the shell carries out', () => {
+  const page = '/opt/aork/hosts.html';
+  expect(parseSwitcherCommand(`file://${page}?action=switch&origin=https%3A%2F%2Faork.example.com`, page)).toEqual({
+    action: 'switch',
+    origin: 'https://aork.example.com',
+  });
+  expect(parseSwitcherCommand(`file://${page}?action=connect&address=aork.example.com&link=https%3A%2F%2Faork.example.com%2F%3Ftoken%3Dx`, page)).toEqual({
+    action: 'connect',
+    address: 'aork.example.com',
+    link: 'https://aork.example.com/?token=x',
+  });
+  expect(parseSwitcherCommand(`file://${page}?action=signout&origin=https%3A%2F%2Faork.example.com`, page)).toEqual({
+    action: 'signout',
+    origin: 'https://aork.example.com',
+  });
+});
+
+test('a navigation that is not the switcher page is not a command', () => {
+  const page = '/opt/aork/hosts.html';
+  expect(parseSwitcherCommand('https://aork.example.com/', page)).toBeUndefined();
+  expect(parseSwitcherCommand('file:///opt/aork/other.html?action=switch&origin=x', page)).toBeUndefined();
+  expect(parseSwitcherCommand(`file://${page}?action=unknown`, page)).toBeUndefined();
+  expect(parseSwitcherCommand(`file://${page}?action=switch`, page)).toBeUndefined();
+});
+
+test('the shell makes no certificate exception of its own', async () => {
+  // A remote Host's certificate goes through the system trust chain: the shell makes no
+  // exception for one Host and never ignores certificate errors globally.
+  const directory = join(dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'desktop', 'src');
+  for (const file of await readdir(directory)) {
+    if (!file.endsWith('.ts')) continue;
+    const source = await readFile(join(directory, file), 'utf8');
+    expect(source, file).not.toMatch(/rejectUnauthorized\s*:\s*false/);
+    expect(source, file).not.toMatch(/certificate-error/);
+    expect(source, file).not.toMatch(/NODE_TLS_REJECT_UNAUTHORIZED/);
+    expect(source, file).not.toMatch(/setCertificateVerifyProc/);
+    expect(source, file).not.toMatch(/ignore-certificate-errors/);
+  }
+});
+
+
+
+
+

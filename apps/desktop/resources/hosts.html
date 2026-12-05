@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<!-- The switcher is the shell's own page: it draws the Hosts the shell remembers and hands the
+     user's choice back as a navigation the shell intercepts. Nothing here reaches the network. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Aork 宿主</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; padding: 20px 24px 28px; font: 13px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif; }
+  h1 { margin: 0 0 2px; font-size: 17px; }
+  h2 { margin: 24px 0 8px; font-size: 13px; font-weight: 600; opacity: .65; }
+  p.hint { margin: 0 0 14px; opacity: .6; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; align-items: baseline; gap: 8px; padding: 9px 0; border-bottom: 1px solid rgba(128,128,128,.22); }
+  li:last-child { border-bottom: none; }
+  .host { font-weight: 600; }
+  .origin { opacity: .55; font-size: 12px; }
+  .actions { margin-left: auto; display: flex; gap: 10px; white-space: nowrap; }
+  a { color: #2f6feb; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  em { font-style: normal; font-size: 11px; opacity: .6; }
+  em.warn { color: #c2410c; opacity: 1; }
+  form { display: grid; gap: 10px; }
+  label { display: grid; gap: 4px; font-size: 12px; opacity: .8; }
+  input { font: inherit; padding: 6px 8px; border: 1px solid rgba(128,128,128,.4); border-radius: 6px; background: transparent; color: inherit; }
+  button { font: inherit; justify-self: start; padding: 6px 14px; border: 0; border-radius: 6px; background: #2f6feb; color: #fff; cursor: pointer; }
+</style>
+</head>
+<body>
+<h1>宿主</h1>
+<p class="hint">切换到哪个宿主，工作台窗口就加载哪个宿主。</p>
+<ul id="hosts"></ul>
+<h2>连接远程宿主</h2>
+<form id="connect">
+  <label>远程宿主地址<input name="address" placeholder="https://aork.example.com" autocomplete="off" spellcheck="false"></label>
+  <label>启动链接<input name="link" placeholder="https://aork.example.com/?token=…" autocomplete="off" spellcheck="false"></label>
+  <button type="submit">连接</button>
+</form>
+<script>
+(function () {
+  var hosts = [];
+  try { hosts = JSON.parse(new URLSearchParams(location.search).get('hosts') || '[]'); } catch (error) { hosts = []; }
+  var list = document.getElementById('hosts');
+  var action = function (name, text, origin) {
+    var link = document.createElement('a');
+    link.href = '?action=' + name + (origin ? '&origin=' + encodeURIComponent(origin) : '');
+    link.textContent = text;
+    return link;
+  };
+  hosts.forEach(function (host) {
+    var item = document.createElement('li');
+    var label = document.createElement('span');
+    label.className = 'host';
+    label.textContent = host.label;
+    item.appendChild(label);
+    var origin = document.createElement('span');
+    origin.className = 'origin';
+    origin.textContent = host.origin;
+    item.appendChild(origin);
+    if (host.active) {
+      var current = document.createElement('em');
+      current.textContent = '当前';
+      item.appendChild(current);
+    }
+    if (!host.signedIn) {
+      var anonymous = document.createElement('em');
+      anonymous.className = 'warn';
+      anonymous.textContent = '未登录';
+      item.appendChild(anonymous);
+    }
+    var actions = document.createElement('span');
+    actions.className = 'actions';
+    if (!host.active) actions.appendChild(action('switch', '切换', host.origin));
+    if (host.kind === 'remote') {
+      actions.appendChild(action('signout', '退出登录', host.origin));
+      actions.appendChild(action('forget', '移除', host.origin));
+    }
+    item.appendChild(actions);
+    list.appendChild(item);
+  });
+  document.getElementById('connect').addEventListener('submit', function (event) {
+    event.preventDefault();
+    var form = event.target;
+    var query = new URLSearchParams({
+      action: 'connect',
+      address: form.elements.namedItem('address').value.trim(),
+      link: form.elements.namedItem('link').value.trim(),
+    });
+    location.href = '?' + query.toString();
+  });
+})();
+</script>
+</body>
+</html>
