@@ -13,7 +13,7 @@
  *   不写库」的纯内存语义。
  * - 全熔断/无供应商（:153-161）：返回中文错误，由 forwarder 映射 502/503。
  */
-import { type AgentId, type ProxyEngineSettings } from '../../shared/../contracts.js';
+import { tuningFor, type AgentId, type ProxyEngineSettings } from '../../shared/../contracts.js';
 import type { Provider } from '../../shared/types.js';
 import { CircuitBreaker, type CircuitBreakerSettings, CIRCUIT_BREAKER_DEFAULTS, type HalfOpenPermit } from './circuitBreaker.js';
 
@@ -50,33 +50,43 @@ export interface ProviderAttempt {
 export class ProviderRouter {
   private readonly breakers = new Map<string, CircuitBreaker>();
   private readonly pointerByBinding = new Map<string, string>();
-  private settings: CircuitBreakerSettings;
+  /** 完整引擎设置（九项 + tuningByAgent）；熔断五参按请求的 Agent 取值。 */
+  private settings: ProxyEngineSettings;
 
-  constructor(engineSettings: Pick<ProxyEngineSettings, 'failureThreshold' | 'successThreshold' | 'breakerRecoverySeconds' | 'errorRatePercent' | 'minSamples'>) {
-    this.settings = {
-      failureThreshold: engineSettings.failureThreshold,
-      successThreshold: engineSettings.successThreshold,
-      recoverySeconds: engineSettings.breakerRecoverySeconds,
-      errorRatePercent: engineSettings.errorRatePercent,
-      minSamples: engineSettings.minSamples,
-    };
+  constructor(engineSettings: ProxyEngineSettings) {
+    this.settings = engineSettings;
   }
 
-  /** 热更新九项参数里的熔断五项（provider_router.rs:235-243 update_app_configs）。 */
-  updateSettings(engineSettings: Pick<ProxyEngineSettings, 'failureThreshold' | 'successThreshold' | 'breakerRecoverySeconds' | 'errorRatePercent' | 'minSamples'>): void {
-    this.settings = {
-      failureThreshold: engineSettings.failureThreshold,
-      successThreshold: engineSettings.successThreshold,
-      recoverySeconds: engineSettings.breakerRecoverySeconds,
-      errorRatePercent: engineSettings.errorRatePercent,
-      minSamples: engineSettings.minSamples,
+  /** 热更新（provider_router.rs:235-243 update_app_configs 的按应用等价物）：
+   * 各 Agent 已建熔断器按各自 tuning 重置配置。 */
+  updateSettings(engineSettings: ProxyEngineSettings): void {
+    this.settings = engineSettings;
+    for (const [key, breaker] of this.breakers) {
+      breaker.updateConfig(this.settingsFor(agentOfBreakerKey(key)));
+    }
+  }
+
+  /** 某个 Agent 的熔断五参：tuningByAgent[agent] 覆盖全局九项中的对应五项。 */
+  settingsFor(agent: AgentId): CircuitBreakerSettings {
+    const tuning = tuningFor(this.settings, agent);
+    return {
+      failureThreshold: tuning.failureThreshold,
+      successThreshold: tuning.successThreshold,
+      recoverySeconds: tuning.breakerRecoverySeconds,
+      errorRatePercent: tuning.errorRatePercent,
+      minSamples: tuning.minSamples,
     };
-    for (const breaker of this.breakers.values()) breaker.updateConfig(this.settings);
   }
 
   /** 内存路由指针：切换成功后写入，后续请求队首优先。 */
   pointerFor(bindingId: string): string | undefined {
     return this.pointerByBinding.get(bindingId);
+  }
+
+  /** 全表快照（状态投影 current-route-provider：statusView 的 routing[].providerId
+   * 取引擎当前指针，故障转移换家后卡片「路由中」随之更新）。 */
+  routePointers(): Array<{ bindingId: string; providerId: string }> {
+    return [...this.pointerByBinding].map(([bindingId, providerId]) => ({ bindingId, providerId }));
   }
 
   setPointer(bindingId: string, providerId: string): void {
@@ -98,8 +108,9 @@ export class ProviderRouter {
   candidateChain(options: { bindingId: string; agent: AgentId; routeProvider: Provider; failoverEnabled: boolean; queueProviders?: Provider[] }): CandidateChain {
     const pointerId = this.pointerByBinding.get(options.bindingId);
     if (!options.failoverEnabled) {
-      const current = this.providerById(pointerId, options.queueProviders ?? []) ?? options.routeProvider;
-      return { providers: [current], failoverChain: false, currentProviderId: current.id };
+      // 故障转移关闭 = 固定打路由目标（cc-switch setProxyRoute 更新 current 同语义）；
+      // 「路由到此」换目标后新请求立即走新家，不被历史指针滞留在旧家。
+      return { providers: [options.routeProvider], failoverChain: false, currentProviderId: options.routeProvider.id };
     }
     const queue = options.queueProviders ?? [options.routeProvider];
     const ordered: Provider[] = [];
@@ -110,6 +121,11 @@ export class ProviderRouter {
       ordered.push(provider);
     };
     pushUnique(this.providerById(pointerId, queue));
+    // 路由目标打头（绑定行 routeProviderId，两枚指针语义）：「路由到此」后即使它不在
+    // 队首，下一个新请求也先发给它（cc-switch forward_with_retry 同序：current → 队列）。
+    // 仅当它确实是队列成员：故障转移开启只沿候选链转发，注入了空队列仍按
+    // provider_router.rs FO-005 抛 NoProvidersConfiguredError，不悄悄退化成单打路由目标。
+    if (this.providerById(options.routeProvider.id, queue) !== undefined) pushUnique(options.routeProvider);
     for (const provider of queue) pushUnique(provider);
     if (ordered.length === 0) throw new NoProvidersConfiguredError();
 
@@ -178,8 +194,15 @@ export class ProviderRouter {
     return this.breakers.get(`${agent}:${providerId}`)?.snapshot();
   }
 
+  /** 全局（未按 Agent 覆盖时生效的）熔断五参。 */
   breakerSettings(): CircuitBreakerSettings {
-    return { ...this.settings };
+    return {
+      failureThreshold: this.settings.failureThreshold,
+      successThreshold: this.settings.successThreshold,
+      recoverySeconds: this.settings.breakerRecoverySeconds,
+      errorRatePercent: this.settings.errorRatePercent,
+      minSamples: this.settings.minSamples,
+    };
   }
 
   defaults(): CircuitBreakerSettings {
@@ -195,8 +218,13 @@ export class ProviderRouter {
     const key = `${agent}:${providerId}`;
     const existing = this.breakers.get(key);
     if (existing !== undefined) return existing;
-    const breaker = new CircuitBreaker(this.settings, key);
+    const breaker = new CircuitBreaker(this.settingsFor(agent), key);
     this.breakers.set(key, breaker);
     return breaker;
   }
+}
+
+/** breakers 键 `${agent}:${providerId}` → agent（updateSettings 按 agent 重置配置用）。 */
+function agentOfBreakerKey(key: string): AgentId {
+  return (key.split(':', 1)[0] ?? 'claude') as AgentId;
 }

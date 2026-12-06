@@ -1,7 +1,10 @@
 import type { AuthenticationMethod, ProviderLaunchEnvironmentPlan, ProviderMetadata } from '@aork/contracts/agent';
 
-/** The three Agent types whose ACP adapter this Plugin knows how to find, fetch and probe. */
-export type AdapterId = 'claude' | 'codex' | 'gemini';
+/** The Agent types whose ACP program this Plugin knows how to find and probe: the npm adapters,
+ * then the CLIs that are their own ACP program. */
+export type AdapterId =
+  | 'claude' | 'codex' | 'gemini'
+  | 'agy' | 'codebuddy' | 'copilot' | 'dsh' | 'grokbuild' | 'hermes' | 'kimi' | 'mcode' | 'omp' | 'opencode' | 'qoder';
 /** An npm package this Plugin can fetch into its managed directory and always runs on the Host's Node. */
 export interface NpmServer { readonly kind: 'npm'; readonly package: string; readonly version: string; readonly bin: string; readonly entry: string }
 /** A program already on the execution host; it is run as found and never fetched. */
@@ -11,9 +14,15 @@ export type AdapterServer = NpmServer | CommandServer;
 export interface VersionProbe { readonly arguments: readonly string[]; readonly pattern: RegExp }
 /** Login state read through the adapter's own status command. */
 export interface StatusLogin { readonly kind: 'status'; readonly arguments: readonly string[]; readonly format: 'json' | 'exit' }
-/** Login state read from the names of files under the account's state directory; contents are never read. */
+/** Login state read from the names of files under a directory of the CLI's state; contents are never read. */
 export interface FilesLogin { readonly kind: 'files'; readonly directory: string; readonly files: readonly string[] }
-export type LoginObservation = StatusLogin | FilesLogin;
+/** Login state read from whether an entry whose name matches `pattern` exists directly under a directory of
+ * the CLI's state; nothing is opened. */
+export interface EntriesLogin { readonly kind: 'entries'; readonly directory: string; readonly pattern: RegExp }
+export type LoginObservation = StatusLogin | FilesLogin | EntriesLogin;
+/** Where a CLI keeps its state: a directory of the account's home, which some CLIs move elsewhere through an
+ * environment variable. */
+export interface DataDirectory { readonly home: string; readonly environmentName?: string }
 
 interface AdapterBase {
   readonly id: AdapterId;
@@ -27,7 +36,12 @@ interface AdapterBase {
   /** Fixed, nonsecret values of every launch whatever the authentication method. */
   readonly environment: Readonly<Record<string, string>>;
   readonly launchEnvironment: Readonly<Partial<Record<AuthenticationMethod, ProviderLaunchEnvironmentPlan>>>;
-  readonly loginState: LoginObservation;
+  /** What tells whether the account, or a Profile's own directory, is signed in; absent when the CLI keeps
+   * its login where this Plugin cannot look. */
+  readonly loginState?: LoginObservation;
+  /** The CLI's state directory: a file observation is read under it, and `environmentName` is what moves
+   * it to a Profile's own directory for an isolated login. */
+  readonly dataDirectory?: DataDirectory;
   /** Fixed text shown when nothing resolves on the execution host. */
   readonly missingMessage: string;
 }
@@ -131,8 +145,179 @@ const gemini: AdapterSpec = {
   missingMessage: 'Gemini CLI 未安装；请在服务器上安装 gemini 命令（npm install -g @google/gemini-cli）',
 };
 
+/** The first semantic version on a line: what a CLI's own `--version` prints, after its name or bare. */
+const printedVersion = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)/;
+
+/** What a CLI Agent type declares. The program is found on the execution host and never fetched: these
+ * CLIs install their platform program through lifecycle scripts, a native installer or a version manager. */
+interface CliSpec {
+  readonly id: AdapterId;
+  readonly label: string;
+  /** The program on the execution host and the arguments that start its ACP server. */
+  readonly command: string;
+  readonly arguments: readonly string[];
+  /** How the maintainer puts the program on the server; named when nothing is found. */
+  readonly install: string;
+  /** The authentication methods this Plugin can give the CLI; the first is what a Profile gets by default. */
+  readonly authentication: readonly [AuthenticationMethod, ...AuthenticationMethod[]];
+  /** The sign-in commands shown to the maintainer, one per authentication method that has one. */
+  readonly login: NonNullable<ProviderMetadata['login']>;
+  /** What tells whether the account, or a Profile's own directory, is signed in. Omitted when the CLI
+   * keeps its login where this Plugin cannot look; such a type only runs without a managed login. */
+  readonly loginState?: LoginObservation;
+  /** Where the CLI keeps its state under the account's home. */
+  readonly dataDirectory?: DataDirectory;
+  /** The environment variable that carries a manually stored credential, when the CLI documents one. */
+  readonly credentialName?: string;
+  /** How the CLI gets its credentials, for the maintainer reading the description. */
+  readonly note: string;
+}
+
+/** One CLI Agent type from its declaration; a declaration that promises what it cannot deliver fails here. */
+function cli(spec: CliSpec): CommandAdapterSpec {
+  const supports = (method: AuthenticationMethod) => spec.authentication.includes(method);
+  const stateDirectory = spec.dataDirectory?.environmentName;
+  if (supports('api-key') && !spec.credentialName) throw new Error(`${spec.id}: API-key authentication needs the variable that carries the credential`);
+  if (supports('native-oauth') && !(stateDirectory && spec.loginState)) throw new Error(`${spec.id}: an isolated login needs a state directory variable and a login observation`);
+  if (spec.loginState && spec.loginState.kind !== 'status' && !spec.dataDirectory) throw new Error(`${spec.id}: a login read from files needs the data directory`);
+  return {
+    id: spec.id, label: spec.label,
+    description: `以 ACP 模式（${[spec.command, ...spec.arguments].join(' ')}）运行服务器上的 ${spec.label}。${spec.note}按显式命令、PATH 的顺序在本机查找，不会自动安装。`,
+    authentication: [...spec.authentication], defaultAuthentication: spec.authentication[0],
+    install: { kind: 'command', command: spec.command },
+    login: spec.login.map(entry => ({ authentication: entry.authentication, command: [...entry.command] })),
+    // The ACP arguments never join the version probe: they start the server instead of answering.
+    version: { arguments: ['--version'], pattern: printedVersion },
+    environment: {},
+    launchEnvironment: {
+      ...(supports('api-key') ? { 'api-key': plan({}, spec.credentialName ? { credentialName: spec.credentialName } : {}) } : {}),
+      ...(supports('native-oauth') ? { 'native-oauth': plan({}, { stateDirectoryNames: [stateDirectory!] }) } : {}),
+      ...(supports('host-login') ? { 'host-login': plan({}) } : {}),
+    },
+    ...(spec.loginState ? { loginState: spec.loginState } : {}),
+    ...(spec.dataDirectory ? { dataDirectory: spec.dataDirectory } : {}),
+    server: { kind: 'command', command: spec.command, arguments: [...spec.arguments] },
+    missingMessage: `${spec.label} 未安装；请在服务器上安装 ${spec.command} 命令（${spec.install}）`,
+  };
+}
+
+/** The CLIs that are their own ACP program, each started with the arguments its own documentation names for
+ * ACP. A login is only observed where the CLI keeps it in files this Plugin may see the names of. */
+const CLIS: readonly CliSpec[] = [
+  {
+    // antigravity.google/docs/ide/extensions/acp. The login lives in the system keychain, where this
+    // Plugin cannot look; the agent asks for it itself, or reads a Gemini API key from its environment.
+    id: 'agy', label: 'Antigravity', command: 'agy', arguments: ['acp'],
+    install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+    authentication: ['none', 'api-key'], login: [], credentialName: 'GEMINI_API_KEY',
+    note: '使用服务器账号已缓存的 Google 登录（先运行一次交互式 agy，或 agy acp --login），也可保存 Gemini API Key。',
+  },
+  {
+    // workbuddy.ai/docs/cli/acp: WorkBuddy Code CLI is the same program. Its one global login is the
+    // credential file cc-switch reads and writes under the account's data directory.
+    id: 'codebuddy', label: 'CodeBuddy', command: 'codebuddy', arguments: ['--acp'],
+    install: 'npm install -g @tencent-ai/codebuddy-code',
+    authentication: ['host-login', 'api-key'],
+    // The CLI has no login subcommand; its first start opens the login screen.
+    login: [{ authentication: 'host-login', command: ['codebuddy'] }],
+    loginState: { kind: 'files', directory: 'CodeBuddyExtension/Data/Public/auth', files: ['Tencent-Cloud.coding-copilot.info'] },
+    dataDirectory: { home: '.codebuddy' }, credentialName: 'CODEBUDDY_API_KEY',
+    note: '使用服务器账号的登录（在服务器上运行 codebuddy 完成登录），也可保存 API Key；WorkBuddy Code CLI 使用同一个命令。',
+  },
+  {
+    // docs.github.com …/copilot-cli-reference/acp-server: stdio is the default transport. An OAuth
+    // login sits in the system keychain, so it is not observed; a token in the environment is read first.
+    id: 'copilot', label: 'GitHub Copilot CLI', command: 'copilot', arguments: ['--acp', '--stdio'],
+    install: 'npm install -g @github/copilot',
+    authentication: ['none', 'api-key'], login: [], credentialName: 'COPILOT_GITHUB_TOKEN',
+    note: '使用服务器账号已有的 GitHub 登录（copilot login），也可保存具有 Copilot Requests 权限的 GitHub 令牌。',
+  },
+  {
+    // packages/acp in deepseek-harness: `dsh --profile acp` is the shipped stdio server; it takes the
+    // provider and credentials the account's ~/.dsh already holds, or a DeepSeek API key.
+    id: 'dsh', label: 'DeepSeek Harness', command: 'dsh', arguments: ['--profile', 'acp'],
+    install: 'npm install -g @deepseek-ai/dsh',
+    authentication: ['host-login', 'api-key'],
+    // The account login is a browser sign-in that needs the web Host; there is no `dsh login`.
+    login: [{ authentication: 'host-login', command: ['dsh', 'web'] }],
+    loginState: { kind: 'files', directory: '', files: ['.credentials.yaml'] },
+    dataDirectory: { home: '.dsh' }, credentialName: 'DEEPSEEK_API_KEY',
+    note: '使用服务器账号在 ~/.dsh 里已有的凭据（API Key，或在 dsh web 里登录的账号），也可保存 DeepSeek API Key。',
+  },
+  {
+    // docs.grok.com/build/cli/headless-scripting: `grok agent stdio` assumes a local login or XAI_API_KEY.
+    id: 'grokbuild', label: 'Grok Build', command: 'grok', arguments: ['agent', 'stdio'],
+    install: 'npm install -g @xai-official/grok',
+    authentication: ['host-login', 'api-key'],
+    login: [{ authentication: 'host-login', command: ['grok', 'login'] }],
+    // The file `grok logout` clears; absent altogether while the account is signed out.
+    loginState: { kind: 'files', directory: '', files: ['auth.json'] },
+    dataDirectory: { home: '.grok' }, credentialName: 'XAI_API_KEY',
+    note: '使用服务器账号的 xAI 登录（grok login），也可保存 XAI API Key。',
+  },
+  {
+    // hermes-agent.nousresearch.com/docs/user-guide/features/acp: ACP inherits the configured provider.
+    id: 'hermes', label: 'Hermes Agent', command: 'hermes', arguments: ['acp'],
+    install: 'curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash',
+    authentication: ['host-login'],
+    login: [{ authentication: 'host-login', command: ['hermes', 'setup'] }],
+    // API keys and OAuth credentials are what the setup wizard writes; neither is a remote proof.
+    loginState: { kind: 'files', directory: '', files: ['.env', 'auth.json'] },
+    dataDirectory: { home: '.hermes' },
+    note: '使用服务器账号在 ~/.hermes 里已有的模型与凭据配置（hermes setup）。',
+  },
+  {
+    // moonshotai.github.io/kimi-code: `kimi acp`; KIMI_CODE_HOME moves every piece of Kimi's state,
+    // which is what lets a Profile sign in on its own.
+    id: 'kimi', label: 'Kimi Code', command: 'kimi', arguments: ['acp'],
+    install: 'npm install -g @moonshot-ai/kimi-code',
+    authentication: ['host-login', 'native-oauth'],
+    login: [
+      { authentication: 'host-login', command: ['kimi', 'login'] },
+      { authentication: 'native-oauth', command: ['env', 'KIMI_CODE_HOME={stateDirectory}', 'kimi', 'login'] },
+    ],
+    // Each managed login is one JSON file directly under credentials/; MCP logins sit deeper.
+    loginState: { kind: 'entries', directory: 'credentials', pattern: /\.json$/ },
+    dataDirectory: { home: '.kimi-code', environmentName: 'KIMI_CODE_HOME' },
+    note: '使用服务器账号的登录，或在独立目录里单独登录；API Key 只能在 Kimi 自己的 config.toml 里配置。',
+  },
+  {
+    // `mcode acp`, verified on an installed CLI. The login is kept per account region.
+    id: 'mcode', label: 'MiniMax Code', command: 'mcode', arguments: ['acp'],
+    install: 'npm install -g @minimax-ai/code',
+    authentication: ['host-login'],
+    login: [{ authentication: 'host-login', command: ['mcode', 'login'] }],
+    loginState: { kind: 'files', directory: 'auth/prod', files: ['cn/mcode-public/auth.json', 'global/mcode-public/auth.json'] },
+    dataDirectory: { home: '.minimax' },
+    note: '使用服务器账号的 MiniMax 登录（mcode login）。',
+  },
+  {
+    // github.com/can1357/oh-my-pi: `omp acp` speaks ACP natively; its models and keys are its own config.
+    id: 'omp', label: 'Oh My Pi', command: 'omp', arguments: ['acp'],
+    install: 'curl -fsSL https://omp.sh/install | sh',
+    authentication: ['none'], login: [],
+    note: '使用服务器账号在 ~/.omp 里已有的模型与凭据配置（在 omp 会话里用 /login 登录）。',
+  },
+  {
+    // opencode.ai/docs/cli/acp: `opencode acp` uses the provider credentials the account already has and
+    // answers auth_required itself when a provider is missing.
+    id: 'opencode', label: 'OpenCode', command: 'opencode', arguments: ['acp'],
+    install: 'npm install -g @opencode/cli',
+    authentication: ['none'], login: [],
+    note: '使用服务器账号已有的供应商凭据；首次使用前先在服务器上运行 opencode auth login。',
+  },
+  {
+    // docs.qoder.com/cli/acp names `qoder --acp`; qodercli is the CLI itself behind that dispatcher, the
+    // program cc-switch also probes. The CN edition is reached through an explicit command.
+    id: 'qoder', label: 'Qoder CLI', command: 'qodercli', arguments: ['--acp'],
+    install: 'npm install -g @qoder-ai/qodercli',
+    authentication: ['none', 'api-key'], login: [], credentialName: 'QODER_PERSONAL_ACCESS_TOKEN',
+    note: '使用服务器账号已有的登录（在交互会话里 /login），也可保存 Qoder 个人访问令牌；国内版可在插件配置里把显式命令指向 qoderclicn。',
+  },
+];
+
 /** The built-in Agent types, in registration order. */
-export const CATALOG: readonly AdapterSpec[] = Object.freeze([claude, codex, gemini].map(spec => Object.freeze(spec)));
+export const CATALOG: readonly AdapterSpec[] = Object.freeze([claude, codex, gemini, ...CLIS.map(cli)].map(spec => Object.freeze(spec)));
 
 /** The type that runs any stdio ACP Agent the server account already has. */
 export const custom = Object.freeze({

@@ -9,10 +9,11 @@
  * - 错误分类：超时 → 「请求超时」、连接失败 → 「连接失败：…」、其余原样（:92-105）；
  * - 全部端点并发执行，结果顺序与入参一致（:34, :70-117）。
  *
- * Node 实现差异：reqwest 的热身/计时两次请求改用 fetch + AbortSignal；
- * 上游出站代理的接管（http_client::get_for_url）属引擎层，二期接入时把
- * dispatcher 注入本文件即可。
+ * Node 实现差异：reqwest 的热身/计时两次请求改用 fetchViaUpstream + AbortSignal；
+ * 全局出站代理（global-proxy-scope，http_client::get_for_url 语义）经
+ * SpeedtestOptions.upstreamProxyUrl 接入，回环目标由 fetchViaUpstream 直连。
  */
+import { fetchViaUpstream } from './proxy/upstream.js';
 
 export const SPEEDTEST_TIMEOUT_SECONDS = { DEFAULT: 8, MAX: 30, MIN: 2 } as const;
 
@@ -26,6 +27,8 @@ export interface EndpointLatency {
 
 export interface SpeedtestOptions {
   timeoutSeconds?: number;
+  /** 全局出站代理 URL；缺省 = 直连（回环目标恒直连）。 */
+  upstreamProxyUrl?: string;
   signal?: AbortSignal;
 }
 
@@ -63,16 +66,17 @@ function isCallerAbort(options: SpeedtestOptions, error: unknown): boolean {
 
 type ProbeOutcome = { ok: true; status: number } | { ok: false; error: string };
 
-async function probeOnce(url: string, timeoutMs: number, signal?: AbortSignal): Promise<ProbeOutcome> {
+async function probeOnce(url: string, timeoutMs: number, upstreamProxyUrl: string | undefined, signal?: AbortSignal): Promise<ProbeOutcome> {
   const timeout = AbortSignal.timeout(timeoutMs);
   const composite = signal ? AbortSignal.any([timeout, signal]) : timeout;
   try {
-    const response = await fetch(url, {
+    const response = await fetchViaUpstream(upstreamProxyUrl, url, {
       method: 'GET',
       redirect: 'follow',
       headers: { accept: '*/*' },
       signal: composite,
     });
+    void response.body?.cancel().catch(() => undefined);
     return { ok: true, status: response.status };
   } catch (error) {
     return { ok: false, error: describeFetchError(error) };
@@ -81,6 +85,7 @@ async function probeOnce(url: string, timeoutMs: number, signal?: AbortSignal): 
 
 export async function runSpeedtest(urls: readonly string[], options: SpeedtestOptions = {}): Promise<EndpointLatency[]> {
   const timeoutMs = sanitizeSpeedtestTimeout(options.timeoutSeconds) * 1000;
+  const upstreamProxyUrl = options.upstreamProxyUrl;
 
   const targets = urls.map((rawUrl, index): { index: number; url: string; parsed: string } | { index: number; url: string; error: string } => {
     const trimmed = rawUrl.trim();
@@ -105,14 +110,14 @@ export async function runSpeedtest(urls: readonly string[], options: SpeedtestOp
     .filter((target): target is { index: number; url: string; parsed: string } => !('error' in target))
     .map(async target => {
       // 热身：结果忽略（speedtest.rs:74-79）。
-      const warmup = await probeOnce(target.parsed, timeoutMs, options.signal);
+      const warmup = await probeOnce(target.parsed, timeoutMs, upstreamProxyUrl, options.signal);
       if (!warmup.ok) {
         results[target.index] = { url: target.url, error: warmup.error };
         return;
       }
       // 计时请求（speedtest.rs:82-107）。
       const startedAt = Date.now();
-      const timed = await probeOnce(target.parsed, timeoutMs, options.signal);
+      const timed = await probeOnce(target.parsed, timeoutMs, upstreamProxyUrl, options.signal);
       if (!timed.ok) {
         results[target.index] = { url: target.url, error: timed.error };
         return;

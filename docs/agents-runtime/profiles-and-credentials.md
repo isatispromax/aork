@@ -1,6 +1,6 @@
 # Agent Profile 与服务器凭据
 
-`agent-profiles` 插件提供 `@aork/contracts/agent` 的 Provider 注册表、Profile 快照及服务器 Credential Broker，并通过 `aork.settings.sections@1` 提供 Agent 设置分组。默认发行组合启用 `providers-acp`，它注册 `claude`、`codex`、`gemini` 与 `custom` 四个真实 Agent 类型；设置中的空状态表示该插件未启用，而不再表示 Claude 或 Codex 不可用。测试只在临时发行组合中加入可控测试 Provider，不向默认组合加入模拟 Agent。
+`agent-profiles` 插件提供 `@aork/contracts/agent` 的 Provider 注册表、Profile 快照及服务器 Credential Broker，并通过 `aork.settings.sections@1` 提供 Agent 设置分组。默认发行组合启用 `providers-acp`，它注册 `claude`、`codex`、`gemini`、下文「自带 ACP 模式的 CLI」里的十一种类型与 `custom`，共 15 个真实 Agent 类型；设置中的空状态表示该插件未启用，而不再表示 Claude 或 Codex 不可用。测试只在临时发行组合中加入可控测试 Provider，不向默认组合加入模拟 Agent。
 
 ## Provider 与 Profile
 
@@ -22,15 +22,37 @@ Principal 只选 Agent 类型而不指定 Profile 时，得到该类型的默认
 
 Agent 在 `session/new` 与原生恢复的 `session/load` 走同一条打开路径：两者以 `-32000` 要求先登录时，运行时按 Agent 自述的方式完成认证并各重试一次；重试后仍要求登录则停止运行并给出原因。只能由人在服务器上完成的登录则给出登录命令。
 
+### 自带 ACP 模式的 CLI
+
+其余十一种类型是它们自己的 ACP 程序：服务器上已安装的 CLI，加上各自文档给出的 ACP 参数。它们按显式命令、PATH 与常见安装目录的顺序查找，原样运行，不由 Aork 安装；程序缺失时提示里给出官方安装方式。版本探测只问程序自己的 `--version`（带上 ACP 参数会启动会话而不是应答），取输出里第一个语义化版本。
+
+| 类型 | 启动命令 | 认证方式（默认在前） | 登录观察 |
+| --- | --- | --- | --- |
+| `agy` Antigravity | `agy acp` | `none`、`api-key`（`GEMINI_API_KEY`） | 不观察：登录在系统钥匙串里 |
+| `codebuddy` CodeBuddy（WorkBuddy Code CLI 用同一个命令） | `codebuddy --acp` | `host-login`、`api-key`（`CODEBUDDY_API_KEY`） | `~/.codebuddy/CodeBuddyExtension/Data/Public/auth/` 下的登录文件 |
+| `copilot` GitHub Copilot CLI | `copilot --acp --stdio` | `none`、`api-key`（`COPILOT_GITHUB_TOKEN`） | 不观察：OAuth 登录在系统钥匙串里 |
+| `dsh` DeepSeek Harness | `dsh --profile acp` | `host-login`、`api-key`（`DEEPSEEK_API_KEY`） | `~/.dsh/.credentials.yaml` |
+| `grokbuild` Grok Build | `grok agent stdio` | `host-login`、`api-key`（`XAI_API_KEY`） | `~/.grok/auth.json` |
+| `hermes` Hermes Agent | `hermes acp` | `host-login` | `~/.hermes/.env` 或 `auth.json` |
+| `kimi` Kimi Code | `kimi acp` | `host-login`、`native-oauth`（`KIMI_CODE_HOME`） | 数据目录 `credentials/` 下的任一 JSON 文件 |
+| `mcode` MiniMax Code | `mcode acp` | `host-login` | `~/.minimax/auth/prod/<区域>/mcode-public/auth.json` |
+| `omp` Oh My Pi | `omp acp` | `none` | 不观察 |
+| `opencode` OpenCode | `opencode acp` | `none` | 不观察 |
+| `qoder` Qoder CLI | `qodercli --acp` | `none`、`api-key`（`QODER_PERSONAL_ACCESS_TOKEN`） | 不观察 |
+
+`none` 的含义不变：Agent 只得到运行时提供的宿主环境，用服务器账号自己的登录或它自己的凭据配置；未登录时由 Agent 在 ACP 里要求认证。登录无法观察的类型以 `none` 为默认，否则「需要先登录」会一直挡住启动。CLI 的 `api-key` 只把保存的凭据注入该 CLI 文档声明的那个变量，`HOME` 仍是服务器账号的真实目录。只有 Kimi 声明了能搬走整个数据目录的变量，因此只有它支持 `native-oauth`，登录命令是 `env KIMI_CODE_HOME={stateDirectory} kimi login`；其余 CLI 没有可搬走的状态目录，`native-oauth` 档案无法启动。Qoder 国内版可在插件配置里把 `qoder` 的显式命令指向 `qoderclicn`。
+
+这些类型的启动参数与认证方式取自各自的官方文档和 ACP 注册表，登录文件的位置取自各自文档或 cc-switch 的实现。本机只在已安装的 MiniMax Code 上核对过 `mcode acp` 与 `--version`，没有用任何真实账号跑过会话。cc-switch 支持而这里没有的类型：ZCode 的 CLI 只有自有的 app-server 协议，没有 ACP；OpenClaw 的 `openclaw acp` 是转发给常驻 Gateway 的桥接，不接受会话级 MCP 服务器；Pi 只能经第三方适配器 `pi-acp` 接入，而它没有可用的版本探测。
+
 ## 认证方式
 
 契约里的认证方式有四种，各自决定状态目录与凭据的含义：
 
 | 方式 | 状态目录 | 凭据 |
 | --- | --- | --- |
-| `none` | 不用于登录 | 不引用任何服务器凭据；Agent 只得到运行时提供的宿主环境。自定义 ACP 命令类型只支持这一种 |
-| `api-key` | Claude 与 Codex 把状态目录名（`CLAUDE_CONFIG_DIR`、`CODEX_HOME`）指向 Profile 自己的目录，`HOME` 指向该目录下的 `home` 子目录；Gemini 不声明状态目录名 | 引用一个服务器加密保存的手动凭据；它在 spawn 的回调里由凭据代理解密，并一次性注入 Provider 声明的注入名（`ANTHROPIC_API_KEY`、`OPENAI_API_KEY`、`GEMINI_API_KEY`、`GOOGLE_API_KEY` 之一） |
-| `native-oauth` | 同上，登录保存在 Profile 自己的状态目录里 | 不用服务器凭据；是否就绪由 Provider 在该目录中观察到的登录元数据决定；因登录命令依赖 Profile 自己的状态目录，仅 `native-oauth` 类型尚无配置时不在类型行显示登录状态与命令，需先保存配置 |
+| `none` | 不用于登录 | 不引用任何服务器凭据；Agent 只得到运行时提供的宿主环境。自定义 ACP 命令类型只支持这一种；登录无法观察的 CLI 以它为默认认证 |
+| `api-key` | Claude 与 Codex 把状态目录名（`CLAUDE_CONFIG_DIR`、`CODEX_HOME`）指向 Profile 自己的目录，`HOME` 指向该目录下的 `home` 子目录；Gemini 与其余 CLI 不声明状态目录名 | 引用一个服务器加密保存的手动凭据；它在 spawn 的回调里由凭据代理解密，并一次性注入 Provider 声明的注入名（`ANTHROPIC_API_KEY`、`OPENAI_API_KEY`、`GEMINI_API_KEY`、`GOOGLE_API_KEY` 之一，或该 CLI 文档声明的变量） |
+| `native-oauth` | 同上，登录保存在 Profile 自己的状态目录里；CLI 里只有 Kimi 支持这种方式 | 不用服务器凭据；是否就绪由 Provider 在该目录中观察到的登录元数据决定；因登录命令依赖 Profile 自己的状态目录，仅 `native-oauth` 类型尚无配置时不在类型行显示登录状态与命令，需先保存配置 |
 | `host-login` | 状态目录不参与登录，Agent 得到的是服务器账号真实 home 里的 `HOME` | 不用服务器凭据；服务器账号尚未登录时，Profile 显示“需要先登录”并给出登录命令，新建会话界面的类型菜单也直接给出该命令（尚无配置、无参数且默认认证为 `host-login` 的类型行同样直接给出） |
 
 ## 手动 API 凭据
@@ -73,4 +95,4 @@ node -e "require('node:fs').writeFileSync('/absolute/private/aork-master.key',re
 
 三个持久化变更命令（`agents.storeCredential`、`agents.createProfile`、`agents.editProfile`）复用 Host 的身份+commandId 去重和短同步事务：领域状态、结果、事件、回执同时提交。指纹是规范 wire JSON 的 SHA-256，不保存原始凭据载荷。相同内容重试返回原回执，内容变化冲突；启动 Token 或签名密钥轮换保留稳定主体及实体/回执身份。状态目录准备在事务外，失败或并发重复准备可能留下未引用目录，保留而不自动删除。`agents.installAdapter` 是显式的维护动作，在事务之外取回程序，不改动任何持久状态，完成后返回该 Provider 的最新检测结果。
 
-真实 Host/HTTP 测试覆盖实际 SQLite/WAL/数据文件中不存在已知测试明文、服务器 broker 可用、重启、缺钥/错钥恢复、Schema/参数/版本/凭据错误、原生目录保护、旧快照及回执。浏览器测试覆盖公开 Settings 的创建、编辑、刷新、重启与窄屏。所有验证均在本机 macOS，未部署远程服务。已验证的是真实 Host、真实 SQLite、真实 ACP 线上跑的可控适配器替身（`initialize` 与 `session/new` 由替身应答，登录状态由替身自己的登录文件决定），以及适配器查找顺序、受管安装、登录观察、默认 Profile 的惰性创建与受控子进程环境；没有执行任何真实云账号的登录（Claude、Codex、Gemini 的真实 OAuth 均未进行），也没有跑过真实的 Agent 账号。
+真实 Host/HTTP 测试覆盖实际 SQLite/WAL/数据文件中不存在已知测试明文、服务器 broker 可用、重启、缺钥/错钥恢复、Schema/参数/版本/凭据错误、原生目录保护、旧快照及回执。浏览器测试覆盖公开 Settings 的创建、编辑、刷新、重启与窄屏。所有验证均在本机 macOS，未部署远程服务。已验证的是真实 Host、真实 SQLite、真实 ACP 线上跑的可控适配器替身（`initialize` 与 `session/new` 由替身应答，登录状态由替身自己的登录文件决定），以及适配器查找顺序、受管安装、登录观察、默认 Profile 的惰性创建与受控子进程环境；CLI Agent 类型以替身程序覆盖启动参数、版本探测、登录文件观察，以及 `host-login` 与 `api-key` 两种档案下真实 Run 得到的环境；没有执行任何真实云账号的登录（Claude、Codex、Gemini 的真实 OAuth 均未进行），也没有跑过真实的 Agent 账号。

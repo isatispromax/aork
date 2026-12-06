@@ -14,7 +14,15 @@ export const WORKBENCH_INSPECTOR = 'aork.workbench.inspector@1';
 export const WORKBENCH_RAIL_SECTIONS = 'aork.workbench.rail-sections@1';
 export const WORKBENCH_INSPECTOR_TABS = 'aork.workbench.inspector-tabs@1';
 export const WORKBENCH_CONVERSATION_BAND = 'aork.workbench.conversation@1';
-export const preferencesSchema = z.object({ theme: z.enum(['light', 'dark', 'system']), sidebarOpen: z.boolean(), inspectorOpen: z.boolean(), inspectorWide: z.boolean() }).strict();
+/** How the settings layer's left navigation orders its entries, for the same principal as the other
+ * preferences. `order` names entry keys — the built-in 外观 is `appearance`, an extension section its
+ * qualified ID — in the manual order; entries it does not name keep the default order after those it
+ * does. Keys are bounded ASCII so a saved record stays inside the preferences snapshot's byte budget. */
+export const SETTINGS_NAV_ORDER_LIMIT = 64;
+export const settingsNavSchema = z.object({ sort: z.enum(['default', 'name', 'recent', 'custom']), order: z.array(z.string().min(1).max(128).regex(/^[\x21-\x7e]+$/)).max(SETTINGS_NAV_ORDER_LIMIT) }).strict();
+export type SettingsNavPreferences = z.infer<typeof settingsNavSchema>;
+export const defaultSettingsNav: SettingsNavPreferences = { sort: 'default', order: [] };
+export const preferencesSchema = z.object({ theme: z.enum(['light', 'dark', 'system']), sidebarOpen: z.boolean(), inspectorOpen: z.boolean(), inspectorWide: z.boolean(), /** Absent on records written before the navigation could be ordered; that absence is the default. */ settingsNav: settingsNavSchema.optional() }).strict();
 export type WorkbenchPreferences = z.infer<typeof preferencesSchema>;
 export const defaultPreferences: WorkbenchPreferences = { theme: 'system', sidebarOpen: true, inspectorOpen: true, inspectorWide: false };
 /** Legacy records named the right region after Files. Reading them is presentation
@@ -28,10 +36,14 @@ export function readPreferences(value: unknown): WorkbenchPreferences {
     sidebarOpen: pick('sidebarOpen'),
     inspectorOpen: pick('inspectorOpen', 'filesOpen'),
     inspectorWide: pick('inspectorWide', 'filesWide'),
+    settingsNav: pick('settingsNav'),
   };
   const parsed = preferencesSchema.safeParse(candidate);
   if (parsed.success) return parsed.data;
   const merged = { ...defaultPreferences, ...Object.fromEntries(Object.entries(candidate).filter(([, field]) => typeof field === 'boolean' || field === 'light' || field === 'dark' || field === 'system')) };
+  // A sound navigation order survives a record whose other fields are being recovered.
+  const nav = settingsNavSchema.safeParse(candidate.settingsNav);
+  if (nav.success) merged.settingsNav = nav.data;
   const recovered = preferencesSchema.safeParse(merged);
   return recovered.success ? recovered.data : defaultPreferences;
 }

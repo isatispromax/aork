@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { startHost, maintainProfile } from '../apps/server/src/host.js';
 import { AorkError } from '@aork/sdk';
@@ -12,7 +12,7 @@ import { AGENT_PROVIDER_REGISTRY, PROVIDER_LAUNCH_ENVIRONMENT_NAMES, detectionSc
 import type { AgentParameters, AgentProvider, AgentProviderRegistry } from '@aork/contracts/agent';
 import { waitUntil } from './fixtures/wait-until.js';
 import { CATALOG, isNpm } from '../plugins/providers-acp/src/catalog.js';
-import type { AdapterSpec, NpmAdapterSpec } from '../plugins/providers-acp/src/catalog.js';
+import type { AdapterSpec, CommandAdapterSpec, NpmAdapterSpec } from '../plugins/providers-acp/src/catalog.js';
 import { findOnPath, installDirectories, isExecutableFile, splitCommandLine } from '../plugins/providers-acp/src/environment.js';
 import { managedInstall, redactedTail } from '../plugins/providers-acp/src/managed-install.js';
 import { activate } from '../plugins/providers-acp/src/server.js';
@@ -50,6 +50,23 @@ for await (const line of lines) { const request = JSON.parse(line); let result;
 /** A native-looking Gemini CLI: an executable script that answers `--version` and records its arguments. */
 function geminiDouble(state: string): string {
   return `#!/bin/sh\nprintf '%s\\n' "$*" >> ${join(state, 'gemini-calls.txt')}\ncase " $* " in *" --version "*) echo 0.27.3; exit 0;; esac\nexit 2\n`;
+}
+
+/** A stand-in for a CLI that is its own ACP agent, written as an executable Node script so that no shell
+ * adds variables of its own: the surface the Plugin asks of a CLI (its own `--version`) plus an ACP
+ * double that records its environment. Every key-like variable is written out only as a digest. */
+function cliAdapterDouble(name: string, version: string, state: string): string {
+  return `const { appendFileSync, writeFileSync } = require('node:fs'); const { createHash } = require('node:crypto'); const { createInterface } = require('node:readline');
+const argv = process.argv.slice(2);
+if (argv.includes('--version')) { console.log(${JSON.stringify(`${name} ${version}`)}); process.exit(0); }
+appendFileSync(${JSON.stringify(join(state, 'cli-calls.jsonl'))}, JSON.stringify({ argv }) + '\\n');
+(async () => { const lines = createInterface({ input: process.stdin });
+for await (const line of lines) { const request = JSON.parse(line); let result;
+  if (request.method === 'initialize') result = { protocolVersion: 1, agentCapabilities: { loadSession: false }, agentInfo: { name: ${JSON.stringify(name)}, version: ${JSON.stringify(version)} }, authMethods: [] };
+  else if (request.method === 'session/new') { writeFileSync('acp-evidence.json', JSON.stringify({ argv, environment: Object.keys(process.env).sort(), home: process.env.HOME ?? null, digests: Object.fromEntries(Object.entries(process.env).filter(([key]) => /_API_KEY$|_TOKEN$/.test(key)).map(([key, value]) => [key, createHash('sha256').update(value).digest('hex')])) })); result = { sessionId: 'native-controlled' }; }
+  else { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'unsupported' } }) + '\\n'); continue; }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n'); } })();
+`;
 }
 
 /** A stand-in for the npm CLI. The mode file in HOME decides what it leaves behind. */
@@ -127,6 +144,15 @@ function context(pluginState: string, options: { config?: Record<string, unknown
   return { context: pluginContext, providers, dispose() { for (const dispose of disposers.splice(0).reverse()) dispose(); } };
 }
 function provider(providers: ReadonlyMap<string, AgentProvider>, id: string): AgentProvider { const found = providers.get(id); if (!found) throw new Error(`${id} is not registered`); return found; }
+/** The CLI Agent types that are their own ACP program, Gemini aside: it has its own probe below. */
+const CLIS: readonly CommandAdapterSpec[] = CATALOG.filter((candidate): candidate is CommandAdapterSpec => !isNpm(candidate) && candidate.id !== 'gemini');
+/** Every Agent type the Plugin registers, by id, in the order the registry lists them. */
+const EVERY_ID: readonly string[] = [...CATALOG.map(spec => spec.id), 'custom'].sort();
+/** A native-looking CLI: records every start, answers `--version` with its name and the version on the
+ * stream named, and exits otherwise. */
+function cliDouble(name: string, version: string, state: string, stream: 'stdout' | 'stderr' = 'stdout'): string {
+  return `#!/bin/sh\nprintf '%s\\n' "$*" >> ${join(state, `${name}-calls.txt`)}\ncase " $* " in *" --version "*) echo '${name} v${version}'${stream === 'stderr' ? ' >&2' : ''}; exit 0;; esac\nexit 2\n`;
+}
 
 describe('unit: the pieces of discovery and of the managed install', () => {
   let root = ''; let bin = ''; let home = ''; let state = ''; let pluginState = ''; let npmClient = '';
@@ -247,6 +273,8 @@ describe('unit: the pieces of discovery and of the managed install', () => {
     expect(await provider(providers, 'codex').detect()).toEqual({ status: 'unavailable', reason: 'adapter-missing', installable: true });
     expect(await provider(providers, 'gemini').detect()).toEqual({ status: 'unavailable', reason: 'adapter-missing' });
     expect(await provider(providers, 'custom').detect()).toEqual({ status: 'available', version: '0.0.0' });
+    // A CLI is never fetched: without its program it is simply missing.
+    for (const spec of CLIS) expect(await provider(providers, spec.id).detect(), spec.id).toEqual({ status: 'unavailable', reason: 'adapter-missing' });
     for (const adapter of CATALOG) {
       expect(await rejection(provider(providers, adapter.id).resolveLaunch!({ parameters: {}, environment: empty, signal: fresh() }))).toMatchObject({ code: 'ADAPTER_MISSING', status: 409, message: adapter.missingMessage });
     }
@@ -257,7 +285,7 @@ describe('unit: the pieces of discovery and of the managed install', () => {
 
   test('every Provider satisfies the metadata schema and keeps its plans inside the fixed name allowlist', async () => {
     const providers = activated({ searchInstallDirectories: false });
-    expect([...providers.keys()].sort()).toEqual(['claude', 'codex', 'custom', 'gemini']);
+    expect([...providers.keys()].sort()).toEqual(['agy', 'claude', 'codebuddy', 'codex', 'copilot', 'custom', 'dsh', 'gemini', 'grokbuild', 'hermes', 'kimi', 'mcode', 'omp', 'opencode', 'qoder']);
     const allowed = new Set<string>(PROVIDER_LAUNCH_ENVIRONMENT_NAMES);
     for (const candidate of providers.values()) {
       const { id, label, version, authentication, defaultAuthentication, parameters, description, install, login } = candidate;
@@ -289,6 +317,24 @@ describe('unit: the pieces of discovery and of the managed install', () => {
     expect(customProvider.authentication).toEqual(['none']); expect(customProvider.defaultAuthentication).toBe('none');
     expect(customProvider.launchEnvironment).toBeUndefined(); expect(customProvider.installProgram).toBeUndefined(); expect(customProvider.observeHostLogin).toBeUndefined();
     expect(customProvider.parameters.map(parameter => parameter.name)).toEqual(['command', 'args']); expect(customProvider.install).toEqual({ kind: 'command', command: '<command>' });
+    // Every CLI type: found on the server only, its default is its first method, and its sign-in commands
+    // belong to methods it supports.
+    for (const spec of CLIS) {
+      const candidate = provider(providers, spec.id);
+      expect(candidate.authentication, spec.id).toEqual([...spec.authentication]); expect(candidate.defaultAuthentication).toBe(spec.authentication[0]);
+      expect(candidate.install, spec.id).toEqual({ kind: 'command', command: spec.server.command }); expect(candidate.installProgram, spec.id).toBeUndefined();
+      expect(candidate.login!.every(entry => candidate.authentication.includes(entry.authentication)), spec.id).toBe(true);
+      expect(candidate.launchEnvironment?.['host-login'], spec.id).toEqual(spec.authentication.includes('host-login') ? { fixed: {}, stateDirectoryNames: [] } : undefined);
+    }
+    // A manual credential reaches a CLI only through the one variable its own documentation names.
+    const credentialVariables: Record<string, string> = { agy: 'GEMINI_API_KEY', codebuddy: 'CODEBUDDY_API_KEY', copilot: 'COPILOT_GITHUB_TOKEN', dsh: 'DEEPSEEK_API_KEY', grokbuild: 'XAI_API_KEY', qoder: 'QODER_PERSONAL_ACCESS_TOKEN' };
+    for (const spec of CLIS) expect(provider(providers, spec.id).launchEnvironment?.['api-key'], spec.id).toEqual(credentialVariables[spec.id] ? { fixed: {}, stateDirectoryNames: [], credentialName: credentialVariables[spec.id] } : undefined);
+    // Only Kimi moves its whole state directory, so only Kimi signs in inside a Profile of its own.
+    const isolated = CLIS.filter(spec => provider(providers, spec.id).launchEnvironment?.['native-oauth'] !== undefined);
+    expect(isolated.map(spec => spec.id)).toEqual(['kimi']);
+    expect(provider(providers, 'kimi').launchEnvironment?.['native-oauth']).toEqual({ fixed: {}, stateDirectoryNames: ['KIMI_CODE_HOME'] });
+    expect(provider(providers, 'kimi').login).toEqual([{ authentication: 'host-login', command: ['kimi', 'login'] }, { authentication: 'native-oauth', command: ['env', 'KIMI_CODE_HOME={stateDirectory}', 'kimi', 'login'] }]);
+    for (const spec of CLIS.filter(candidate => !isolated.includes(candidate))) expect(provider(providers, spec.id).observeNativeLogin, spec.id).toBeUndefined();
   });
 
   test('an explicit command wins: its script runs on the Host Node and detection reports its version', async () => {
@@ -392,6 +438,59 @@ describe('unit: the pieces of discovery and of the managed install', () => {
     expect(await provider(overridden, 'gemini').resolveLaunch!({ parameters: {}, environment: { PATH: bin, HOME: '' }, signal: fresh() })).toEqual({ executable: await realpath(gemini), arguments: ['--debug', '--experimental-acp'], protocol: 'acp-stdio' });
   });
 
+  test('every CLI Agent type starts its program with its ACP arguments and asks the version without them', async () => {
+    const providers = activated({ searchInstallDirectories: false });
+    for (const [index, spec] of CLIS.entries()) {
+      const program = join(bin, spec.server.command);
+      // Every other CLI prints its version on stderr: both streams answer the probe.
+      await writeFile(program, cliDouble(spec.id, '1.2.3', state, index % 2 === 1 ? 'stderr' : 'stdout'), { mode: 0o755 });
+      const candidate = provider(providers, spec.id);
+      expect(await candidate.detect(), spec.id).toEqual({ status: 'available', version: '1.2.3' });
+      expect(await candidate.resolveLaunch!({ parameters: {}, environment: controlled(), signal: fresh() }), spec.id).toEqual({ executable: await realpath(program), arguments: [...spec.server.arguments], protocol: 'acp-stdio' });
+      // The ACP arguments never reach the version probe: it is asked of the program alone.
+      expect((await readFile(join(state, `${spec.id}-calls.txt`), 'utf8')).trim().split('\n'), spec.id).toEqual(['--version']);
+      await rm(program);
+    }
+  });
+
+  test('an explicit command of a CLI Agent type names another program, and its arguments lead the ACP ones', async () => {
+    const spec = CLIS[0]!; const program = join(root, 'explicit-agent');
+    await writeFile(program, cliDouble('explicit', '3.4.5', state), { mode: 0o755 });
+    const candidate = provider(activated({ searchInstallDirectories: false, commands: { [spec.id]: `"${program}" --debug "two words"` } }), spec.id);
+    expect(await candidate.detect()).toEqual({ status: 'available', version: '3.4.5' });
+    expect(await candidate.resolveLaunch!({ parameters: {}, environment: empty, signal: fresh() })).toEqual({ executable: await realpath(program), arguments: ['--debug', 'two words', ...spec.server.arguments], protocol: 'acp-stdio' });
+    expect((await readFile(join(state, 'explicit-calls.txt'), 'utf8')).trim().split('\n')).toEqual(['--version']);
+  });
+
+  test("a CLI that keeps its login in files is observed by their names, in the account's home and in a Profile's own directory", async () => {
+    const providers = activated({ searchInstallDirectories: false });
+    const observed = CLIS.filter(spec => spec.loginState !== undefined && spec.loginState.kind !== 'status');
+    // A CLI whose login this Plugin cannot look at is never asked, and so never held back by it.
+    for (const spec of CLIS.filter(candidate => !observed.includes(candidate))) expect(provider(providers, spec.id).observeHostLogin, spec.id).toBeUndefined();
+    for (const spec of observed) {
+      const login = spec.loginState!; if (login.kind === 'status') throw new Error('a status command is not a file observation');
+      const candidate = provider(providers, spec.id);
+      // In the account's home the observation reads under the CLI's data directory.
+      const account = join(home, spec.dataDirectory!.home, login.directory);
+      expect(await candidate.observeHostLogin!(), spec.id).toBe('absent');
+      await mkdir(account, { recursive: true }); await mkdir(join(account, 'mcp')); await writeFile(join(account, 'notes.txt'), 'x');
+      // Entries that are not login files leave the account signed out; contents are never read.
+      expect(await candidate.observeHostLogin!(), spec.id).toBe('absent');
+      for (const name of login.kind === 'files' ? login.files : ['provider.json']) { await mkdir(dirname(join(account, name)), { recursive: true }); await writeFile(join(account, name), 'never read'); }
+      expect(await candidate.observeHostLogin!(), spec.id).toBe('observed');
+      await rm(account, { recursive: true, force: true });
+    }
+    // Kimi alone moves its whole state: the same observation reads the Profile's directory itself.
+    const candidate = provider(providers, 'kimi');
+    const directory = join(root, 'profile-state'); await mkdir(directory, { recursive: true, mode: 0o700 });
+    expect(await candidate.observeNativeLogin!({ stateDirectory: directory })).toBe('absent');
+    await mkdir(join(directory, 'credentials', 'mcp'), { recursive: true });
+    expect(await candidate.observeNativeLogin!({ stateDirectory: directory })).toBe('absent');
+    await writeFile(join(directory, 'credentials', 'kimi-code.json'), '{}');
+    expect(await candidate.observeNativeLogin!({ stateDirectory: directory })).toBe('observed');
+    expect(await candidate.observeNativeLogin!({ stateDirectory: join(root, 'absent-state') })).toBe('absent');
+  });
+
   test("login state is read through each adapter's own status command, in the Profile directory and in the account's home", async () => {
     const claude = await writeDouble('claude-agent-acp', { version: '0.113.0', status: 'claude' }); const codex = await writeDouble('codex-acp', { version: '@agentclientprotocol/codex-acp 2.12.1', status: 'codex' });
     const providers = activated({ searchInstallDirectories: false, commands: { claude, codex } });
@@ -461,16 +560,16 @@ describe('unit: the pieces of discovery and of the managed install', () => {
 
   test('a refused Provider stays unregistered without taking the others down, and disposal unregisters all', () => {
     const refused = context(pluginState, { refuse: id => id === 'custom' ? new AorkError('PROVIDER_CONFLICT', 'taken', 409) : undefined });
-    activate(refused.context); expect([...refused.providers.keys()].sort()).toEqual(['claude', 'codex', 'gemini']);
+    activate(refused.context); expect([...refused.providers.keys()].sort()).toEqual(EVERY_ID.filter(id => id !== 'custom'));
     refused.dispose(); expect(refused.providers.size).toBe(0);
     expect(() => activate(context(pluginState, { refuse: () => new TypeError('registry broken') }).context)).toThrow(/registry broken/);
-    const healthy = context(pluginState, { config: { searchInstallDirectories: false } }); activate(healthy.context); expect(healthy.providers.size).toBe(4); healthy.dispose(); expect(healthy.providers.size).toBe(0);
+    const healthy = context(pluginState, { config: { searchInstallDirectories: false } }); activate(healthy.context); expect(healthy.providers.size).toBe(EVERY_ID.length); healthy.dispose(); expect(healthy.providers.size).toBe(0);
   });
 });
 
 interface Execution { state: string; runId: string; detectedVersion?: string; agentVersion?: string; agentName?: string }
 interface HostFixture {
-  readonly directory: string; readonly state: string; readonly dataDir: string; readonly claudeEntry: string; readonly codexEntry: string; readonly customEntry: string;
+  readonly directory: string; readonly state: string; readonly dataDir: string; readonly home: string; readonly claudeEntry: string; readonly codexEntry: string; readonly customEntry: string; readonly cliProgram: string;
   readonly command: (name: string, payload: unknown, commandId?: string) => Promise<Response>;
   readonly overview: () => Promise<{ providers: Array<{ id: string; detection: unknown }>; profiles: Array<{ profile: { id: string; stateDirectory: string }; availability: string; reason: string | null; credentialStatus: string }> }>;
   createSession(profileId: string): Promise<{ session: { id: string }; workspace: { id: string; directory: string } }>;
@@ -481,7 +580,7 @@ interface HostFixture {
 /** A real Host whose discovery sees only what this fixture provides: an empty login-shell PATH
  * and home, the explicit commands it hands to `configure`, and the managed directory under the
  * data dir. */
-async function hostFixture(configure?: (paths: { claudeEntry: string; codexEntry: string; customEntry: string }) => Record<string, string>): Promise<HostFixture> {
+async function hostFixture(configure?: (paths: { claudeEntry: string; codexEntry: string; customEntry: string; cliProgram: string }) => Record<string, string>): Promise<HostFixture> {
   const directory = await mkdtemp(join(tmpdir(), 'aork-providers-acp-'));
   const distributionDir = join(directory, 'distribution'); await cp('dist', distributionDir, { recursive: true });
   const state = join(directory, 'state'); const home = join(directory, 'home'); const loginBin = join(directory, 'login-bin');
@@ -489,11 +588,14 @@ async function hostFixture(configure?: (paths: { claudeEntry: string; codexEntry
   const claudeEntry = join(directory, 'claude-agent-acp.mjs'); await writeFile(claudeEntry, adapterDouble({ name: 'claude-agent-acp', version: '0.113.0', status: 'claude', state }));
   const codexEntry = join(directory, 'codex-acp.mjs'); await writeFile(codexEntry, adapterDouble({ name: 'codex-acp', version: '@agentclientprotocol/codex-acp 2.12.1', status: 'codex', state }));
   const customEntry = join(directory, 'custom-acp.mjs'); await writeFile(customEntry, adapterDouble({ name: 'custom-acp', version: '1.0.0', status: 'none', state }));
+  // A CLI Agent type double: an executable the Plugin takes through an explicit command, standing in for `grok`.
+  const cliProgram = join(directory, 'grok');
+  await writeFile(cliProgram, `#!${process.execPath}\n${cliAdapterDouble('grok', '1.2.3', state)}`, { mode: 0o755 });
   vi.stubEnv('SHELL', join(directory, 'login-shell.sh'));
   await controlledShell(process.env.SHELL!, loginBin, home);
   const masterKeyFile = join(directory, 'master.key'); await writeFile(masterKeyFile, randomBytes(32), { mode: 0o600 });
   const profile = JSON.parse(await readFile('profiles/personal-server.json', 'utf8'));
-  const commands = configure?.({ claudeEntry, codexEntry, customEntry });
+  const commands = configure?.({ claudeEntry, codexEntry, customEntry, cliProgram });
   profile.plugins.find((plugin: { id: string }) => plugin.id === 'providers-acp').config = { searchInstallDirectories: false, ...(commands ? { commands } : {}) };
   profile.plugins.find((plugin: { id: string }) => plugin.id === 'agent-profiles').config = { masterKeyFile };
   const dataDir = join(directory, 'data');
@@ -524,7 +626,7 @@ async function hostFixture(configure?: (paths: { claudeEntry: string; codexEntry
     });
     return { workspace, execution: value.sessions.find(candidate => candidate.session.id === session.id)!.execution! };
   }
-  return { directory, state, dataDir: host.dataDir, claudeEntry, codexEntry, customEntry, command, overview, createSession, readySession, close };
+  return { directory, state, dataDir: host.dataDir, home, claudeEntry, codexEntry, customEntry, cliProgram, command, overview, createSession, readySession, close };
 }
 
 // Two full-profile boots; each block shares one Host.
@@ -535,12 +637,20 @@ describe('Host: providers-acp without explicit commands', () => {
 
   test('(a) every built-in type reports adapter-missing; only the npm kinds are installable and the custom type needs no program', async () => {
     const overview = await f.overview();
-    expect(overview.providers).toEqual([
+    // Listed by id, the whole catalogue is there.
+    expect(overview.providers.map(candidate => candidate.id)).toEqual([...EVERY_ID]);
+    expect(overview.providers).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'claude', version: '0.1.0', authentication: ['api-key', 'native-oauth', 'host-login'], defaultAuthentication: 'host-login', install: { kind: 'npm', package: '@agentclientprotocol/claude-agent-acp', version: '0.113.0' }, detection: { status: 'unavailable', reason: 'adapter-missing', installable: true } }),
       expect.objectContaining({ id: 'codex', install: { kind: 'npm', package: '@agentclientprotocol/codex-acp', version: '2.12.1' }, detection: { status: 'unavailable', reason: 'adapter-missing', installable: true } }),
       expect.objectContaining({ id: 'custom', authentication: ['none'], install: { kind: 'command', command: '<command>' }, parameters: [{ name: 'command', label: 'ACP 命令', type: 'string' }, { name: 'args', label: '参数（可选，空格分隔）', type: 'string' }], detection: { status: 'available', version: '0.0.0' } }),
       expect.objectContaining({ id: 'gemini', authentication: ['api-key', 'host-login'], install: { kind: 'command', command: 'gemini' }, login: [{ authentication: 'host-login', command: ['gemini'] }], detection: { status: 'unavailable', reason: 'adapter-missing' } }),
-    ]);
+    ]));
+    // Every CLI type is only ever found on the server: missing, and not installable.
+    for (const spec of CLIS) {
+      const candidate = overview.providers.find(entry => entry.id === spec.id)!;
+      expect(candidate, spec.id).toMatchObject({ version: '0.1.0', authentication: [...spec.authentication], defaultAuthentication: spec.authentication[0], install: { kind: 'command', command: spec.server.command }, detection: { status: 'unavailable', reason: 'adapter-missing' } });
+      expect(candidate.detection, spec.id).not.toHaveProperty('installable');
+    }
     expect(overview.providers.find(candidate => candidate.id === 'gemini')!.detection).not.toHaveProperty('installable');
   }, 30_000);
 
@@ -565,9 +675,9 @@ describe('Host: providers-acp without explicit commands', () => {
   }, 30_000);
 });
 
-describe('Host: providers-acp with explicit commands for the npm adapters', () => {
+describe('Host: providers-acp with explicit commands for the npm adapters and a CLI', () => {
   let f: HostFixture;
-  beforeAll(async () => { f = await hostFixture(paths => ({ claude: paths.claudeEntry, codex: paths.codexEntry })); }, 60_000);
+  beforeAll(async () => { f = await hostFixture(paths => ({ claude: paths.claudeEntry, codex: paths.codexEntry, grokbuild: paths.cliProgram })); }, 60_000);
   afterAll(async () => { vi.unstubAllEnvs(); await f.close(); });
   const row = async (profileId: string) => (await f.overview()).profiles.find(candidate => candidate.profile.id === profileId)!;
 
@@ -625,5 +735,36 @@ describe('Host: providers-acp with explicit commands for the npm adapters', () =
     const started = await f.command('sessions.startRun', { sessionId: session.id });
     expect(started.status).toBe(409);
     expect(await started.json()).toMatchObject({ error: { code: expect.stringMatching(/^(CUSTOM_COMMAND_UNAVAILABLE|PROVIDER_UNAVAILABLE)$/) } });
+  }, 30_000);
+
+  test('(f) a host-login Profile of a CLI type becomes available once the CLI\'s login file exists, and its Run gets only the host environment', async () => {
+    // No host-login Profile of the type yet: the type row itself reports the account's login.
+    expect((await f.overview()).providers.find(candidate => candidate.id === 'grokbuild')).toMatchObject({ detection: { status: 'available', version: '1.2.3' }, hostLogin: 'absent' });
+    const profile = (await (await f.command('agents.createProfile', { name: 'Grok on this server', providerId: 'grokbuild', parameters: {}, versionRequirement: '*', authentication: 'host-login', credentialRef: null })).json()).result;
+    // Not signed in yet: nothing under the account's ~/.grok names a login, so the Profile stays unavailable.
+    expect(await row(profile.id)).toMatchObject({ availability: 'unavailable', reason: 'native-authentication-required', credentialStatus: 'host-login-absent' });
+    await mkdir(join(f.home, '.grok'), { recursive: true }); await writeFile(join(f.home, '.grok', 'auth.json'), '{"never":"read"}');
+    expect(await row(profile.id)).toMatchObject({ availability: 'available', reason: null, credentialStatus: 'host-login-observed' });
+    const { workspace, execution } = await f.readySession(profile.id);
+    const evidence = JSON.parse(await readFile(join(workspace.directory, 'acp-evidence.json'), 'utf8'));
+    // The account's own home, no managed credential, and the ACP arguments the type names.
+    expect(evidence.environment).toEqual(['HOME', 'LANG', 'PATH', ...systemNames].sort());
+    expect(evidence).toMatchObject({ home: join(f.directory, 'home'), digests: {}, argv: ['agent', 'stdio'] });
+    expect(execution.detectedVersion).toBe('1.2.3'); expect(execution.agentVersion).toBe('1.2.3'); expect(execution.agentName).toBe('grok');
+    await f.command('sessions.endRun', { runId: execution.runId });
+  }, 30_000);
+
+  test('(g) an API-key Profile of a CLI type gets its credential in the variable the CLI documents, and the account\'s own home', async () => {
+    const secret = `grok-api-sentinel-${crypto.randomUUID()}`;
+    const credential = (await (await f.command('agents.storeCredential', { providerId: 'grokbuild', label: 'xAI key', secret })).json()).result;
+    const profile = (await (await f.command('agents.createProfile', { name: 'Grok with a key', providerId: 'grokbuild', parameters: {}, versionRequirement: '*', authentication: 'api-key', credentialRef: credential.id })).json()).result;
+    expect(await row(profile.id)).toMatchObject({ availability: 'available', reason: null, credentialStatus: 'ready' });
+    const { workspace, execution } = await f.readySession(profile.id);
+    const evidence = JSON.parse(await readFile(join(workspace.directory, 'acp-evidence.json'), 'utf8'));
+    expect(evidence.environment).toEqual(['HOME', 'LANG', 'PATH', 'XAI_API_KEY', ...systemNames].sort());
+    expect(evidence).toMatchObject({ home: join(f.directory, 'home'), digests: { XAI_API_KEY: createHash('sha256').update(secret).digest('hex') } });
+    expect(execution.detectedVersion).toBe('1.2.3'); expect(execution.agentName).toBe('grok');
+    await f.command('sessions.endRun', { runId: execution.runId });
+    expect(await scanFor(f.dataDir, secret)).toEqual([]);
   }, 30_000);
 });

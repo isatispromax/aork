@@ -22,6 +22,8 @@
  */
 import {
   upstreamFormatFor,
+  failoverEnabledFor,
+  tuningFor,
   shouldStripCodexClientFingerprintHeader,
   type AgentId,
   type ConversionContext,
@@ -33,6 +35,7 @@ import {
   type UsageSample,
 } from '../../shared/../contracts.js';
 import { providerBaseUrl } from '../../shared/launchOverrides.js';
+import { isProtectedLocalProxyHeaderName, mergeJsonOverride } from '../../shared/requestOverrides.js';
 import type { Provider } from '../../shared/types.js';
 import { applyAuthHeaders, AuthError, resolveAuthPlan } from './auth.js';
 import { mapRequestModel } from './modelMapper.js';
@@ -164,7 +167,7 @@ export class Forwarder {
         bindingId: request.bindingId,
         agent: request.agent,
         routeProvider: request.binding.provider,
-        failoverEnabled: settings.failoverEnabled,
+        failoverEnabled: failoverEnabledFor(settings, request.agent),
         ...(this.deps.resolveFailoverQueue !== undefined ? { queueProviders: this.deps.resolveFailoverQueue(request.agent) } : {}),
       });
     } catch (error) {
@@ -173,7 +176,9 @@ export class Forwarder {
 
     // forwarder.rs:847-848：单候选或非链路时旁路熔断器。
     const bypass = chain.providers.length <= 1 || !chain.failoverChain;
-    const maxAttempts = settings.maxRetries + 1;
+    // 九项按请求的 Agent 取值（cc-switch 每 appType 独立参数；tuningByAgent 覆盖全局）。
+    const tuning = tuningFor(settings, request.agent);
+    const maxAttempts = tuning.maxRetries + 1;
     let attempted = 0;
     let lastError: unknown = undefined;
     let lastProvider: Provider | undefined = undefined;
@@ -271,6 +276,9 @@ export class Forwarder {
       codexResponsesInbound: context.codexResponsesInbound,
       forceIdentityEncoding: format !== 'native',
     });
+    // 本地代理请求覆盖（headers.rs apply_local_proxy_header_overrides）：按名插入/替换，
+    // 受保护头与非法值跳过（入库前已校验，这里只兜底）。
+    applyLocalProxyHeaderOverrides(outboundHeaders, provider.meta?.localProxyRequestOverrides?.headers);
 
     // 模型映射：Claude 档位 / Codex 换家（只在故障转移链上换）。
     const parsed = parseRequestBody(request.body);
@@ -302,8 +310,27 @@ export class Forwarder {
       outboundBody = Buffer.from(JSON.stringify(convertedRequestBody ?? {}), 'utf8');
     }
 
+    // 本地代理请求覆盖（request_body.rs apply_local_proxy_body_overrides）：对最终
+    // 出站体深合并；顶层 stream 受保护。体不可解析（非 JSON）时跳过，不拦请求。
+    const bodyOverrides = provider.meta?.localProxyRequestOverrides?.body;
+    if (bodyOverrides !== undefined && outboundBody !== undefined && outboundBody.length > 0) {
+      try {
+        const outboundJson: unknown = JSON.parse(Buffer.from(outboundBody).toString('utf8'));
+        if (outboundJson !== null && typeof outboundJson === 'object' && !Array.isArray(outboundJson)) {
+          const target = outboundJson as Record<string, unknown>;
+          if (mergeJsonOverride(target, bodyOverrides)) {
+            outboundBody = Buffer.from(JSON.stringify(target), 'utf8');
+          }
+        }
+      } catch {
+        // 覆盖只对 JSON 请求体有意义；其余形态原样转发。
+      }
+    }
+
     // 三段超时之一：首字节（响应头等待）；故障转移关闭时禁用（handler_context.rs:357-370）。
-    const firstByteTimeoutMs = settings.failoverEnabled && settings.firstByteTimeoutSeconds > 0 ? settings.firstByteTimeoutSeconds * 1000 : 0;
+    // 超时三参按请求的 Agent 取值（tuningByAgent 覆盖全局）。
+    const tuning = tuningFor(settings, agent);
+    const firstByteTimeoutMs = failoverEnabledFor(settings, agent) && tuning.firstByteTimeoutSeconds > 0 ? tuning.firstByteTimeoutSeconds * 1000 : 0;
     let upstream: UpstreamResponse;
     try {
       upstream = await this.deps.dispatcher.dispatch(url, {
@@ -326,8 +353,8 @@ export class Forwarder {
 
     const contentType = contentTypeOf(upstream.headers);
     const streaming = isSseResponse(contentType, status, context.requestWantsStream);
-    const streamIdleTimeoutMs = settings.failoverEnabled && settings.streamIdleTimeoutSeconds > 0 ? settings.streamIdleTimeoutSeconds * 1000 : 0;
-    const nonStreamingTimeoutMs = settings.failoverEnabled && settings.nonStreamingTimeoutSeconds > 0 ? settings.nonStreamingTimeoutSeconds * 1000 : 0;
+    const streamIdleTimeoutMs = failoverEnabledFor(settings, agent) && tuning.streamIdleTimeoutSeconds > 0 ? tuning.streamIdleTimeoutSeconds * 1000 : 0;
+    const nonStreamingTimeoutMs = failoverEnabledFor(settings, agent) && tuning.nonStreamingTimeoutSeconds > 0 ? tuning.nonStreamingTimeoutSeconds * 1000 : 0;
 
     if (format !== 'native' && adapter !== undefined) {
       return this.adaptedResponse(adapter, provider, upstream, context, {
@@ -604,6 +631,23 @@ function postProcessHeaders(headers: ReadonlyArray<readonly [string, string]>, o
     }
   }
   return result;
+}
+
+/**
+ * 本地代理请求覆盖的出站头应用（headers.rs apply_local_proxy_header_overrides）：
+ * 同名小写替换插入；空名 / 非法值 / 受保护头跳过。原地修改传入数组。
+ */
+function applyLocalProxyHeaderOverrides(headers: Array<readonly [string, string]>, overrides: Readonly<Record<string, string>> | undefined): void {
+  if (overrides === undefined) return;
+  for (const [rawName, rawValue] of Object.entries(overrides)) {
+    const name = rawName.trim().toLowerCase();
+    if (!name) continue;
+    if (isProtectedLocalProxyHeaderName(name)) continue;
+    if (/[\r\n\0]/.test(rawValue)) continue;
+    const index = headers.findIndex(([existing]) => existing.toLowerCase() === name);
+    if (index >= 0) headers[index] = [headers[index]![0], rawValue];
+    else headers.push([rawName.trim(), rawValue]);
+  }
 }
 
 /** 写出前重算 content-length（有体时）。 */

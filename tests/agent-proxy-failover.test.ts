@@ -143,7 +143,7 @@ describe('ProviderRouter 候选链与指针', () => {
 
   it('主供应商熔断恢复（half_open→closed）后重新回到候选链，指针随成功切回主供应商', () => {
     // recoverySeconds=0（bounds 允许 0-300）：免去墙钟等待，下一步检查即转 half_open。
-    const router = new ProviderRouter({ failureThreshold: 4, successThreshold: 2, breakerRecoverySeconds: 0, errorRatePercent: 60, minSamples: 10 });
+    const router = new ProviderRouter({ ...PROXY_ENGINE_SETTINGS_DEFAULTS, failureThreshold: 4, successThreshold: 2, breakerRecoverySeconds: 0, errorRatePercent: 60, minSamples: 10 });
     const queue = providers().slice(0, 2);
     const base = { bindingId: 'b3', agent: 'claude' as AgentId, routeProvider: queue[0]!, failoverEnabled: true, queueProviders: queue };
 

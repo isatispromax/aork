@@ -1,4 +1,4 @@
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { AorkError, isAorkError } from '@aork/sdk';
 import type { JsonValue } from '@aork/sdk';
@@ -7,7 +7,7 @@ import type { ServerPluginContext } from '@aork/sdk/server';
 import { AGENT_PROVIDER_REGISTRY, HOST_LAUNCH_ENVIRONMENT_NAMES } from '@aork/contracts/agent';
 import type { AgentLaunchDescription, AgentParameters, AgentProvider, AgentProviderRegistry, AuthenticationMethod, ProviderLaunchEnvironmentPlan } from '@aork/contracts/agent';
 import { CATALOG, custom, customArgumentsLength, customCommandLength, definitionVersion, isNpm } from './catalog.js';
-import type { AdapterId, AdapterSpec, FilesLogin, NpmServer, StatusLogin } from './catalog.js';
+import type { AdapterId, AdapterSpec, EntriesLogin, FilesLogin, NpmServer, StatusLogin } from './catalog.js';
 import { findOnPath, installDirectories, isExecutableFile, isRegularFile, searchDirectories, splitCommandLine } from './environment.js';
 import type { FileTest } from './environment.js';
 import { managedInstall } from './managed-install.js';
@@ -147,10 +147,12 @@ async function resolveAdapter(spec: AdapterSpec, discovery: Discovery, installer
 }
 
 async function observeStatus(resolved: Resolved, status: StatusLogin, environment: Environment): Promise<LoginObservation> {
-  // The status command is asked of the entry alone: an argument placed before `cli` would
-  // start the Codex ACP server instead of its status command.
-  const arguments_ = resolved.kind === 'npm' ? [resolved.entry, ...status.arguments] : [...resolved.arguments, ...status.arguments];
-  const result = await probe(launchOf(resolved).executable, arguments_, environment, loginTimeoutMilliseconds);
+  // The status command is asked of the program alone: an argument placed before `cli` would
+  // start the Codex ACP server instead of its status command, and a CLI's own ACP arguments
+  // would start that server rather than report anything.
+  const executable = resolved.kind === 'npm' ? launchOf(resolved).executable : resolved.executable;
+  const arguments_ = resolved.kind === 'npm' ? [resolved.entry, ...status.arguments] : [...status.arguments];
+  const result = await probe(executable, arguments_, environment, loginTimeoutMilliseconds);
   if (result.missing) return 'unknown';
   if (status.format === 'json') {
     try { const value = JSON.parse(result.stdout) as { loggedIn?: unknown }; return value.loggedIn === true ? 'observed' : value.loggedIn === false ? 'absent' : 'unknown'; }
@@ -162,23 +164,47 @@ async function observeStatus(resolved: Resolved, status: StatusLogin, environmen
 }
 
 /** Whether any of the known login files exists; names are checked, contents are never read. */
-async function observeFiles(files: FilesLogin, home: string | undefined): Promise<LoginObservation> {
-  if (!home || !isAbsolute(home)) return 'unknown';
+async function observeFiles(files: FilesLogin, root: string | undefined): Promise<LoginObservation> {
+  if (!root || !isAbsolute(root)) return 'unknown';
   for (const name of files.files) {
-    try { if ((await stat(join(home, files.directory, name))).isFile()) return 'observed'; }
+    try { if ((await stat(join(root, files.directory, name))).isFile()) return 'observed'; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'unknown'; }
   }
   return 'absent';
 }
 
+/** Whether the directory holds an entry whose name matches; the directory is listed, nothing is opened. */
+async function observeEntries(entries: EntriesLogin, root: string | undefined): Promise<LoginObservation> {
+  if (!root || !isAbsolute(root)) return 'unknown';
+  let names: string[];
+  try { names = await readdir(join(root, entries.directory)); }
+  catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'unknown'; }
+  return names.some(name => entries.pattern.test(name)) ? 'observed' : 'absent';
+}
+
+function observeNames(state: FilesLogin | EntriesLogin, root: string | undefined): Promise<LoginObservation> {
+  return state.kind === 'files' ? observeFiles(state, root) : observeEntries(state, root);
+}
+
 function adapterProvider(spec: AdapterSpec, discovery: Discovery, installer: ManagedInstall): AgentProvider {
   const fetchable = isNpm(spec);
+  const loginState = spec.loginState;
+  const relocation = spec.launchEnvironment['native-oauth'];
   const plans: Partial<Record<AuthenticationMethod, ProviderLaunchEnvironmentPlan>> = {};
   for (const [method, plan] of Object.entries(spec.launchEnvironment) as [AuthenticationMethod, ProviderLaunchEnvironmentPlan][]) plans[method] = structuredClone(plan);
 
-  async function observe(environment: Environment): Promise<LoginObservation> {
+  /** The directory a file observation is read under: the Profile's own directory for an isolated login,
+   * else the account's home — or the CLI's data directory inside it. */
+  function observationRoot(environment: Environment, stateDirectory?: string): string | undefined {
+    if (stateDirectory !== undefined) return stateDirectory;
+    return environment.HOME !== undefined && spec.dataDirectory ? join(environment.HOME, spec.dataDirectory.home) : environment.HOME;
+  }
+
+  async function observe(environment: Environment, stateDirectory?: string): Promise<LoginObservation> {
     const state = spec.loginState;
-    if (state.kind === 'files') return observeFiles(state, environment.HOME);
+    // A CLI whose login this Plugin cannot look at is never called about it.
+    if (!state) return 'unknown';
+    if (state.kind !== 'status') return observeNames(state, observationRoot(environment, stateDirectory));
     try { return await observeStatus(await resolveAdapter(spec, discovery, installer, environment), state, environment); }
     catch { return 'unknown'; }
   }
@@ -212,19 +238,22 @@ function adapterProvider(spec: AdapterSpec, discovery: Discovery, installer: Man
       return version ? { status: 'available', version } : { status: 'unavailable', reason: 'provider-failed' };
     },
     // The account's real home, as a host-login Profile will see it.
-    async observeHostLogin() {
-      try { return await observe({ ...await hostEnvironment(), ...spec.environment }); }
-      catch { return 'unknown'; }
-    },
-    ...(spec.loginState.kind === 'status' ? {
+    ...(loginState ? {
+      async observeHostLogin(): Promise<LoginObservation> {
+        try { return await observe({ ...await hostEnvironment(), ...spec.environment }); }
+        catch { return 'unknown'; }
+      },
+    } : {}),
+    // Asked only of a type whose state can move to the Profile's own directory.
+    ...(loginState && relocation ? {
       async observeNativeLogin({ stateDirectory }: { stateDirectory: string }): Promise<LoginObservation> {
-        const state = spec.loginState;
-        if (state.kind !== 'status') return 'unknown';
-        const names = spec.launchEnvironment['native-oauth']?.stateDirectoryNames ?? [];
+        // A file observation reads the directory itself; a status command is asked under it.
+        if (loginState.kind !== 'status') return observeNames(loginState, stateDirectory);
+        const names = relocation.stateDirectoryNames ?? [];
         const environment = { ...nativeProbeEnvironment, ...spec.environment, ...Object.fromEntries(names.map(name => [name, stateDirectory])), HOME: stateDirectory };
         try {
           // The Adapter is found where the account has it; only the status command sees the isolated directory.
-          return await observeStatus(await resolveAdapter(spec, discovery, installer, await hostEnvironment()), state, environment);
+          return await observeStatus(await resolveAdapter(spec, discovery, installer, await hostEnvironment()), loginState, environment);
         }
         catch { return 'unknown'; }
       },

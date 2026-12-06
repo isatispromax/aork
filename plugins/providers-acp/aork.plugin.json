@@ -20,12 +20,23 @@
       "commands": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Explicit ACP adapter programs per Agent type, searched before the managed install and PATH. Each value is either an absolute path or a bare command name, optionally followed by arguments. Arguments are split like a shell command line (single quotes, double quotes, backslash escapes) but never run through a shell: no variable expansion or globbing. An entry that cannot be resolved is ignored and discovery continues.",
+        "description": "Explicit ACP programs per Agent type, searched before the managed install and PATH. Each value is either an absolute path or a bare command name, optionally followed by arguments. Arguments are split like a shell command line (single quotes, double quotes, backslash escapes) but never run through a shell: no variable expansion or globbing. An entry that cannot be resolved is ignored and discovery continues.",
         "propertyNames": {
           "enum": [
             "claude",
             "codex",
-            "gemini"
+            "gemini",
+            "agy",
+            "codebuddy",
+            "copilot",
+            "dsh",
+            "grokbuild",
+            "hermes",
+            "kimi",
+            "mcode",
+            "omp",
+            "opencode",
+            "qoder"
           ]
         },
         "properties": {
@@ -46,6 +57,72 @@
             "minLength": 1,
             "maxLength": 4096,
             "description": "Program that starts Gemini CLI in ACP mode: an executable file path or a bare command name (default gemini), optionally with leading arguments. --experimental-acp is always appended."
+          },
+          "agy": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Program that starts Antigravity in ACP mode: an executable file path or a bare command name (default agy), optionally with leading arguments. acp is always appended."
+          },
+          "codebuddy": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Program that starts CodeBuddy (also the WorkBuddy Code CLI) in ACP mode: an executable file path or a bare command name (default codebuddy), optionally with leading arguments. --acp is always appended."
+          },
+          "copilot": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Program that starts GitHub Copilot CLI in ACP mode: an executable file path or a bare command name (default copilot), optionally with leading arguments. --acp --stdio are always appended."
+          },
+          "dsh": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Program that starts DeepSeek Harness in ACP mode: an executable file path or a bare command name (default dsh), optionally with leading arguments. --profile acp is always appended."
+          },
+          "grokbuild": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Program that starts Grok Build in ACP mode: an executable file path or a bare command name (default grok), optionally with leading arguments. agent stdio is always appended."
+          },
+          "hermes": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Program that starts Hermes Agent in ACP mode: an executable file path or a bare command name (default hermes), optionally with leading arguments. acp is always appended."
+          },
+          "kimi": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Program that starts Kimi Code in ACP mode: an executable file path or a bare command name (default kimi), optionally with leading arguments. acp is always appended."
+          },
+          "mcode": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Program that starts MiniMax Code in ACP mode: an executable file path or a bare command name (default mcode), optionally with leading arguments. acp is always appended."
+          },
+          "omp": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Program that starts Oh My Pi in ACP mode: an executable file path or a bare command name (default omp), optionally with leading arguments. acp is always appended."
+          },
+          "opencode": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Program that starts OpenCode in ACP mode: an executable file path or a bare command name (default opencode), optionally with leading arguments. acp is always appended."
+          },
+          "qoder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Program that starts Qoder CLI in ACP mode: an executable file path or a bare command name (default qodercli; the CN edition is qoderclicn), optionally with leading arguments. --acp is always appended."
           }
         }
       },

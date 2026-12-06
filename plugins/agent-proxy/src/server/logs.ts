@@ -27,6 +27,10 @@ import type { AgentProxyRepository } from '../persistence/repository.js';
 export const MAX_ERROR_MESSAGE_CHARS = 4096;
 export const DEFAULT_LIST_LOGS_LIMIT = 50;
 export const MAX_LIST_LOGS_LIMIT = 500;
+/** 带参快照单页条数上限（request-log-server-side-query；pageSize 选项最大 50，留余量）。 */
+export const MAX_PAGE_SIZE = 200;
+/** 筛选下拉选项池的行数上限（request-log-provider-model-filter）。 */
+export const MAX_SCOPE_ROWS = 200;
 
 /** 按字符截断，保留前缀的状态行/错误码（logger.rs:21-26）。 */
 export function boundErrorMessage(message: string): string {
@@ -48,11 +52,13 @@ export interface ListLogsOptions {
 
 export interface RequestLogStore {
   /**
-   * 落一条请求日志；usage（usagePromise 的产物）合成 input/output/cacheRead token 列
-   * 与 firstTokenMs。同语义重放静默跳过（返回既有行）；语义冲突走确定性回退 id。
+   * 落一条请求日志；usage（usagePromise 的产物）合成 input/output/cacheRead/cacheWrite
+   * token 列与 firstTokenMs。同语义重放静默跳过（返回既有行）；语义冲突走确定性回退 id。
    */
   appendLog(input: RequestLogInput, usage?: UsageSample): RequestLogRecord;
   listLogs(options?: ListLogsOptions, tx?: ReadSnapshot): RequestLogRecord[];
+  /** 按 requestId 单独查询（request-log-detail-drawer）；不存在返回 undefined。 */
+  getRequest(requestId: string, tx?: ReadSnapshot): RequestLogRecord | undefined;
 }
 
 export interface RequestLogStoreDeps {
@@ -68,6 +74,7 @@ interface LogSemantic {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
+  cacheCreationTokens: number;
 }
 
 function semanticOf(record: RequestLogRecord): LogSemantic {
@@ -79,6 +86,7 @@ function semanticOf(record: RequestLogRecord): LogSemantic {
     inputTokens: record.inputTokens ?? 0,
     outputTokens: record.outputTokens ?? 0,
     cacheReadTokens: record.cacheReadTokens ?? 0,
+    cacheCreationTokens: record.cacheCreationTokens ?? 0,
   };
 }
 
@@ -89,7 +97,8 @@ function semanticSha256(semantic: LogSemantic): string {
 function sameSemantic(a: LogSemantic, b: LogSemantic): boolean {
   return a.agent === b.agent && a.providerId === b.providerId && a.model === b.model
     && a.statusCode === b.statusCode && a.inputTokens === b.inputTokens
-    && a.outputTokens === b.outputTokens && a.cacheReadTokens === b.cacheReadTokens;
+    && a.outputTokens === b.outputTokens && a.cacheReadTokens === b.cacheReadTokens
+    && a.cacheCreationTokens === b.cacheCreationTokens;
 }
 
 export function createRequestLogStore(deps: RequestLogStoreDeps): RequestLogStore {
@@ -106,6 +115,7 @@ export function createRequestLogStore(deps: RequestLogStoreDeps): RequestLogStor
     if (input.bindingId !== undefined) record.bindingId = input.bindingId;
     if (input.model !== undefined) record.model = input.model;
     if (input.outboundModel !== undefined) record.outboundModel = input.outboundModel;
+    if (input.providerName !== undefined && input.providerName !== '') record.providerName = input.providerName;
     if (input.statusCode !== undefined) record.statusCode = input.statusCode;
     if (input.latencyMs !== undefined) record.latencyMs = input.latencyMs;
     const firstTokenMs = usage?.firstTokenMs ?? input.firstTokenMs;
@@ -116,6 +126,9 @@ export function createRequestLogStore(deps: RequestLogStoreDeps): RequestLogStor
     if (outputTokens !== undefined) record.outputTokens = outputTokens;
     const cacheReadTokens = usage?.cacheReadTokens ?? input.cacheReadTokens;
     if (cacheReadTokens !== undefined) record.cacheReadTokens = cacheReadTokens;
+    // 缓存写入（request-log-cache-write-column）：此前 UsageSample 的值在这里被丢弃。
+    const cacheCreationTokens = usage?.cacheCreationTokens ?? input.cacheCreationTokens;
+    if (cacheCreationTokens !== undefined) record.cacheCreationTokens = cacheCreationTokens;
     if (input.errorMessage !== undefined) record.errorMessage = boundErrorMessage(input.errorMessage);
     return record;
   }
@@ -152,6 +165,10 @@ export function createRequestLogStore(deps: RequestLogStoreDeps): RequestLogStor
       if (options.providerId !== undefined) return repository.requestLogsByProvider(options.providerId, limit, tx);
       return repository.requestLogs(limit, tx);
     },
+
+    getRequest(requestId, tx) {
+      return repository.requestLog(requestId, tx);
+    },
   };
 }
 
@@ -163,6 +180,7 @@ export const requestLogRecordSchema = z.object({
   requestId: z.string().min(1).max(256),
   agent: z.enum(AGENT_IDS),
   providerId: z.string().min(1).max(200),
+  providerName: z.string().max(200).optional(),
   bindingId: z.string().min(1).max(64).optional(),
   model: z.string().max(256).optional(),
   outboundModel: z.string().max(256).optional(),
@@ -172,7 +190,34 @@ export const requestLogRecordSchema = z.object({
   inputTokens: z.number().int().nonnegative().optional(),
   outputTokens: z.number().int().nonnegative().optional(),
   cacheReadTokens: z.number().int().nonnegative().optional(),
+  cacheCreationTokens: z.number().int().nonnegative().optional(),
   isStreaming: z.boolean(),
   errorMessage: z.string().max(MAX_ERROR_MESSAGE_CHARS).optional(),
   createdAt: z.number().int().nonnegative(),
+}).strict();
+
+/** agentProxy.requestLogsIndex 快照的参数与载荷 schema（服务端校验 + 客户端复用）。 */
+export const requestLogsQuerySchema = z.object({
+  agent: z.enum(AGENT_IDS).optional(),
+  provider: z.string().max(200).optional(),
+  model: z.string().max(256).optional(),
+  statusCode: z.coerce.number().int().min(0).max(599).optional(),
+  start: z.coerce.number().int().nonnegative().optional(),
+  end: z.coerce.number().int().nonnegative().optional(),
+  page: z.coerce.number().int().min(1).optional(),
+  pageSize: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
+});
+
+export const requestLogsPageSchema = z.object({
+  logs: z.array(requestLogRecordSchema),
+  total: z.number().int().nonnegative(),
+  page: z.number().int().min(1),
+  pageSize: z.number().int().min(1),
+});
+
+/** 筛选下拉的选项池载荷（供应商与其名下模型，均带请求数、降序）。 */
+export const requestLogScopeRowSchema = z.object({ name: z.string().min(1), count: z.number().int().nonnegative() }).strict();
+export const requestLogScopesSchema = z.object({
+  providers: z.array(requestLogScopeRowSchema),
+  models: z.array(requestLogScopeRowSchema),
 }).strict();

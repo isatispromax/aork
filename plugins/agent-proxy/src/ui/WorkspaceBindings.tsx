@@ -21,8 +21,9 @@ import type { AuthenticationMethod } from '@aork/contracts/agent';
 import { AGENT_LABELS, AGENT_PROXY, bindingIdFor, proxyRoutePrefix, proxyRouteUrl } from '../contracts.js';
 import type { AgentId, BindingMode, GlobalBinding, WorkspaceBinding } from '../contracts.js';
 import type { Provider } from '../shared/types.js';
-import { proxyStyles, usePolled, describeGlobalBinding } from './RoutingSection.js';
+import { joinClasses } from './shared.js';
 import styles from './proxy.module.css';
+import { proxyStyles, usePolled, describeGlobalBinding } from './RoutingSection.js';
 
 const INHERIT_MODE: BindingMode = 'inherit';
 
@@ -40,11 +41,13 @@ export interface WorkspaceBindingsProps {
   status: { running: boolean; listenPort: number } | undefined;
   /** 当前 Agent 已保存档案的认证方式集合（native-oauth / host-login 显示零注入提示）。 */
   profileAuthentications: readonly AuthenticationMethod[];
+  /** 外部指定的选中工作区（页头「项目」入口的列表行点进来时定位到该工作区）。 */
+  focusWorkspaceId?: string | undefined;
   /** 保存成功后回调（总成重查 overview）。 */
   onChanged(): Promise<void> | void;
 }
 
-export function WorkspaceBindings({ runtime, agent, bindings, providers, globalBinding, status, profileAuthentications, onChanged }: WorkspaceBindingsProps) {
+export function WorkspaceBindings({ runtime, agent, bindings, providers, globalBinding, status, profileAuthentications, focusWorkspaceId, onChanged }: WorkspaceBindingsProps) {
   const workspaces = usePolled<WorkspaceOverview>(runtime, 'workspace.overview', 5000);
   const workspaceList: readonly Workspace[] = workspaces.value?.workspaces ?? [];
 
@@ -63,6 +66,13 @@ export function WorkspaceBindings({ runtime, agent, bindings, providers, globalB
       setSelectedWorkspaceId(workspaceList[0]!.id);
     }
   }, [workspaceList, selectedWorkspaceId]);
+
+  // 页头「项目」入口指定的选中工作区（二级页打开时定位）。
+  useEffect(() => {
+    if (focusWorkspaceId && workspaceList.some(workspace => workspace.id === focusWorkspaceId)) {
+      setSelectedWorkspaceId(focusWorkspaceId);
+    }
+  }, [focusWorkspaceId, workspaceList]);
 
   const selectedWorkspace = workspaceList.find(workspace => workspace.id === selectedWorkspaceId);
   const binding = bindings.find(item => item.workspaceId === selectedWorkspaceId && item.agent === agent);
@@ -136,7 +146,7 @@ export function WorkspaceBindings({ runtime, agent, bindings, providers, globalB
         <h3 id="agent-proxy-workspace-title" className={styles.sectionTitle} style={{ margin: 0 }}>项目生效范围</h3>
         <span className={styles.muted}>{AGENT_LABELS[agent]} · 工作区绑定按项目覆盖全局默认</span>
         <div style={{ flex: 1 }} />
-        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--aork-text, #0f1115)' }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--aork-fs-body)', color: 'var(--aork-text)' }}>
           工作区
           <select style={proxyStyles.select} value={selectedWorkspaceId} disabled={workspaceList.length === 0}
             onChange={event => switchWorkspace(event.target.value)} aria-label="选择工作区">
@@ -185,7 +195,7 @@ export function WorkspaceBindings({ runtime, agent, bindings, providers, globalB
                 : `${selectedWorkspace.name} 按全局默认生效：${resolvedLabel}`}
             </span>
             {isOverridden && (
-              <button type="button" style={proxyStyles.buttonQuiet} disabled={busy}
+              <button type="button" className={styles.linkButton} disabled={busy}
                 onClick={() => void saveBinding('inherit', '')} title="删除项目覆盖，恢复按全局默认生效">
                 恢复继承
               </button>
@@ -195,7 +205,7 @@ export function WorkspaceBindings({ runtime, agent, bindings, providers, globalB
           {/* 模式切换（查看态与生效态分离：改动需显式保存） */}
           <div role="radiogroup" aria-label={`${selectedWorkspace.name} 的绑定模式`} style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
             {modeOptions.map(option => (
-              <label key={option.value} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--aork-text, #0f1115)', cursor: 'pointer' }}>
+              <label key={option.value} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--aork-fs-body)', color: 'var(--aork-text)', cursor: 'pointer' }}>
                 <input type="radio" name="agent-proxy-binding-mode" checked={draftMode === option.value} disabled={busy}
                   onChange={() => { setDraftMode(option.value); setError(''); setNotice(''); }} />
                 {option.label}
@@ -220,7 +230,7 @@ export function WorkspaceBindings({ runtime, agent, bindings, providers, globalB
           {/* 本地路由：地址预览（与启动注入一致） */}
           {draftMode === 'route' && (
             <div style={{ marginTop: 8 }}>
-              <code style={{ fontSize: 12, fontFamily: 'var(--aork-font-code, monospace)', wordBreak: 'break-all' }}>{routeUrl || '派生路由地址中…'}</code>
+              <code style={{ fontSize: 'var(--aork-fs-caption)', fontFamily: 'var(--aork-font-code)', wordBreak: 'break-all' }}>{routeUrl || '派生路由地址中…'}</code>
               <p style={{ ...proxyStyles.hint, margin: '4px 0 0' }}>
                 该地址由启动注入自动写入（ANTHROPIC_BASE_URL / OPENAI_BASE_URL / GOOGLE_GEMINI_BASE_URL），无需手动配置；bindingId 由工作区与 Agent 确定性派生（{routeBindingId || '…'}）。
               </p>
@@ -228,7 +238,7 @@ export function WorkspaceBindings({ runtime, agent, bindings, providers, globalB
           )}
 
           <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-            <button type="button" style={proxyStyles.buttonSolid} disabled={busy || workspaceList.length === 0}
+            <button type="button" className={joinClasses(styles.buttonPrimary, styles.buttonNeutral)} disabled={busy || workspaceList.length === 0}
               onClick={() => void saveBinding(draftMode, draftProviderId)}>
               {busy ? '保存中…' : '保存项目绑定'}
             </button>

@@ -109,6 +109,150 @@ export const applyTemplateValues = (
   return traverse(config);
 };
 
+// ---------------------------------------------------------------------------
+// 模板变量（源：/home/isatis/gh/cc-switch/src/components/providers/forms/hooks/
+// useTemplateValues.ts:42-219）：套用含 templateValues 的预设后，用户在「参数配置」
+// 输入组里改值时只回写占位符所在的路径，不动用户对其它字段的修改。
+// ---------------------------------------------------------------------------
+
+/** 配置里的一段路径（逐层键名 / 数组下标）。 */
+export type TemplatePath = Array<string | number>;
+
+/** 收集配置中包含模板占位符（`${key}`）的字符串值所在路径。 */
+export const collectTemplatePaths = (
+  source: unknown,
+  templateKeys: string[],
+  currentPath: TemplatePath = [],
+  acc: TemplatePath[] = [],
+): TemplatePath[] => {
+  if (typeof source === "string") {
+    const hasPlaceholder = templateKeys.some((key) =>
+      source.includes(`\${${key}}`),
+    );
+    if (hasPlaceholder) {
+      acc.push([...currentPath]);
+    }
+    return acc;
+  }
+
+  if (Array.isArray(source)) {
+    source.forEach((item, index) =>
+      collectTemplatePaths(item, templateKeys, [...currentPath, index], acc),
+    );
+    return acc;
+  }
+
+  if (source && typeof source === "object") {
+    Object.entries(source).forEach(([key, value]) =>
+      collectTemplatePaths(value, templateKeys, [...currentPath, key], acc),
+    );
+  }
+
+  return acc;
+};
+
+/** 根据路径取值（路径落空返回 undefined）。 */
+const getValueAtPath = (source: any, path: TemplatePath) => {
+  return path.reduce<any>((acc, key) => {
+    if (acc === undefined || acc === null) {
+      return undefined;
+    }
+    return acc[key as keyof typeof acc];
+  }, source);
+};
+
+/** 根据路径设置值（中段缺失时按下一键的类型补对象 / 数组）。 */
+const setValueAtPath = (
+  target: any,
+  path: TemplatePath,
+  value: unknown,
+): any => {
+  if (path.length === 0) {
+    return value;
+  }
+
+  let current = target;
+
+  for (let i = 0; i < path.length - 1; i++) {
+    const key = path[i];
+    const nextKey = path[i + 1];
+    const isNextIndex = typeof nextKey === "number";
+
+    if (current[key as keyof typeof current] === undefined) {
+      current[key as keyof typeof current] = isNextIndex ? [] : {};
+    } else {
+      const currentValue = current[key as keyof typeof current];
+      if (isNextIndex && !Array.isArray(currentValue)) {
+        current[key as keyof typeof current] = [];
+      } else if (
+        !isNextIndex &&
+        (typeof currentValue !== "object" || currentValue === null)
+      ) {
+        current[key as keyof typeof current] = {};
+      }
+    }
+
+    current = current[key as keyof typeof current];
+  }
+
+  const finalKey = path[path.length - 1];
+  current[finalKey as keyof typeof current] = value;
+  return target;
+};
+
+/**
+ * 应用模板值到配置字符串（cc useTemplateValues.applyTemplateValuesToConfigString）：
+ * 以预设原始配置为底做一次全量替换得出「替换后的值」，再把占位路径上的这些值
+ * 写进「当前配置」（用户已改过的其它字段原样保留）；当前配置解析失败时整体回落
+ * 到替换后的预设配置。
+ */
+export const applyTemplateValuesToConfigString = (
+  presetConfig: any,
+  currentConfigString: string,
+  values: Record<string, TemplateValueConfig>,
+): string => {
+  const replacedConfig = applyTemplateValues(presetConfig, values);
+  const templateKeys = Object.keys(values);
+  if (templateKeys.length === 0) {
+    return JSON.stringify(replacedConfig, null, 2);
+  }
+
+  const placeholderPaths = collectTemplatePaths(presetConfig, templateKeys);
+
+  try {
+    const parsedConfig = currentConfigString.trim()
+      ? JSON.parse(currentConfigString)
+      : {};
+    let targetConfig: any;
+    if (Array.isArray(parsedConfig)) {
+      targetConfig = [...parsedConfig];
+    } else if (parsedConfig && typeof parsedConfig === "object") {
+      targetConfig = JSON.parse(JSON.stringify(parsedConfig));
+    } else {
+      targetConfig = {};
+    }
+
+    if (placeholderPaths.length === 0) {
+      return JSON.stringify(targetConfig, null, 2);
+    }
+
+    let mutatedConfig = targetConfig;
+
+    for (const path of placeholderPaths) {
+      const nextValue = getValueAtPath(replacedConfig, path);
+      if (path.length === 0) {
+        mutatedConfig = nextValue;
+      } else {
+        setValueAtPath(mutatedConfig, path, nextValue);
+      }
+    }
+
+    return JSON.stringify(mutatedConfig, null, 2);
+  } catch {
+    return JSON.stringify(replacedConfig, null, 2);
+  }
+};
+
 // 判断配置中是否存在 API Key 字段
 export const hasApiKeyField = (
   jsonString: string,

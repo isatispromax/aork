@@ -24,7 +24,8 @@ export function ProviderEmptyState({ onCreate }: ProviderEmptyStateProps): React
       <p className={styles.emptyHint}>从预设添加一家，或直接填一份自定义配置。添加后可以直连使用，也可以加入本地路由与故障转移队列。</p>
       {onCreate && (
         <div className={styles.emptyActions}>
-          <button type="button" className={joinClasses(styles.buttonPrimary, styles.buttonRoute)} onClick={onCreate}>
+          {/* v7「一个视图只有一个实心」：空状态入口走中性描边（cc-switch 同位按钮） */}
+          <button type="button" className={joinClasses(styles.buttonPrimary, styles.buttonNeutral)} onClick={onCreate}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
               <path d="M12 5v14M5 12h14" />
             </svg>

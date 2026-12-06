@@ -139,6 +139,10 @@ export function supportsOfficialProxyTakeover(
  * （注入发生在转发路径上，请求必须经过代理 = 接管当前 Agent），且按 providerType
  * 强制托管认证/格式而**无视 apiFormat**。因此 apiFormat 只是可能被用户改动或旧
  * 数据缺省的次要信号，OAuth 供应商一律以 providerType 判定。
+ *
+ * - claude / codex 的托管 OAuth 恒需路由；非 OAuth 则按各自原生格式及完整 URL
+ *   模式判断是否需要本地处理。
+ * - gemini 恒不需路由（与 cc-switch 对 gemini 的处理一致：恒 false）。
  */
 export function providerNeedsRouting(
   agent: AgentId,
@@ -147,6 +151,11 @@ export function providerNeedsRouting(
   if (isOfficialAccount(agent, provider)) return false;
 
   const isManagedOAuth = isOAuthProviderType(provider.meta?.providerType);
+
+  // 仅 claude / codex 参与判定；gemini 恒不需路由（对齐 cc-switch）。
+  if (agent !== "claude" && agent !== "codex") {
+    return false;
+  }
 
   // 托管 OAuth：凭据由代理注入，与 apiFormat 无关，必须接管。
   if (isManagedOAuth) return true;
@@ -174,12 +183,6 @@ export function providerNeedsRouting(
     );
   }
 
-  if (agent === "gemini") {
-    const fmt = provider.meta?.apiFormat;
-    // Gemini 原生是 generateContent；指向 OpenAI / Anthropic 格式上游时经代理转换（二期）。
-    return provider.meta?.isFullUrl === true || (!!fmt && fmt !== "gemini_native");
-  }
-
   return false;
 }
 
@@ -195,7 +198,8 @@ export function getRoutingReason(
   agent: AgentId,
   provider: Provider,
 ): string | null {
-  const isManagedOAuth = isOAuthProviderType(provider.meta?.providerType);
+  const isCopilotProvider =
+    agent === "claude" && provider.meta?.providerType === "github_copilot";
   const settingsConfig = provider.settingsConfig as Record<string, any>;
   const config = typeof settingsConfig?.config === "string" ? settingsConfig.config : undefined;
   const wireApi = config !== undefined ? extractCodexWireApi(config) : undefined;
@@ -211,10 +215,13 @@ export function getRoutingReason(
   // Determine why this provider requires the proxy.
   let proxyRequiredReason: string | null = null;
   if (providerNeedsRouting(agent, provider)) {
-    if (isManagedOAuth) {
+    if (isCopilotProvider) {
+      proxyRequiredReason = "使用 GitHub Copilot 作为 Claude 供应商";
+    } else if (isOAuthProviderType(provider.meta?.providerType)) {
       // 托管 OAuth（codex_oauth / xai_oauth 等）：凭据由本地代理注入，
       // 是否需路由由 providerType 权威决定，不看 apiFormat——避免被改成
-      // anthropic / 旧数据缺省 apiFormat 时漏判。
+      // anthropic / 旧数据缺省 apiFormat 时漏判。Claude 下的 Copilot
+      // 保留上面的专属文案。
       proxyRequiredReason = "使用托管 OAuth 登录（令牌由本地路由注入）";
     } else if (provider.meta?.apiFormat === "openai_chat" && agent === "claude") {
       proxyRequiredReason = "使用 OpenAI Chat 接口格式";
@@ -227,9 +234,10 @@ export function getRoutingReason(
       proxyRequiredReason = "使用 OpenAI Chat 接口格式";
     } else if (isCodexAnthropicFormat) {
       proxyRequiredReason = "使用 Anthropic Messages 接口格式";
-    } else if (agent === "gemini" && provider.meta?.apiFormat && provider.meta.apiFormat !== "gemini_native") {
-      proxyRequiredReason = "使用非 Gemini 原生接口格式";
-    } else if (provider.meta?.isFullUrl) {
+    } else if (
+      provider.meta?.isFullUrl &&
+      (agent === "claude" || agent === "codex")
+    ) {
       proxyRequiredReason = "开启了完整 URL 连接模式";
     } else {
       proxyRequiredReason = "需要本地路由处理请求";

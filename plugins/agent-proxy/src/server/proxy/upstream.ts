@@ -347,6 +347,70 @@ function isAbort(error: unknown): boolean {
   return error instanceof Error && (error.name === 'AbortError' || error.message === 'aborted' || error.message === 'first-byte-timeout' || error.message === 'connect-timeout');
 }
 
+// ---------------------------------------------------------------------------
+// 全局出站代理的统一出口（global-proxy-scope）：拉模型 / 端点测速 / 流检测 /
+// 上游测连等插件内出站请求都经这里发出——配置了 upstreamProxyUrl 时非回环目标
+// 走代理（http_client.rs get_for_url 的分发语义），回环目标一律直连。
+// ---------------------------------------------------------------------------
+
+/** 代理路径下的重定向跟随上限（直连路径交给 fetch 的 redirect:'follow'）。 */
+const UPSTREAM_REDIRECT_LIMIT = 5;
+
+/** UpstreamResponse → 标准 Response（204/304 不允许带体）。 */
+function toFetchResponse(response: UpstreamResponse): Response {
+  const headers = new Headers();
+  for (const [name, value] of response.headers) headers.append(name, value);
+  const bodyless = response.status === 204 || response.status === 304;
+  return new Response(bodyless ? null : response.stream, { status: response.status, headers });
+}
+
+async function dispatchOnce(upstreamProxyUrl: string, url: string, init: { method: string; headers: Record<string, string>; signal: AbortSignal | undefined }): Promise<Response> {
+  const dispatcher = new UpstreamDispatcher(upstreamProxyUrl);
+  try {
+    const response = await dispatcher.dispatch(url, {
+      method: init.method,
+      headers: Object.entries(init.headers).map(([name, value]) => [name, value] as const),
+      ...(init.signal !== undefined ? { signal: init.signal } : {}),
+    });
+    return toFetchResponse(response);
+  } finally {
+    dispatcher.destroy();
+  }
+}
+
+/**
+ * 插件出站请求的统一入口：未配置代理或目标为回环地址 → plain fetch（redirect 语义不变）；
+ * 否则经 UpstreamDispatcher 分发并手动跟随 GET 重定向（代理隧道不自动跟随）。
+ * 错误统一为 fetch 形态的异常，调用方按原有错误路径处理。
+ */
+export async function fetchViaUpstream(
+  upstreamProxyUrl: string | undefined,
+  url: string,
+  init: { method?: string; headers?: Record<string, string>; redirect?: 'follow' | 'manual'; signal?: AbortSignal } = {},
+): Promise<Response> {
+  const method = init.method ?? 'GET';
+  const headers = Object.fromEntries(Object.entries(new Headers(init.headers ?? {})).map(([name, value]) => [name, Array.isArray(value) ? value.join(', ') : value]));
+  const follow = (init.redirect ?? 'follow') === 'follow';
+  if (!upstreamProxyUrl || !upstreamProxyUrl.trim() || isLoopbackUrl(url)) {
+    return fetch(url, {
+      method,
+      headers,
+      redirect: follow ? 'follow' : 'manual',
+      ...(init.signal !== undefined ? { signal: init.signal } : {}),
+    });
+  }
+  let target = url;
+  for (let redirects = 0; ; redirects++) {
+    const response = await dispatchOnce(upstreamProxyUrl, target, { method, headers, signal: init.signal });
+    const location = follow && redirects < UPSTREAM_REDIRECT_LIMIT && (response.status === 301 || response.status === 302 || response.status === 303 || response.status === 307 || response.status === 308)
+      ? response.headers.get('location')
+      : null;
+    if (!location) return response;
+    void response.body?.cancel().catch(() => undefined);
+    target = new URL(location, target).toString();
+  }
+}
+
 /** 保序头 → node 请求头记录（同名头多值保留为数组）。 */
 function headerRecord(headers: ReadonlyArray<readonly [string, string]>): Record<string, string | string[]> {
   const record: Record<string, string | string[]> = {};

@@ -84,6 +84,8 @@ export interface RunningProxyServer {
   status(): ProxyEngineStatus;
   /** 实际绑定地址（监听地址/端口的热更新需要重启后生效）。 */
   boundAddress(): string;
+  /** 全部内存路由指针（bindingId → providerId；current-route-provider 的状态投影源）。 */
+  routePointers(): Array<{ bindingId: string; providerId: string }>;
 }
 
 /** 回环自检探针头（cc-switch loopback_probe.rs:12 的 aork 命名）。 */
@@ -214,6 +216,7 @@ export async function startProxyServer(options: StartProxyServerOptions): Promis
       };
     },
     boundAddress: () => state.boundAddress,
+    routePointers: () => router.routePointers(),
   };
 }
 

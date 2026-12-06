@@ -8,8 +8,9 @@
  *   x-goog-api-client: GeminiCLI/1.0）。
  * - 策略推断（providers/claude.rs:864-883）：OpenAI Chat/Responses 协议只认 Bearer；
  *   Anthropic Messages 上游按 apiKeyField 推断（AUTH_TOKEN→Bearer、API_KEY→x-api-key、
- *   直填默认 x-api-key）。Codex（providers/codex.rs:1240-1260）：anthropic 上游发
- *   x-api-key，其余 Bearer。Gemini（providers/gemini.rs:160-176）：x-goog-api-key。
+ *   直填默认 x-api-key）。Codex（providers/codex.rs:1240-1260）：anthropic 上游按
+ *   meta.apiKeyField 选头（API_KEY→x-api-key、默认 AUTH_TOKEN→Bearer），其余 Bearer。
+ *   Gemini（providers/gemini.rs:160-176）：x-goog-api-key。
  * - 原位替换（forwarder/headers.rs:477-501,604-609）：认证头在客户端原始位置被替换；
  *   客户端没发认证头时追加在末尾；三种认证头互斥，只发策略对应的那一组。
  * - CR/LF 校验（providers/adapter.rs:53-63）：凭据里出现控制字符/CR/LF 时报 AuthError，
@@ -64,7 +65,10 @@ export function resolveAuthPlan(agent: AgentId, provider: Provider, apiKey: stri
   if (agent === 'gemini') {
     strategy = 'google';
   } else if (agent === 'codex') {
-    strategy = format === 'anthropic' ? 'anthropic' : 'bearer';
+    // Anthropic 上游：认证字段由用户在 UI 里选（meta.apiKeyField，codex.rs:1240-1260）：
+    // ANTHROPIC_API_KEY → x-api-key（anthropic），默认 ANTHROPIC_AUTH_TOKEN → Bearer；
+    // 两者互斥，免得网关同时收到两组认证头打 401。其余 Codex 上游一律纯 Bearer。
+    strategy = format === 'anthropic' && provider.meta?.apiKeyField === 'ANTHROPIC_API_KEY' ? 'anthropic' : 'bearer';
   } else {
     // Claude：OpenAI Chat/Responses 协议只认 Bearer（claude.rs:866-873）。
     if (format === 'openai_chat' || format === 'openai_responses') {

@@ -46,6 +46,8 @@ export interface OverridesDependencies {
   credentials: CredentialBroker;
   /** 引擎监听状态；undefined = 未监听（route 态据此 fail closed）。 */
   listenState: () => { readonly port: number } | undefined;
+  /** 写给客户端的代理主机（proxy-client-host；空串 = 按监听地址回环推导）。 */
+  clientHost?: () => string | undefined;
 }
 
 /** 与 contracts.ts bindingIdFor 同构的同步版：sha256(`${workspaceId}:${agent}`) 前 12 hex。
@@ -84,7 +86,7 @@ function toAorkError(error: unknown): unknown {
 
 /** 组装绑定感知的覆写门面；server.ts 在 activate 期 provide(LAUNCH_OVERRIDES, …)。 */
 export function createOverrides(dependencies: OverridesDependencies): LaunchEnvironmentOverrides {
-  const { bindings, credentials, listenState } = dependencies;
+  const { bindings, credentials, listenState, clientHost } = dependencies;
   return {
     resolveOverrides(input) {
       try {
@@ -117,6 +119,7 @@ export function createOverrides(dependencies: OverridesDependencies): LaunchEnvi
         if (binding.mode === 'provider' && binding.provider === undefined) return Object.freeze({});
         // 只有直连指定供应商需要真凭据；route 态的凭据由代理在转发时自行解析。
         const apiKey = binding.mode === 'provider' && binding.provider ? resolveDirectApiKey(credentials, agent, binding.provider) : undefined;
+        const configuredClientHost = clientHost?.();
         const overrides = resolveLaunchOverridesForBinding({
           agent,
           authentication: input.authentication,
@@ -124,6 +127,7 @@ export function createOverrides(dependencies: OverridesDependencies): LaunchEnvi
           bindingId: bindingIdForSync(input.workspaceId, agent),
           // exactOptionalPropertyTypes：未监听/无凭据时字段整个缺席，而不是显式 undefined。
           ...(listenPort !== undefined ? { listenPort } : {}),
+          ...(configuredClientHost ? { clientHost: configuredClientHost } : {}),
           ...(apiKey !== undefined ? { apiKey } : {}),
         });
         return Object.freeze({ ...overrides });

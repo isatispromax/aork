@@ -47,7 +47,8 @@ export interface ProviderCardActionsProps {
 
 /**
  * 次要操作都收在 ⋯ 里：复制、检测连通、删除（destructive 红 + 禁用原因）。
- * 按钮一律纯图标 + title；有禁用原因时 title 即原因（原生 DisabledReason 语义）。
+ * 按钮一律纯图标：名字走 HoverTip 反色胶囊；有禁用原因时经 DisabledReason 报原因
+ * （aria-disabled 可聚焦 + 悬停/聚焦说明卡）。
  */
 export function ProviderCardActions({ providerName, presentation, onEdit, onDelete, onDuplicate, onTest, isTesting }: ProviderCardActionsProps): ReactNode {
   const { status, buttons, move, menuItems = [] } = presentation;
@@ -71,11 +72,11 @@ export function ProviderCardActions({ providerName, presentation, onEdit, onDele
 
       {move && (
         <div className={styles.moveGroup}>
-          <HoverIcon tip={`${PROXY_UI_TEXT.cardAction.moveUp}：${providerName}`} disabledReason={move.onUp ? undefined : '已在队列顶部'}>
+          <HoverIcon tip={PROXY_UI_TEXT.cardAction.moveUp(providerName)} disabledReason={move.onUp ? undefined : '已在队列顶部'}>
             <button
               type="button"
               className={styles.iconButton}
-              aria-label={`${PROXY_UI_TEXT.cardAction.moveUp}：${providerName}`}
+              aria-label={PROXY_UI_TEXT.cardAction.moveUp(providerName)}
               disabled={!move.onUp}
               onClick={move.onUp}
             >
@@ -84,11 +85,11 @@ export function ProviderCardActions({ providerName, presentation, onEdit, onDele
               </svg>
             </button>
           </HoverIcon>
-          <HoverIcon tip={`${PROXY_UI_TEXT.cardAction.moveDown}：${providerName}`} disabledReason={move.onDown ? undefined : '已在队列末尾'}>
+          <HoverIcon tip={PROXY_UI_TEXT.cardAction.moveDown(providerName)} disabledReason={move.onDown ? undefined : '已在队列末尾'}>
             <button
               type="button"
               className={styles.iconButton}
-              aria-label={`${PROXY_UI_TEXT.cardAction.moveDown}：${providerName}`}
+              aria-label={PROXY_UI_TEXT.cardAction.moveDown(providerName)}
               disabled={!move.onDown}
               onClick={move.onDown}
             >
@@ -100,15 +101,15 @@ export function ProviderCardActions({ providerName, presentation, onEdit, onDele
         </div>
       )}
 
-      <HoverIcon tip={`${PROXY_UI_TEXT.cardAction.edit}：${providerName}`} disabledReason={presentation.editDisabledReason}>
-        <button type="button" className={styles.iconButton} aria-label={`${PROXY_UI_TEXT.cardAction.edit}：${providerName}`} disabled={Boolean(presentation.editDisabledReason)} onClick={onEdit}>
+      <HoverIcon tip={PROXY_UI_TEXT.cardAction.edit(providerName)} disabledReason={presentation.editDisabledReason}>
+        <button type="button" className={styles.iconButton} aria-label={PROXY_UI_TEXT.cardAction.edit(providerName)} disabled={Boolean(presentation.editDisabledReason)} onClick={onEdit}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M17 4l3 3L8 19l-4 1 1-4z" />
           </svg>
         </button>
       </HoverIcon>
 
-      <DropdownMenu label={<MoreGlyph />} ariaLabel={`${PROXY_UI_TEXT.cardAction.more}：${providerName}`}>
+      <DropdownMenu label={<MoreGlyph />} ariaLabel={PROXY_UI_TEXT.cardAction.more(providerName)}>
         {({ close }) => (
           <>
             {menuItems.map(item => (
@@ -140,8 +141,9 @@ export function ProviderCardActions({ providerName, presentation, onEdit, onDele
               <MenuItem
                 item={{
                   key: 'test',
-                  label: isTesting ? '检测中…' : '检测连通',
-                  disabledReason: isTesting ? '正在检测' : undefined,
+                  label: '检测连通',
+                  busy: isTesting,
+                  disabled: isTesting,
                   onSelect: () => {
                     close();
                     onTest();

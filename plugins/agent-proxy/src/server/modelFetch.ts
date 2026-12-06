@@ -19,11 +19,14 @@
  */
 import { AorkError } from '@aork/sdk';
 import type { AgentId } from '../contracts.js';
+import { AGENT_PROXY } from '../contracts.js';
 import type { Provider } from '../shared/types.js';
+import type { ModelsDevResponse } from '../shared/modelsDev.js';
 import { extractCodexBaseUrl, extractProviderBaseUrl } from '../shared/codex/toml.js';
 import { codexPresetModelSources } from '../shared/presets/presetModelMetadata.js';
 import { resolveModelMetadata, type PresetModelSource, type ResolvedModelMetadata } from '../shared/modelMetadata.js';
 import type { CredentialResolver } from './credentials.js';
+import { fetchViaUpstream } from './proxy/upstream.js';
 
 const FETCH_TIMEOUT_SECONDS = 15;
 const ERROR_BODY_MAX_CHARS = 512;
@@ -171,10 +174,12 @@ export interface ModelFetchRequest {
   requestHeaders?: Record<string, string>;
   /** 保留中转标成图片 / 视频 / 向量的模型（默认滤掉，#10026）。 */
   includeNonChatModels?: boolean;
+  /** 全局出站代理（global-proxy-scope）：配置时经 upstreamProxyUrl 分发，回环直连。 */
+  upstreamProxyUrl?: string;
   signal?: AbortSignal;
 }
 
-function buildRequestHeaders(request: ModelFetchRequest): HeadersInit {
+function buildRequestHeaders(request: ModelFetchRequest): Record<string, string> {
   const apiKey = request.apiKey ?? '';
   const customCount = Object.keys(request.requestHeaders ?? {}).length;
   if (!apiKey && customCount === 0) {
@@ -302,7 +307,7 @@ export async function fetchModels(request: ModelFetchRequest): Promise<FetchedMo
   for (const url of candidates) {
     let response: Response;
     try {
-      response = await fetch(url, { method: 'GET', headers, redirect: 'follow', signal });
+      response = await fetchViaUpstream(request.upstreamProxyUrl, url, { method: 'GET', headers, redirect: 'follow', signal });
     } catch (error) {
       if (request.signal?.aborted) throw error;
       throw new AorkError('MODEL_FETCH_NETWORK_FAILED', `模型列表请求失败：${error instanceof Error ? error.message : String(error)}`, 504);
@@ -331,12 +336,36 @@ export async function fetchModels(request: ModelFetchRequest): Promise<FetchedMo
 export interface ProviderModelFetchOptions {
   baseUrlOverride?: string;
   modelsUrl?: string;
+  /** 拉模型的接口格式覆写（fetchModels 命令载荷 apiFormat 的透传通道）；缺省按 Agent 派生。 */
+  apiFormat?: string;
   customUserAgent?: string;
   requestHeaders?: Record<string, string>;
   includeNonChatModels?: boolean;
   /** 附带预设模型参数补全（仅 Codex 预设目录覆盖的模型有值）。 */
   withMetadata?: boolean;
+  /** 全局出站代理（global-proxy-scope）。 */
+  upstreamProxyUrl?: string;
   signal?: AbortSignal;
+}
+
+/**
+ * providerId 拉模型分支的接口格式派生（覆写优先）：
+ * - 显式覆写（命令载荷 apiFormat）原样透传；
+ * - claude 卡片走 claudeModelFetchApiFormat 映射（gemini_native → google-generative-ai）；
+ * - gemini 固定 google-generative-ai：Gemini CLI 只说原生协议（v1beta + x-goog-api-key，
+ *   cc-switch GeminiFormFields.tsx:99-107 #8546），按默认 Bearer + /v1/models 取，
+ *   官方 401、网关回 0 条；
+ * - 其余（codex）按供应商 meta.apiFormat。
+ */
+export function providerModelFetchApiFormat(
+  agent: AgentId,
+  provider: Pick<Provider, 'meta'>,
+  override?: string,
+): string | undefined {
+  if (override !== undefined) return override;
+  if (agent === 'claude') return claudeModelFetchApiFormat(provider.meta?.apiFormat);
+  if (agent === 'gemini') return 'google-generative-ai';
+  return provider.meta?.apiFormat;
 }
 
 /** 从供应商 settingsConfig 提取 base_url（各应用形态，launchOverrides/providerBaseUrl 同源）。 */
@@ -368,7 +397,7 @@ export async function fetchModelsForProvider(
   // broker 严格相等校验拒绝（agent-profiles/server.ts:96-99）——与 bindings.ts:184
   // 同源传 agent。
   const apiKey = provider.apiKeyRef ? credentials.resolveKey(provider.apiKeyRef, agent) : undefined;
-  const apiFormat = agent === 'claude' ? claudeModelFetchApiFormat(provider.meta?.apiFormat) : provider.meta?.apiFormat;
+  const apiFormat = providerModelFetchApiFormat(agent, provider, options.apiFormat);
   const models = await fetchModels({
     baseUrl,
     ...(apiKey !== undefined ? { apiKey } : {}),
@@ -382,6 +411,7 @@ export async function fetchModelsForProvider(
     ...(apiFormat ? { apiFormat } : {}),
     ...(options.requestHeaders ? { requestHeaders: options.requestHeaders } : {}),
     ...(options.includeNonChatModels !== undefined ? { includeNonChatModels: options.includeNonChatModels } : {}),
+    ...(options.upstreamProxyUrl ? { upstreamProxyUrl: options.upstreamProxyUrl } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
   });
   if (options.withMetadata !== true) return models;
@@ -390,4 +420,46 @@ export async function fetchModelsForProvider(
     const metadata = resolveModelMetadata(model.id, { baseUrl, presets });
     return metadata ? { ...model, metadata } : model;
   });
+}
+
+// ---------------------------------------------------------------------------
+// models.dev 全量数据（cc-switch lib/modelsDev.ts fetchModelsDev + staleTime 1h 的
+// 服务端版）：内存缓存 1 小时，失败即时抛错由 UI 降级为只用预设值补全。
+// ---------------------------------------------------------------------------
+
+const MODELS_DEV_URL = 'https://models.dev/api.json';
+const MODELS_DEV_TTL_MS = 60 * 60 * 1000;
+
+let modelsDevCache: { data: ModelsDevResponse; fetchedAt: number } | null = null;
+let modelsDevInflight: Promise<ModelsDevResponse> | null = null;
+
+/** 拉取 models.dev 全量数据；缓存未过期直接返回，过期或无缓存时（并发去重地）拉新。
+ * upstreamProxyUrl：全局出站代理（global-proxy-scope）；缓存命中时不发请求、与代理无关。 */
+export async function fetchModelsDev(upstreamProxyUrl?: string): Promise<ModelsDevResponse> {
+  if (modelsDevCache !== null && Date.now() - modelsDevCache.fetchedAt < MODELS_DEV_TTL_MS) {
+    return modelsDevCache.data;
+  }
+  if (modelsDevInflight !== null) return modelsDevInflight;
+  modelsDevInflight = (async () => {
+    try {
+      const response = await fetchViaUpstream(upstreamProxyUrl, MODELS_DEV_URL, {
+        method: 'GET',
+        headers: { accept: 'application/json', 'user-agent': FALLBACK_USER_AGENT },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_SECONDS * 1000),
+      });
+      if (!response.ok) {
+        throw new AorkError('MODELS_DEV_FETCH_FAILED', `models.dev 数据拉取失败（HTTP ${response.status}）`, 502);
+      }
+      const data = (await response.json()) as ModelsDevResponse;
+      if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+        throw new AorkError('MODELS_DEV_FETCH_FAILED', 'models.dev 数据格式无法解析', 502);
+      }
+      modelsDevCache = { data, fetchedAt: Date.now() };
+      return data;
+    } finally {
+      modelsDevInflight = null;
+    }
+  })();
+  return modelsDevInflight;
 }

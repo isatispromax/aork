@@ -14,6 +14,13 @@
 import type { CodexCatalogModel } from '../shared/types.js';
 import type { KnownModelMetadata } from '../shared/modelMetadata.js';
 
+/** fillCodexCatalogModel 的行形状：目录行全行或表单的补丁（可选键允许显式 undefined，
+ * exactOptionalPropertyTypes 下用本别名表达）。 */
+type CodexCatalogModelPatchSource = {
+  [K in keyof Pick<CodexCatalogModel, 'contextWindow' | 'reasoningLevels' | 'inputModalities'>]?:
+    CodexCatalogModel[K] | undefined;
+};
+
 /** 补全前后是否不同：没补上任何字段时不提示用户。 */
 export const metadataFilledAnything = (before: unknown, after: unknown) =>
   JSON.stringify(before) !== JSON.stringify(after);
@@ -29,7 +36,7 @@ function textImageModalities(
   return modalities.includes("image") ? ["text", "image"] : ["text"];
 }
 
-export function fillCodexCatalogModel<T extends CodexCatalogModel>(
+export function fillCodexCatalogModel<T extends CodexCatalogModelPatchSource>(
   row: T,
   metadata: KnownModelMetadata,
   knownLevels: readonly string[],

@@ -42,6 +42,8 @@ export interface ProxyServerHandle {
   healthCheck(nonce: string): Promise<boolean>;
   /** 运行统计（请求总数/成功率分母/活跃连接）；缺省时状态视图显示 0。 */
   stats?(): ProxyEngineStats;
+  /** 内存路由指针快照（bindingId → providerId）；缺省时状态视图无「当前命中」可读。 */
+  routePointers?(): Array<{ bindingId: string; providerId: string }>;
   /** 热更新引擎运行时设置（超时/熔断/上游代理/日志开关）；缺省 = 引擎自读持久层。 */
   hotUpdate?(config: ProxyEngineSettings): void;
 }
@@ -65,10 +67,17 @@ export interface ProxyControlStatus {
   listenError?: string;
   /** 激活后 /health 回环 nonce 自检结果；false = 监听在但回环不可达（如被系统代理劫持）。 */
   selfTestOk?: boolean;
-  /** 配置修订号：每次 hotUpdate 递增；引擎按请求读最新持久化配置，此值仅供状态视图展示。 */
+  /** 配置修订号：热更新成功时递增；引擎按请求读最新持久化配置，此值仅供状态视图展示。
+   * 引擎 hotUpdate 抛错（自校验越界等）时修订号不推进（configRevision 只在成功时推进）。 */
   configRevision: number;
+  /** 最近一次引擎热更新失败的原因；存在时引擎沿用旧运行配置（失败必须可见：
+   * hotUpdate 静默吞错曾让保存看起来成功而运行配置没变）。成功热更新后清除。 */
+  hotUpdateError?: string;
   /** 存在 mode='route' 的绑定（此时 stop 命令被拒）。 */
   stopBlocked: boolean;
+  /** 引擎内存路由指针（bindingId → providerId；current-route-provider 的状态投影源；
+   * 未运行/句柄未提供时缺席）。 */
+  routePointers?: Array<{ bindingId: string; providerId: string }>;
   /** 引擎运行统计（handle.stats() 的投影；未运行/句柄未提供时缺席）。 */
   totalRequests?: number;
   successRate?: number;
@@ -101,6 +110,7 @@ export function createProxyControl(dependencies: ProxyControlDependencies): Prox
   let startedAt: number | undefined;
   let listenError: string | undefined;
   let selfTestOk: boolean | undefined;
+  let hotUpdateError: string | undefined;
   let configRevision = 0;
   let starting: Promise<ProxyControlStatus> | undefined;
   let stopping: Promise<void> | undefined;
@@ -110,9 +120,11 @@ export function createProxyControl(dependencies: ProxyControlDependencies): Prox
     const warnings = {
       ...(listenError !== undefined ? { listenError } : {}),
       ...(selfTestOk !== undefined ? { selfTestOk } : {}),
+      ...(hotUpdateError !== undefined ? { hotUpdateError } : {}),
     } as Partial<ProxyControlStatus>;
     if (handle) {
       const stats = handle.stats?.();
+      const routePointers = handle.routePointers?.();
       const successRate = stats && stats.totalRequests > 0 ? Math.round((stats.successRequests / stats.totalRequests) * 1000) / 10 : undefined;
       return {
         ...base,
@@ -120,6 +132,7 @@ export function createProxyControl(dependencies: ProxyControlDependencies): Prox
         address: handle.address,
         port: handle.port,
         ...(startedAt !== undefined ? { startedAt } : {}),
+        ...(routePointers !== undefined ? { routePointers } : {}),
         ...(stats ? { totalRequests: stats.totalRequests, activeConnections: stats.activeConnections, ...(successRate !== undefined ? { successRate } : {}) } : {}),
       };
     }
@@ -219,13 +232,21 @@ export function createProxyControl(dependencies: ProxyControlDependencies): Prox
 
     /** 热更新：九项可调参数/日志开关/故障转移开关/上游代理立即推给运行中的引擎
      *（hotUpdate 不重置熔断、不重启监听）；仅监听地址/端口需要 stop/start。
-     * 总装在 updateProxyConfig 提交后调用。 */
+     * 总装在 updateProxyConfig 提交后调用。引擎 hotUpdate 抛错（自校验越界等）时
+     * 保留旧运行配置：失败原因落 status.hotUpdateError 供状态视图展示、修订号不
+     * 推进（configRevision 只在成功时推进），不再静默吞错。 */
     hotUpdate() {
-      configRevision += 1;
       const next = dependencies.readSettings?.();
+      let failureText: string | undefined;
       if (next !== undefined && handle?.hotUpdate !== undefined) {
-        try { handle.hotUpdate(next); } catch { /* 引擎自校验越界时保留旧运行配置 */ }
+        try {
+          handle.hotUpdate(next);
+        } catch (error) {
+          failureText = error instanceof Error ? error.message : String(error);
+        }
       }
+      hotUpdateError = failureText;
+      if (failureText === undefined) configRevision += 1;
       notify();
     },
 
