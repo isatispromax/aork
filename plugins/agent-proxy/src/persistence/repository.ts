@@ -103,32 +103,20 @@ const statement = (query: SQL, mode: 'read' | 'write') => ({ sql: dialect.sqlToQ
 export const persistence: RepositoryDeclaration = {
   namespace,
   migrations: [
+    // 宿主 storage 的迁移契约只认 CREATE TABLE/INDEX（packages/storage/src/durable.ts）：
+    // schema 的演进由新版本表达，旧表不改。cc-switch 的两轮演进因此直接落在初版里——
+    // workspace_bindings 的并存双指针（binding-two-pointers）与 request_logs 的
+    // 供应商展示名、缓存写入列（request-log-provider-column /
+    // request-log-cache-write-column）随初版一次建好，旧行的回填语句没有了需要回填的行。
     { version: 1, statements: [
       `CREATE TABLE ${namespace}providers (agent TEXT NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (agent, id))`,
       `CREATE TABLE ${namespace}provider_endpoints (provider_id TEXT NOT NULL, url TEXT NOT NULL, added_at INTEGER NOT NULL, last_used INTEGER, PRIMARY KEY (provider_id, url))`,
-      `CREATE TABLE ${namespace}workspace_bindings (workspace_id TEXT NOT NULL, agent TEXT NOT NULL, mode TEXT NOT NULL, provider_id TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (workspace_id, agent))`,
+      `CREATE TABLE ${namespace}workspace_bindings (workspace_id TEXT NOT NULL, agent TEXT NOT NULL, mode TEXT NOT NULL, provider_id TEXT, direct_provider_id TEXT, route_provider_id TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (workspace_id, agent))`,
       `CREATE TABLE ${namespace}proxy_config (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL)`,
       `CREATE TABLE ${namespace}provider_health (agent TEXT NOT NULL, provider_id TEXT NOT NULL, is_healthy INTEGER NOT NULL DEFAULT 1, consecutive_failures INTEGER NOT NULL DEFAULT 0, last_success_at INTEGER, last_failure_at INTEGER, last_error TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (agent, provider_id))`,
-      `CREATE TABLE ${namespace}request_logs (request_id TEXT PRIMARY KEY, agent TEXT NOT NULL, provider_id TEXT NOT NULL, binding_id TEXT, model TEXT, outbound_model TEXT, status_code INTEGER, latency_ms INTEGER, first_token_ms INTEGER, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, is_streaming INTEGER NOT NULL DEFAULT 0, error_message TEXT, created_at INTEGER NOT NULL)`,
+      `CREATE TABLE ${namespace}request_logs (request_id TEXT PRIMARY KEY, agent TEXT NOT NULL, provider_id TEXT NOT NULL, binding_id TEXT, model TEXT, outbound_model TEXT, status_code INTEGER, latency_ms INTEGER, first_token_ms INTEGER, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0, is_streaming INTEGER NOT NULL DEFAULT 0, provider_name TEXT, error_message TEXT, created_at INTEGER NOT NULL)`,
       `CREATE INDEX ${namespace}request_logs_created_at ON ${namespace}request_logs(created_at DESC)`,
       `CREATE INDEX ${namespace}request_logs_provider ON ${namespace}request_logs(provider_id, agent)`,
-    ] },
-    // v2（cc-switch types/proxy.ts AppModeView 双指针，binding-two-pointers）：
-    // workspace_bindings 增加并存的两枚指针列，并把旧行的 provider_id 按模式回填
-    // （mode='provider' → 直连那家；mode='route' → 路由目标）。provider_id 列保留，
-    // 语义收敛为「生效那枚的镜像」。
-    { version: 2, statements: [
-      `ALTER TABLE ${namespace}workspace_bindings ADD COLUMN direct_provider_id TEXT`,
-      `ALTER TABLE ${namespace}workspace_bindings ADD COLUMN route_provider_id TEXT`,
-      `UPDATE ${namespace}workspace_bindings SET direct_provider_id = provider_id WHERE mode = 'provider' AND provider_id IS NOT NULL`,
-      `UPDATE ${namespace}workspace_bindings SET route_provider_id = provider_id WHERE mode = 'route' AND provider_id IS NOT NULL`,
-    ] },
-    // v3（请求日志列对齐 cc-switch）：request_logs 增加供应商展示名与缓存写入两列
-    // （request-log-provider-column / request-log-cache-write-column）。旧行两列为空/0，
-    // UI 按缺省语义显示（空名 → 未知供应商；0 → 灰「—」）。
-    { version: 3, statements: [
-      `ALTER TABLE ${namespace}request_logs ADD COLUMN provider_name TEXT`,
-      `ALTER TABLE ${namespace}request_logs ADD COLUMN cache_creation_tokens INTEGER NOT NULL DEFAULT 0`,
     ] },
   ],
   statements: {
