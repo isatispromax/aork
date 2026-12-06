@@ -1,6 +1,6 @@
 # Aork
 
-Aork 是由插件组成的个人远程 AI 工作台。当前本地实现覆盖工单 02–15：真实 Host、独立插件、公开 UI 装配、dsh 风格的 Token 访问控制、持久化工作区（顶层组织单位，绑定服务器目录）、文件浏览编辑、Agent Profile 与加密手动凭据、Session 历史（归档界面入口已移除，后端命令保留休眠）。现已通过实际外部 ACP 测试进程完成 Run 的原子受理、初始化、原生会话创建、持久工作区占用和确认结束。已接通文本 Turn、持久化流式回答、工具报告、持久队列、一致快照与断线重连、权限请求单次响应及真实取消。权限响应完成本地写入只显示“已发送响应”，不表示 Agent 已应用批准。默认发行组合现带 `providers-acp` 插件：Claude Code、Codex、Gemini CLI 与自定义 ACP 命令四种 Agent 类型在服务器上被发现，Claude Code 与 Codex 的适配器缺失时可按需安装，三者默认复用服务器账号自己的登录。Git 功能尚未实现；默认组合启动不代表完整产品已完成。
+Aork 是由插件组成的个人远程 AI 工作台。当前本地实现覆盖工单 02–15：真实 Host、独立插件、公开 UI 装配、dsh 风格的 Token 访问控制、持久化工作区（顶层组织单位，绑定服务器目录）、文件浏览编辑、Agent Profile 与加密手动凭据、Session 历史（归档界面入口已移除，后端命令保留休眠）。现已通过实际外部 ACP 测试进程完成 Run 的原子受理、初始化、原生会话创建、持久工作区占用和确认结束。已接通文本 Turn、持久化流式回答、工具报告、持久队列、一致快照与断线重连、权限请求单次响应及真实取消。权限响应完成本地写入只显示“已发送响应”，不表示 Agent 已应用批准。默认发行组合现带 `providers-acp` 插件：Claude Code、Codex、Gemini CLI、Antigravity、CodeBuddy、GitHub Copilot CLI、DeepSeek Harness、Grok Build、Hermes Agent、Kimi Code、MiniMax Code、Oh My Pi、OpenCode、Qoder CLI 与自定义 ACP 命令共 15 种 Agent 类型在服务器上被发现，Claude Code 与 Codex 的适配器缺失时可按需安装，其余 CLI 须先装在服务器上，各类型默认复用服务器账号自己的登录。Git 功能尚未实现；默认组合启动不代表完整产品已完成。
 
 ## 本机运行
 
@@ -56,7 +56,7 @@ Host 强制查询和命令授权，业务插件不能靠声明 `public` 绕过�
 
 ## Agent 配置与凭据
 
-发行包默认带 `providers-acp`，注册 Claude Code、Codex、Gemini CLI 与自定义 ACP 命令四种 Agent 类型。新建会话界面的输入卡片右侧是 **Agent 类型芯片**：选定一种类型后，它的默认 Profile 在首次使用时自动创建；芯片菜单里没装适配器的类型可当场安装，服务器账号未登录的类型标为「需要先登录」，其类型行（尚无已保存配置且默认认证为 `host-login` 时）或配置行直接给出登录命令（仅 `native-oauth` 或非本机登录默认的类型需先保存配置），「设置 → Agent」也给出；同一类型仍可在「设置 → Agent」保存多个 Profile。`agent-profiles` 管理 Provider 检测、Profile 校验、脱敏状态和使用独立主密钥加密的手动 API 凭据。主密钥、原生 OAuth 目录和公开接口见[Agent 配置说明](docs/agents-runtime/profiles-and-credentials.md)。
+发行包默认带 `providers-acp`，注册 Claude Code、Codex、Gemini CLI、11 种自带 ACP 模式的常用 Agent CLI 与自定义 ACP 命令，共 15 种 Agent 类型（清单见[Agent 配置说明](docs/agents-runtime/profiles-and-credentials.md)）。新建会话界面的输入卡片右侧是 **Agent 类型芯片**：选定一种类型后，它的默认 Profile 在首次使用时自动创建；芯片菜单里没装适配器的类型可当场安装，服务器账号未登录的类型标为「需要先登录」，其类型行（尚无已保存配置且默认认证为 `host-login` 时）或配置行直接给出登录命令（仅 `native-oauth` 或非本机登录默认的类型需先保存配置），「设置 → Agent」也给出；同一类型仍可在「设置 → Agent」保存多个 Profile。`agent-profiles` 管理 Provider 检测、Profile 校验、脱敏状态和使用独立主密钥加密的手动 API 凭据。主密钥、原生 OAuth 目录和公开接口见[Agent 配置说明](docs/agents-runtime/profiles-and-credentials.md)。
 
 ## 会话与历史
 
@@ -114,7 +114,7 @@ pnpm test:browser
 | `plugins/runner-local` | 受管 POSIX 进程组、受控环境及登记任务的停止确认 |
 | `plugins/plugin-management` | 受保护配置／启停／界面组合及可替换管理视图 |
 | `plugins/agent-profiles` | Provider 注册、Profile 与不可变值快照、加密手动凭据、Agent 设置分组 |
-| `plugins/providers-acp` | ACP 适配器目录：Claude Code、Codex、Gemini CLI 与自定义 ACP 命令四种 Agent 类型，服务器端发现、受管安装与登录观察 |
+| `plugins/providers-acp` | Agent 类型目录：Claude Code、Codex、Gemini CLI、11 种自带 ACP 模式的常用 Agent CLI 与自定义 ACP 命令，服务器端发现、Claude／Codex 适配器的受管安装与登录观察 |
 | `plugins/workbench` | 默认三栏布局（左栏/中间/右栏容器）、公开 home 子视图、主题与图标 |
 | `plugins/terminal` | 右栏终端面板：macOS 上的登录 shell 与伪终端、监督与清扫、输出缓冲与有界读取、生命周期守卫；浏览器端 xterm 屏幕 |
 | `plugins/browser` | 右栏浏览器面板：沙箱框架里的 HTTP(S) 页面、面板自管的地址历史（按会话保存在浏览器本地） |

@@ -39,12 +39,13 @@ export function probe(executable: string, arguments_: readonly string[], environ
 /** The Adapter's own version, or undefined when its program is missing, fails or prints
  * something that is not the version the spec expects. */
 export async function versionOf(spec: AdapterSpec, launch: AgentLaunchDescription, environment: Readonly<Record<string, string>>, signal?: AbortSignal): Promise<string | undefined> {
-  // A command-kind Adapter's launch arguments never join the probe: `--experimental-acp` starts
-  // a session instead of answering. An npm Adapter's arguments locate its entry and always lead.
+  // A command-kind Adapter's launch arguments never join the probe: they start the ACP server
+  // instead of answering. An npm Adapter's arguments locate its entry and always lead.
   const arguments_ = spec.server.kind === 'npm' ? [...launch.arguments, ...spec.version.arguments] : [...spec.version.arguments];
   const result = await probe(launch.executable, arguments_, environment, versionTimeoutMilliseconds, signal);
   if (result.exitCode !== 0) return undefined;
-  for (const line of result.stdout.split('\n')) {
+  // stdout is read first; a CLI that announces its version on stderr is answered all the same.
+  for (const line of [...result.stdout.split('\n'), ...result.stderr.split('\n')]) {
     const match = spec.version.pattern.exec(line.trim());
     const version = match ? semver.valid(match[1]!) : null;
     if (version) return version;
