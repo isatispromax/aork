@@ -29,7 +29,7 @@ import { findSession, sessionAddress } from './session-lookup.js';
 import { claimSingleInstance } from './single-instance.js';
 import type { SwitcherCommand } from './switcher-command.js';
 import { shellTheme } from './theme.js';
-import { createShellTray, resolveTrayIconPath } from './tray.js';
+import { createShellTray } from './tray.js';
 import type { ShellTray } from './tray.js';
 import { createUpdateCoordinator, resolveShellVersion } from './update.js';
 import { createWorkbenchWindow } from './window.js';
@@ -45,12 +45,8 @@ function resolveDistributionDirectory(): string {
   return resolve(__dirname, '..', '..', '..', 'dist');
 }
 
-/** The shell's own switcher page: a packaged application carries it beside its resources. */
-function resolveSwitcherPage(): string {
-  return app.isPackaged
-    ? join(process.resourcesPath, 'hosts.html')
-    : resolve(__dirname, '..', 'resources', 'hosts.html');
-}
+const shellResources = app.isPackaged ? process.resourcesPath : resolve(__dirname, '..', 'resources');
+const appIcon = join(shellResources, 'icon.png');
 
 /** The Local Host's name in the shell's own lists. */
 const LOCAL_HOST_LABEL = '本机宿主';
@@ -193,6 +189,8 @@ app.on('browser-window-created', (_event, created) => {
 // --- The end of the deep links ---
 
 async function bootstrap() {
+  // The installed macOS app gets its Dock icon from the bundle. Development runs inside Electron.
+  if (!app.isPackaged && process.platform === 'darwin') app.dock?.setIcon(appIcon);
   const distributionDir = resolveDistributionDirectory();
   log.write('shell.started', { packaged: app.isPackaged, dataDir, distributionDir });
 
@@ -254,6 +252,7 @@ async function bootstrap() {
 
   window = createWorkbenchWindow({
     url: selected.origin,
+    icon: appIcon,
     bounds,
     maximized: state?.maximized === true,
     zoomFactor,
@@ -285,7 +284,8 @@ async function bootstrap() {
   // The switcher is the shell's own window: it draws the Hosts the shell remembers and asks the
   // shell to carry out what the user picked.
   switcher = createHostSwitcher({
-    pagePath: resolveSwitcherPage(),
+    pagePath: join(shellResources, 'hosts.html'),
+    icon: appIcon,
     hosts: () => switcherHosts(),
     onCommand: command => carryOut(command),
     onFailure: error => reportFailure(error),
@@ -295,7 +295,7 @@ async function bootstrap() {
 
   // The tray: the place the application stays when its window is closed.
   tray = createShellTray({
-    iconPath: resolveTrayIconPath({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, directory: __dirname }),
+    iconPath: join(shellResources, process.platform === 'darwin' ? 'tray.png' : 'icon.png'),
     actions: {
       showWindow: () => {
         if (!window || window.isDestroyed()) return;
@@ -399,7 +399,7 @@ async function followHost(entry: HostEntry): Promise<void> {
       void window.loadURL(sessionAddress(origin, address)).catch(() => {});
     },
     showNotice: (title, body) => {
-      const notice = new Notification({ title, body });
+      const notice = new Notification({ title, body, ...(process.platform === 'linux' ? { icon: appIcon } : {}) });
       // Electron does not display a notification until it is shown: constructing one is not
       // enough, the user would never see it.
       notice.show();

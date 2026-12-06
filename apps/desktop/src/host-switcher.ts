@@ -44,6 +44,7 @@ const SWITCHER_PARTITION = 'aork-shell';
 export function createHostSwitcher(options: {
   /** The shell's own page. */
   pagePath: string;
+  icon: string;
   /** The Hosts the page draws. */
   hosts: () => SwitcherHost[] | Promise<SwitcherHost[]>;
   /** What the user picked: the shell carries it out. */
@@ -114,6 +115,7 @@ export function createHostSwitcher(options: {
         width: 520,
         height: 560,
         title: 'Aork 宿主',
+        icon: options.icon,
         show: false,
         resizable: true,
         backgroundColor: options.background,

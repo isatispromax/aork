@@ -9,7 +9,7 @@ import { _electron } from '@playwright/test';
 import type { ElectronApplication } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { readShellLog } from '../../src/log.js';
@@ -123,8 +123,12 @@ test('the package carries the runtime, the Host distribution and the tray mark',
   }
   // The shell's own resources sit at the top of the resources, where the shell resolves them:
   // the tray mark and the page the Host switcher draws.
-  expect(manifest.shell.files).toContain('tray.png');
-  expect(manifest.shell.files).toContain('hosts.html');
+  expect(manifest.shell.files).toEqual(expect.arrayContaining(['icon.png', 'tray.png', 'tray@2x.png', 'hosts.html']));
+  expect(manifest.tray).toBe(manifest.target.platform === 'darwin' ? 'tray.png' : 'icon.png');
+  if (manifest.target.platform === 'darwin') {
+    const installedIcon = readFileSync(join(resources, 'icon.icns'));
+    expect(installedIcon.equals(readFileSync(join(desktopRoot, 'build', 'icon.icns')))).toBe(true);
+  }
   for (const name of manifest.shell.files) {
     expect(existsSync(join(resources, name))).toBe(true);
   }
@@ -163,7 +167,7 @@ test('the packaged runtime is the locked Node and loads the Host native modules'
 test('the packaged application brings up the Local Host, shows the workbench and stops gracefully', async () => {
   const { application, manifest } = artifact;
   skipWhenNotRunnable(manifest);
-  const dataDir = await mkdtemp(join(tmpdir(), 'aork-artifact-'));
+  const dataDir = await realpath(await mkdtemp(join(tmpdir(), 'aork-artifact-')));
   let application_: ElectronApplication | undefined;
   try {
     // The package is started as the user starts it: no runtime and no distribution is named, so
@@ -184,13 +188,16 @@ test('the packaged application brings up the Local Host, shows the workbench and
 
     const log = join(dataDir, 'logs', 'desktop-shell.log');
     const records = readShellLog(log);
+    // The resources the shell resolves from sit at Contents/Resources inside a macOS bundle and
+    // at resources in the unpacked layout: the log names them the way the package lays them out.
+    const carriedResources = application.endsWith('.app') ? join('Contents', 'Resources') : 'resources';
     // The Local Host runs under the runtime the package carries, not one found on the machine.
     const runtime = records.find(record => record.event === 'shell.runtime');
     expect(runtime?.source).toBe('bundled');
-    expect(String(runtime?.executable)).toContain(join('resources', 'runtime', 'node', 'bin'));
+    expect(String(runtime?.executable)).toContain(join(carriedResources, 'runtime', 'node', 'bin'));
     expect(String(runtime?.version)).toBe('24.22.3');
     // The Host serves the distribution the package carries.
-    expect(String(records.find(record => record.event === 'shell.started')?.distributionDir)).toContain(join('resources', 'aork'));
+    expect(String(records.find(record => record.event === 'shell.started')?.distributionDir)).toContain(join(carriedResources, 'aork'));
     expect(records.find(record => record.event === 'host.listening')?.dataDir).toBe(dataDir);
 
     // The user leaves the application.

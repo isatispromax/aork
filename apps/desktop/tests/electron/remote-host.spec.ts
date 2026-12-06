@@ -78,6 +78,7 @@ test('the shell connects to a remote Host and shows that Host workbench', async 
     const switcher = await openSwitcher(shell);
     // The switcher is the shell's own page: it draws the Hosts the shell knows.
     await expect(switcher.locator('#hosts li')).toHaveCount(1);
+    await expect.poll(() => switcher.locator('h1 img').evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
 
     // The user fills in the remote Host address and pastes its launch link.
     await switcher.fill('input[name="address"]', remote.url);

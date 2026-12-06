@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <!-- The switcher is the shell's own page: it draws the Hosts the shell remembers and hands the
      user's choice back as a navigation the shell intercepts. Nothing here reaches the network. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <title>Aork 宿主</title>
 <style>
   :root { color-scheme: light dark; }
   body { margin: 0; padding: 20px 24px 28px; font: 13px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif; }
-  h1 { margin: 0 0 2px; font-size: 17px; }
+  h1 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 17px; }
   h2 { margin: 24px 0 8px; font-size: 13px; font-weight: 600; opacity: .65; }
   p.hint { margin: 0 0 14px; opacity: .6; }
   ul { list-style: none; margin: 0; padding: 0; }
@@ -29,7 +29,7 @@
 </style>
 </head>
 <body>
-<h1>宿主</h1>
+<h1><img src="icon.png" width="28" height="28" alt="">宿主</h1>
 <p class="hint">切换到哪个宿主，工作台窗口就加载哪个宿主。</p>
 <ul id="hosts"></ul>
 <h2>连接远程宿主</h2>

@@ -9,11 +9,12 @@ const repoRoot = resolve(__dirname, '..', '..', '..', '..');
 
 export const distributionDir = join(repoRoot, 'dist');
 export const shellEntry = join(repoRoot, 'apps/desktop/dist/main.js');
-/** The Electron binary the shell runs under. */
+/** The Electron binary the shell runs under. The package's layout differs per platform: macOS
+ * keeps the executable inside the application bundle, the other platforms ship a bare binary. */
 export const electronBinary = join(
   dirname(require.resolve('electron/package.json', { paths: [join(repoRoot, 'apps/desktop')] })),
   'dist',
-  'electron',
+  ...(process.platform === 'darwin' ? ['Electron.app', 'Contents', 'MacOS', 'Electron'] : ['electron']),
 );
 
 /** A real Desktop Shell process: it brings up its own Local Host. The extra arguments are the

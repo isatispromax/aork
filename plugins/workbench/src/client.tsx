@@ -558,12 +558,15 @@ function GuideBody({ runtime, extensions, pick }: { runtime: UiRuntime; extensio
         {!extensions.length && <p className={styles.guideEmpty}>当前没有插件提供右侧栏面板。</p>}
     </div>;
 }
+function Brand() {
+    return <strong className={styles.wordmark}><img src="/assets/aork-mark.svg" width={24} height={24} alt="" draggable={false} />Aork</strong>;
+}
 function Sidebar({ runtime, context }: ViewProps) {
     const layout = layoutContext(context);
     const providers = runtime.bootstrap.ui.providers;
     return <>
         <div className={styles.brand}>
-            <strong>Aork</strong>
+            <Brand />
             {layout?.narrow && <button className={styles.iconButton} aria-label="关闭导航" onClick={() => layout.save({ sidebarOpen: false })}>×</button>}
         </div>
         <nav className={styles.navigation} aria-label="工作台导航">{runtime.renderExtensions('aork.workbench.navigation@1', context)}</nav>
@@ -583,7 +586,7 @@ function Header({ runtime, context }: ViewProps) {
         <button className={styles.iconButton} data-workbench-navigation-toggle aria-label="切换导航" title="切换导航" aria-expanded={layout?.preferences.sidebarOpen} onClick={() => layout?.save({ sidebarOpen: !layout.preferences.sidebarOpen, ...(layout.narrow ? { inspectorOpen: false } : {}) })}>
             <span aria-hidden="true" className={styles.panelIcon} />
         </button>
-        <div className={styles.heading}>{!showsInlineCreate(runtime, selection) && (selection.sessionId ? runtime.renderView('aork.sessions.header@1') : !layout?.preferences.sidebarOpen && <strong>Aork</strong>)}</div>
+        <div className={styles.heading}>{!showsInlineCreate(runtime, selection) && (selection.sessionId ? runtime.renderView('aork.sessions.header@1') : !layout?.preferences.sidebarOpen && <Brand />)}</div>
         {runtime.renderExtensions('aork.workbench.header@1', context)}
         {runtime.renderExtensions('aork.workbench.toolbar@1', context)}
         {runtime.renderView('aork.workbench.notifications@1', context)}

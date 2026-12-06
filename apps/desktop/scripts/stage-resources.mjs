@@ -149,7 +149,9 @@ export async function stageResources(options) {
     .filter(entry => entry.isFile())
     .map(entry => entry.name)
     .sort();
-  if (!shellFiles.includes('tray.png')) throw new Error('The shell carries no tray mark; the package would be missing it.');
+  for (const name of ['icon.png', 'tray.png', 'tray@2x.png']) {
+    if (!shellFiles.includes(name)) throw new Error(`The shell icon ${name} is missing.`);
+  }
   for (const name of shellFiles) {
     await cp(join(desktopRoot, 'resources', name), join(resources, name));
   }
@@ -180,7 +182,7 @@ export async function stageResources(options) {
       architecture: process.arch,
       packages: [...closure.keys()].sort(),
     },
-    tray: 'tray.png',
+    tray: platform === 'darwin' ? 'tray.png' : 'icon.png',
     shell: { files: shellFiles },
   };
   await writeFile(join(resources, 'package-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);

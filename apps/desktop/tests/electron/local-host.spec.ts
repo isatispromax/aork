@@ -21,6 +21,11 @@ test('the Desktop Shell brings up a Local Host and shows the real workbench', as
     expect(existsSync(join(dataDir, 'aork.sqlite'))).toBe(true);
     const records = readShellLog(join(dataDir, 'logs', 'desktop-shell.log'));
     expect(records.find(record => record.event === 'host.listening')?.dataDir).toBe(dataDir);
+    if (process.platform === 'darwin') {
+      const iconPath = String(records.find(record => record.event === 'tray.created')?.iconPath);
+      const scales = await shell.evaluate(({ nativeImage }, file) => nativeImage.createFromPath(file).getScaleFactors(), iconPath);
+      expect(scales).toEqual([1, 2]);
+    }
   } finally {
     await quitShell(shell);
     await shell.close().catch(() => {});

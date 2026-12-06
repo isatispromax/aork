@@ -1,17 +1,8 @@
 import { Menu, Tray, nativeImage } from 'electron';
 import type { MenuItemConstructorOptions } from 'electron';
-import { join, resolve } from 'node:path';
 import type { ShellLog } from './log.js';
 import { trayMenuItems, trayTooltip } from './tray-menu.js';
 import type { TrayMenuState } from './tray-menu.js';
-
-/** The tray mark. A packaged application carries it beside its resources; a development checkout
- * keeps it next to the shell's own sources. */
-export function resolveTrayIconPath(options: { packaged: boolean; resourcesPath: string; directory: string }): string {
-  return options.packaged
-    ? join(options.resourcesPath, 'tray.png')
-    : resolve(options.directory, '..', 'resources', 'tray.png');
-}
 
 /** The shell's tray: the place the application stays when its window is closed. */
 export interface ShellTray {
@@ -35,7 +26,9 @@ export function createShellTray(options: {
       options.log.write('tray.icon.missing', { iconPath: options.iconPath });
       tray = new Tray(nativeImage.createEmpty());
     } else {
-      tray = new Tray(image);
+      // Electron loads the adjacent @2x representation as well. A template follows the system menu bar tint.
+      if (process.platform === 'darwin') image.setTemplateImage(true);
+      tray = new Tray(process.platform === 'darwin' ? image : image.resize({ width: 22, height: 22 }));
     }
   } catch (error) {
     // A platform without a system tray still creates the object; only a tray that cannot be

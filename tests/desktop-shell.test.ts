@@ -167,9 +167,10 @@ test('a window state file that cannot be read costs the window its place, not th
 });
 
 test('the window shows the window controls its platform has', () => {
-  expect(windowChrome('darwin')).toMatchObject({ titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 } });
+  expect(windowChrome('darwin')).toMatchObject({ titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 }, contentInsetTop: 40 });
   expect(windowChrome('win32')).toMatchObject({ frame: false, titleBarOverlay: true });
   expect(windowChrome('linux')).toMatchObject({ frame: false });
+  expect(windowChrome('linux').contentInsetTop).toBeUndefined();
 });
 
 test('the shell takes the colours of the system scheme', () => {

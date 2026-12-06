@@ -9,6 +9,7 @@ export const WINDOW_STATE_PERSIST_DEBOUNCE_MS = 250;
 export interface WorkbenchWindowOptions {
   /** The Host's own address; the window shows the workbench that Host serves. */
   url: string;
+  icon: string;
   /** Where the window sits and how large it is. */
   bounds: WindowBounds;
   /** Whether the window starts maximized. */
@@ -40,6 +41,7 @@ export function createWorkbenchWindow(options: WorkbenchWindowOptions): BrowserW
     width: options.bounds.width,
     height: options.bounds.height,
     title: 'Aork',
+    icon: options.icon,
     show: false,
     frame: chrome.frame,
     ...(chrome.titleBarStyle ? { titleBarStyle: chrome.titleBarStyle } : {}),
@@ -56,11 +58,18 @@ export function createWorkbenchWindow(options: WorkbenchWindowOptions): BrowserW
   });
 
   // The zoom belongs to the Host's origin: it is applied once the workbench has loaded, or the
-  // workbench would come back at the default zoom.
-  const applyZoom = () => {
-    if (!window.isDestroyed()) window.webContents.setZoomFactor(options.zoomFactor);
+  // workbench would come back at the default zoom. The overlaid window controls take their
+  // headroom the same way: the workbench's stylesheet declares the inset variable, and the
+  // shell names it on every load, where its chrome actually overlays the content.
+  const insetCss = chrome.contentInsetTop === undefined
+    ? undefined
+    : `:root { --aork-window-inset-top: ${chrome.contentInsetTop}px; }`;
+  const applyPageChrome = () => {
+    if (window.isDestroyed()) return;
+    window.webContents.setZoomFactor(options.zoomFactor);
+    if (insetCss) void window.webContents.insertCSS(insetCss).catch(() => { /* the next load reapplies it */ });
   };
-  window.webContents.on('did-finish-load', applyZoom);
+  window.webContents.on('did-finish-load', applyPageChrome);
 
   let pending: ReturnType<typeof setTimeout> | undefined;
   const persist = () => {

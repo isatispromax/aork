@@ -41,12 +41,30 @@
     flex-direction: column;
 }
 
+/* The desktop shell's window controls sit over this corner and its window moves by dragging the
+   bare top surfaces. An embedding host names the headroom through --aork-window-inset-top; the
+   rail clears that much above its own content and lends the cleared band to the window's drag.
+   A plain browser never sets the variable and ignores the region property, so the page is
+   unchanged outside the shell. */
 .rail {
     grid-column: 1;
+    position: relative;
+    padding-top: var(--aork-window-inset-top, 0px);
     padding-inline: 12px;
     border-inline-end: 1px solid var(--aork-border);
     background: var(--aork-background);
     overflow: auto;
+}
+
+.rail::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: var(--aork-window-inset-top, 0px);
+    -webkit-app-region: drag;
+    z-index: 3;
 }
 
 .brand {
@@ -57,7 +75,7 @@
     flex: none;
     padding-inline: 8px 2px;
 }
-.brand strong { font-size: 18px; font-weight: 650; }
+.wordmark { display: inline-flex; align-items: center; gap: 8px; font-size: 18px; font-weight: 650; letter-spacing: -.03em; }
 
 .navigation {
     display: grid;
@@ -125,7 +143,11 @@
     background: var(--aork-surface);
 }
 
-.header { position: relative; z-index: 1; }
+/* The top strip is the window's drag surface: everything interactive inside it hands its
+   clicks back, so dragging works from the bare header and never steals a press from a
+   control. Browsers ignore both properties. */
+.header { position: relative; z-index: 1; -webkit-app-region: drag; }
+.header :is(button, a, input, select, textarea, summary, label, [role="button"], [role="menuitem"], [role="combobox"], [role="tab"], [contenteditable]:not([contenteditable="false"]), [data-no-drag]) { -webkit-app-region: no-drag; }
 .heading { min-width: 0; flex: 1; }
 .heading > header { height: auto; border: 0; padding: 0; gap: 8px; }
 .heading > header h2 { font-size: 14px; }

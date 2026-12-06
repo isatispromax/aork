@@ -25,6 +25,7 @@ extraResources:
   - from: ${env.AORK_PACKAGE_STAGE}
 
 mac:
+  icon: build/icon.icns
   # A directory and a zip: a zip is what a user carries to another Mac, and a directory is what
   # the acceptance inspects. A disk image needs macOS itself to be built.
   target:
@@ -37,6 +38,7 @@ mac:
   hardenedRuntime: false
 
 linux:
+  icon: resources/icon.png
   target:
     - target: dir
   category: Development
