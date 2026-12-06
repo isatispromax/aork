@@ -10,7 +10,7 @@ function Login({ runtime }: ViewProps) {
     finally { setBusy(false); }
   }
   return <main className={styles.page}>
-    <header className={styles.brand}><span aria-hidden="true">a</span><strong>Aork</strong><small>个人 AI 工作台</small></header>
+    <header className={styles.brand}><img src="/assets/aork-mark.svg" width={30} height={30} alt="" draggable={false} /><strong>Aork</strong><small>个人 AI 工作台</small></header>
     <section className={styles.card} aria-labelledby="access-title">
       <span className={styles.eyebrow}>连接你的工作环境</span>
       <h1 id="access-title">需要工作台访问链接</h1>

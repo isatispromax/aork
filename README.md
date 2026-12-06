@@ -1,3 +1,5 @@
+<img src="apps/web/public/assets/aork-mark.svg" width="64" height="64" alt="" />
+
 # Aork
 
 Aork 是由插件组成的个人远程 AI 工作台。当前本地实现覆盖工单 02–15：真实 Host、独立插件、公开 UI 装配、dsh 风格的 Token 访问控制、持久化工作区（顶层组织单位，绑定服务器目录）、文件浏览编辑、Agent Profile 与加密手动凭据、Session 历史（归档界面入口已移除，后端命令保留休眠）。现已通过实际外部 ACP 测试进程完成 Run 的原子受理、初始化、原生会话创建、持久工作区占用和确认结束。已接通文本 Turn、持久化流式回答、工具报告、持久队列、一致快照与断线重连、权限请求单次响应及真实取消。权限响应完成本地写入只显示“已发送响应”，不表示 Agent 已应用批准。默认发行组合现带 `providers-acp` 插件：Claude Code、Codex、Gemini CLI、Antigravity、CodeBuddy、GitHub Copilot CLI、DeepSeek Harness、Grok Build、Hermes Agent、Kimi Code、MiniMax Code、Oh My Pi、OpenCode、Qoder CLI 与自定义 ACP 命令共 15 种 Agent 类型在服务器上被发现，Claude Code 与 Codex 的适配器缺失时可按需安装，其余 CLI 须先装在服务器上，各类型默认复用服务器账号自己的登录。Git 功能尚未实现；默认组合启动不代表完整产品已完成。

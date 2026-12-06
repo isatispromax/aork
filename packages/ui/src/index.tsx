@@ -8,7 +8,7 @@ import { observeSavedSnapshot, validSnapshot } from './snapshot-stream.js';
 
 export function BootstrapFailure({ diagnostics, maintenance }: { diagnostics: Diagnostic[]; maintenance: string }) {
   return <main role="alert" style={{ maxWidth: 720, margin: '12vh auto', padding: 24, fontFamily: 'system-ui' }}>
-    <h1>Aork 启动失败</h1>
+    <h1 style={{ display: 'flex', alignItems: 'center', gap: 12 }}><img src="/assets/aork-mark.svg" width={36} height={36} alt="" draggable={false} />Aork 启动失败</h1>
     <p>无法装配当前插件界面，请在服务器检查 Distribution Profile。</p>
     <ul>{diagnostics.map((item, index) => <li key={index}><strong>{item.code}</strong> {item.location && <code>{item.location}</code>}<p>{item.message}</p></li>)}</ul>
     <p>本地维护命令</p><code>{maintenance}</code><p><button onClick={() => location.reload()}>重新加载</button></p>

@@ -64,7 +64,7 @@ body.dsh-reference .status-pill.cancelled { background: #f0f1f3; color: #60646c;
 .variant-d .reference-sidebar { width: 280px; flex: 0 0 280px; padding: 14px 12px 12px; border-right: 1px solid #e8eaee; background: #f9fafb; }
 .variant-d .reference-brand-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 5px; min-height: 39px; }
 .variant-d .reference-brand-row .brand { margin: 0; font-size: 21px; font-weight: 500; letter-spacing: -.55px; gap: 9px; }
-.variant-d .reference-brand-row .brand-mark { width: 27px; height: 27px; flex-basis: 27px; border-radius: 9px; background: #202227; color: #fff; font-size: 19px; font-weight: 500; }
+.variant-d .reference-brand-row .brand-mark { width: 27px; height: 27px; }
 .variant-d .reference-brand-row .brand-caption { display: none; }
 .variant-d .reference-sidebar-actions { display: flex; align-items: center; gap: 6px; margin: 20px 2px 19px; }
 .variant-d .reference-sidebar-actions .new-session { flex: 1; width: auto; min-height: 35px; margin: 0; padding: 7px 10px; border-radius: 10px; border-color: #e2e5e9; color: #30343a; background: #fff; box-shadow: 0 1px 1px #0f111503; font-size: 13px; }
@@ -307,7 +307,6 @@ body.dsh-reference .scenario-grid .button { border-radius: 14px; font-size: 12px
 body.dsh-reference #toast { border-color: #dfe5ee; border-radius: 12px; color: #596b84; background: #f5f8fc; box-shadow: 0 5px 22px #3349680d; font-size: 12px; }
 body.dsh-reference .login-page { background: #f8f9fb; }
 body.dsh-reference .login-card { border-color: #e2e7ef; border-radius: 28px; padding: 38px; box-shadow: 0 8px 32px #21334d04; }
-body.dsh-reference .login-card .brand-mark { border-radius: 9px; background: #202227; }
 body.dsh-reference .login-card h1 { font-weight: 500; }
 
 /* Customization surfaces are shared. Density changes require explicit opt-in. */

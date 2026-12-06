@@ -26,6 +26,32 @@ async function launch(mutate?: (directory: string) => Promise<void>) {
   return { ...info, async close() { await test.step('Stop the actual Host and release its data directory', async () => { child.kill('SIGTERM'); await exited; await rm(directory, { recursive: true, force: true }); }, { timeout: 5000 }); } };
 }
 
+test('the tab, access screen, new session and both navigation states use the same public Aork mark', async ({ page, request }) => {
+  const host = await launch();
+  try {
+    await page.goto(host.url);
+    await expect(page.getByRole('heading', { name: '需要工作台访问链接' })).toBeVisible();
+    const icon = page.locator('link[rel~="icon"]');
+    const mark = await icon.getAttribute('href', { timeout: 5000 });
+    expect(mark).toBeTruthy();
+    const image = await request.get(new URL(mark!, host.url).href);
+    expect(image.status()).toBe(200);
+    expect(image.headers()['content-type']).toContain('image/svg+xml');
+    // The favicon and plugins use a stable public URL that can change between releases.
+    expect(image.headers()['cache-control']).toContain('no-cache');
+    const markImage = `img[src="${mark}"]`;
+    const login = page.locator('main header').locator(markImage);
+    await expect(login).toBeVisible();
+    await login.evaluate(node => (node as HTMLImageElement).decode());
+    await page.goto(host.accessUrl);
+    await expect(page.locator('[data-hero-mark]')).toHaveAttribute('src', mark!);
+    await expect(page.getByRole('complementary', { name: '工作台侧栏' }).locator(markImage)).toBeVisible();
+    await page.getByRole('button', { name: /^待处理 ·/ }).click();
+    await page.getByRole('button', { name: '切换导航' }).click();
+    await expect(page.locator('[data-region="center"] > header').locator(markImage)).toBeVisible();
+  } finally { try { await page.goto('about:blank'); } finally { await host.close(); } }
+});
+
 test('a printed token link authorizes the browser, cleans the URL, survives reload and durably exits without an input form', async ({ page, context }) => {
   const host = await launch();
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));

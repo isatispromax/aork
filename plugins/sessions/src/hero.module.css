@@ -52,18 +52,6 @@
   letter-spacing: -0.01em;
 }
 
-.mark {
-  display: inline-grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 11px;
-  background: var(--aork-primary-fill);
-  color: var(--aork-on-primary);
-  font-size: 19px;
-  line-height: 1;
-}
-
 /* The Workspace row sits above the input card; the path tells same-named Workspaces apart. */
 .row {
   position: relative;

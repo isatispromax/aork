@@ -9,7 +9,7 @@ import type { ActiveGraph } from '@aork/kernel';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { WebSocket, WebSocketServer } from 'ws';
 
-export interface PublicAsset { bytes: Uint8Array; type: string }
+export interface PublicAsset { bytes: Uint8Array; type: string; revalidate?: boolean }
 export function createHttpTransport(options: {
   active: ActiveGraph | undefined;
   bootstrap: (access: AccessState) => Bootstrap;
@@ -268,7 +268,7 @@ export function createHttpTransport(options: {
     const pathname = request.url.split('?')[0]!;
     const asset = options.assets.get(pathname);
     if (!asset) throw new AorkError('ASSET_NOT_FOUND', 'Asset is unavailable in this plugin graph', 404);
-    return reply.type(asset.type).header('Cache-Control', 'public, max-age=31536000, immutable').send(Buffer.from(asset.bytes));
+    return reply.type(asset.type).header('Cache-Control', asset.revalidate ? 'public, no-cache' : 'public, max-age=31536000, immutable').send(Buffer.from(asset.bytes));
   });
   return app;
 }

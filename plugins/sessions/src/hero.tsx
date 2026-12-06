@@ -152,7 +152,7 @@ function Hero({ runtime, chosen, close, inline }: ViewProps & { chosen: ReturnTy
   }}>
     <div className={css.stack}>
       <h1 id={headingId} className={css.hiddenTitle}>新建会话</h1>
-      <p className={css.headline} aria-hidden="true"><span className={css.mark} data-hero-mark>◈</span>{greeting()}</p>
+      <p className={css.headline} aria-hidden="true"><img src="/assets/aork-mark.svg" width={34} height={34} alt="" draggable={false} data-hero-mark />{greeting()}</p>
       <div className={css.row}>
         <WorkspaceChip runtime={runtime} workspaces={workspaces ?? []} value={workspaceId} onChange={pickWorkspace} disabled={busy} forceOpen={workspaceOpen} onForceConsumed={() => setWorkspaceOpen(false)} />
         {workspace && <span className={css.path} title={workspace.directory}>{workspace.directory}</span>}

@@ -53,8 +53,7 @@ svg { flex-shrink: 0; }
 .app-shell { height: calc(100dvh - 70px); display: flex; min-height: 0; background: var(--surface); overflow: hidden; border-bottom: 1px solid var(--line); }
 .sidebar { width: var(--sidebar-width); flex: 0 0 var(--sidebar-width); display: flex; flex-direction: column; min-height: 0; padding: 22px 12px 12px; background: var(--canvas); border-right: 1px solid var(--line); }
 .brand { display: flex; align-items: center; gap: 10px; min-height: 30px; margin: 0 10px 27px; font-size: 20px; font-weight: 650; letter-spacing: -.6px; }
-.brand-mark { display: grid; place-items: center; height: 28px; width: 28px; flex: 0 0 28px; border-radius: 7px; background: var(--green); color: white; font-size: 18px; font-weight: 600; letter-spacing: -.8px; }
-.brand-mark .icon { width: 18px; height: 18px; }
+.brand-mark { display: block; width: 28px; height: 28px; flex: none; }
 .brand { color: var(--ink); text-decoration: none; }
 .brand-caption { display: block; margin-top: 4px; color: var(--muted); font-size: 8px; font-weight: 400; letter-spacing: .04em; }
 .new-session { width: 100%; justify-content: flex-start; margin-bottom: 21px; padding: 8px 11px; }
@@ -391,7 +390,6 @@ textarea.form-input { min-height: 86px; resize: vertical; }
 .variant-c .sidebar { padding-left: 12px; padding-right: 12px; align-items: center; }
 .variant-c .brand { margin: 0 0 27px; font-size: 0; gap: 0; }
 .variant-c .brand > :not(.brand-mark) { display: none; }
-.variant-c .brand-mark { font-size: 18px; }
 .variant-c .new-session { width: 46px; height: 36px; padding: 9px; justify-content: center; margin-bottom: 20px; }
 .variant-c .new-session .nav-label { display: none; }
 .variant-c .sidebar nav, .variant-c .sidebar-bottom { width: 100%; }

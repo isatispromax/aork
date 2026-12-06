@@ -185,7 +185,7 @@ async function distributionAssets(distributionDir: string, graph: PluginGraph) {
       const path = join(directory, entry.name);
       const url = `${prefix}/${entry.name}`;
       if (entry.isDirectory()) await collect(path, url);
-      else if (entry.name !== 'index.html' && entry.name !== 'import-map.json') assets.set(url, { bytes: await readFile(path), type: contentType(path) });
+      else if (entry.name !== 'index.html' && entry.name !== 'import-map.json') assets.set(url, { bytes: await readFile(path), type: contentType(path), revalidate: url === '/assets/aork-mark.svg' });
     }
   }
   await collect(join(distributionDir, 'web/assets'), '/assets');

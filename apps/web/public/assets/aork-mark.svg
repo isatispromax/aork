@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Aork</title>
+  <defs>
+    <linearGradient id="midnight" x2=".85" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#1b263b"/>
+      <stop offset=".50" stop-color="#0e162a"/>
+      <stop offset="1" stop-color="#080d1b"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".65" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#57647c"/>
+      <stop offset=".5" stop-color="#283349"/>
+      <stop offset="1" stop-color="#1a2437"/>
+    </linearGradient>
+    <linearGradient id="platinum" x1=".7" x2=".22" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#ffffff"/>
+      <stop offset=".52" stop-color="#eaf0f6"/>
+      <stop offset="1" stop-color="#c5cfdc"/>
+    </linearGradient>
+    <linearGradient id="titanium" x1=".2" x2=".7" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#8595ae"/>
+      <stop offset=".55" stop-color="#b2bfd1"/>
+      <stop offset="1" stop-color="#e0e6ef"/>
+    </linearGradient>
+    <linearGradient id="ice" x2="1" y2=".1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#9bf9f5"/>
+      <stop offset="1" stop-color="#32cde6"/>
+    </linearGradient>
+  </defs>
+  <path id="plate" fill="url(#midnight)" stroke="url(#rim)" stroke-width="1.25"
+        d="M37 1.5H91C105.5 1.5 113 3.3 119.6 9.9C125 15.3 126.5 23 126.5 37V91C126.5 105 125 112.7 119.6 118.1C113 124.7 105.5 126.5 91 126.5H37C22.5 126.5 15 124.7 8.4 118.1C3 112.7 1.5 105 1.5 91V37C1.5 23 3 15.3 8.4 9.9C15 3.3 22.5 1.5 37 1.5Z"/>
+  <g id="monogram">
+    <path fill="url(#titanium)" d="M55.2 28H74.6L111.1 99H95.4Z"/>
+    <path fill="url(#platinum)" d="M16.9 99L55.2 28H74.6L36.3 99Z"/>
+    <path fill="url(#ice)" d="M50.1 81.1L65.5 70.2H96.3L101.9 81.1Z"/>
+  </g>
+</svg>
