@@ -102,16 +102,35 @@ const statement = (query: SQL, mode: 'read' | 'write') => ({ sql: dialect.sqlToQ
 
 export const persistence: RepositoryDeclaration = {
   namespace,
-  migrations: [{ version: 1, statements: [
-    `CREATE TABLE ${namespace}providers (agent TEXT NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (agent, id))`,
-    `CREATE TABLE ${namespace}provider_endpoints (provider_id TEXT NOT NULL, url TEXT NOT NULL, added_at INTEGER NOT NULL, last_used INTEGER, PRIMARY KEY (provider_id, url))`,
-    `CREATE TABLE ${namespace}workspace_bindings (workspace_id TEXT NOT NULL, agent TEXT NOT NULL, mode TEXT NOT NULL, provider_id TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (workspace_id, agent))`,
-    `CREATE TABLE ${namespace}proxy_config (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL)`,
-    `CREATE TABLE ${namespace}provider_health (agent TEXT NOT NULL, provider_id TEXT NOT NULL, is_healthy INTEGER NOT NULL DEFAULT 1, consecutive_failures INTEGER NOT NULL DEFAULT 0, last_success_at INTEGER, last_failure_at INTEGER, last_error TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (agent, provider_id))`,
-    `CREATE TABLE ${namespace}request_logs (request_id TEXT PRIMARY KEY, agent TEXT NOT NULL, provider_id TEXT NOT NULL, binding_id TEXT, model TEXT, outbound_model TEXT, status_code INTEGER, latency_ms INTEGER, first_token_ms INTEGER, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, is_streaming INTEGER NOT NULL DEFAULT 0, error_message TEXT, created_at INTEGER NOT NULL)`,
-    `CREATE INDEX ${namespace}request_logs_created_at ON ${namespace}request_logs(created_at DESC)`,
-    `CREATE INDEX ${namespace}request_logs_provider ON ${namespace}request_logs(provider_id, agent)`,
-  ] }],
+  migrations: [
+    { version: 1, statements: [
+      `CREATE TABLE ${namespace}providers (agent TEXT NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (agent, id))`,
+      `CREATE TABLE ${namespace}provider_endpoints (provider_id TEXT NOT NULL, url TEXT NOT NULL, added_at INTEGER NOT NULL, last_used INTEGER, PRIMARY KEY (provider_id, url))`,
+      `CREATE TABLE ${namespace}workspace_bindings (workspace_id TEXT NOT NULL, agent TEXT NOT NULL, mode TEXT NOT NULL, provider_id TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (workspace_id, agent))`,
+      `CREATE TABLE ${namespace}proxy_config (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL)`,
+      `CREATE TABLE ${namespace}provider_health (agent TEXT NOT NULL, provider_id TEXT NOT NULL, is_healthy INTEGER NOT NULL DEFAULT 1, consecutive_failures INTEGER NOT NULL DEFAULT 0, last_success_at INTEGER, last_failure_at INTEGER, last_error TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (agent, provider_id))`,
+      `CREATE TABLE ${namespace}request_logs (request_id TEXT PRIMARY KEY, agent TEXT NOT NULL, provider_id TEXT NOT NULL, binding_id TEXT, model TEXT, outbound_model TEXT, status_code INTEGER, latency_ms INTEGER, first_token_ms INTEGER, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, is_streaming INTEGER NOT NULL DEFAULT 0, error_message TEXT, created_at INTEGER NOT NULL)`,
+      `CREATE INDEX ${namespace}request_logs_created_at ON ${namespace}request_logs(created_at DESC)`,
+      `CREATE INDEX ${namespace}request_logs_provider ON ${namespace}request_logs(provider_id, agent)`,
+    ] },
+    // v2（cc-switch types/proxy.ts AppModeView 双指针，binding-two-pointers）：
+    // workspace_bindings 增加并存的两枚指针列，并把旧行的 provider_id 按模式回填
+    // （mode='provider' → 直连那家；mode='route' → 路由目标）。provider_id 列保留，
+    // 语义收敛为「生效那枚的镜像」。
+    { version: 2, statements: [
+      `ALTER TABLE ${namespace}workspace_bindings ADD COLUMN direct_provider_id TEXT`,
+      `ALTER TABLE ${namespace}workspace_bindings ADD COLUMN route_provider_id TEXT`,
+      `UPDATE ${namespace}workspace_bindings SET direct_provider_id = provider_id WHERE mode = 'provider' AND provider_id IS NOT NULL`,
+      `UPDATE ${namespace}workspace_bindings SET route_provider_id = provider_id WHERE mode = 'route' AND provider_id IS NOT NULL`,
+    ] },
+    // v3（请求日志列对齐 cc-switch）：request_logs 增加供应商展示名与缓存写入两列
+    // （request-log-provider-column / request-log-cache-write-column）。旧行两列为空/0，
+    // UI 按缺省语义显示（空名 → 未知供应商；0 → 灰「—」）。
+    { version: 3, statements: [
+      `ALTER TABLE ${namespace}request_logs ADD COLUMN provider_name TEXT`,
+      `ALTER TABLE ${namespace}request_logs ADD COLUMN cache_creation_tokens INTEGER NOT NULL DEFAULT 0`,
+    ] },
+  ],
   statements: {
     // providers ------------------------------------------------------------
     providers: statement(sql`SELECT agent, record FROM ${providers} ORDER BY rowid`, 'read'),
@@ -128,12 +147,12 @@ export const persistence: RepositoryDeclaration = {
     deleteEndpoint: statement(sql`DELETE FROM ${endpoints} WHERE provider_id = ${p('providerId')} AND url = ${p('url')}`, 'write'),
     deleteProviderEndpoints: statement(sql`DELETE FROM ${endpoints} WHERE provider_id = ${p('providerId')}`, 'write'),
     // workspace_bindings ---------------------------------------------------
-    bindings: statement(sql`SELECT workspace_id AS workspaceId, agent, mode, provider_id AS providerId, updated_at AS updatedAt FROM ${bindings} ORDER BY rowid`, 'read'),
-    binding: statement(sql`SELECT workspace_id AS workspaceId, agent, mode, provider_id AS providerId, updated_at AS updatedAt FROM ${bindings} WHERE workspace_id = ${p('workspaceId')} AND agent = ${p('agent')}`, 'read'),
+    bindings: statement(sql`SELECT workspace_id AS workspaceId, agent, mode, provider_id AS providerId, direct_provider_id AS directProviderId, route_provider_id AS routeProviderId, updated_at AS updatedAt FROM ${bindings} ORDER BY rowid`, 'read'),
+    binding: statement(sql`SELECT workspace_id AS workspaceId, agent, mode, provider_id AS providerId, direct_provider_id AS directProviderId, route_provider_id AS routeProviderId, updated_at AS updatedAt FROM ${bindings} WHERE workspace_id = ${p('workspaceId')} AND agent = ${p('agent')}`, 'read'),
     // UPSERT 拆成 UPDATE→INSERT 两步（同一事务内；kernel 的语句校验器不允许
     // ON CONFLICT … DO UPDATE —— on/update 关键字会触发跨 owner 启发式）。
-    updateBinding: statement(sql`UPDATE ${bindings} SET mode = ${p('mode')}, provider_id = ${p('providerId')}, updated_at = ${p('updatedAt')} WHERE workspace_id = ${p('workspaceId')} AND agent = ${p('agent')}`, 'write'),
-    insertBinding: statement(sql`INSERT INTO ${bindings} (workspace_id,agent,mode,provider_id,updated_at) VALUES (${p('workspaceId')},${p('agent')},${p('mode')},${p('providerId')},${p('updatedAt')})`, 'write'),
+    updateBinding: statement(sql`UPDATE ${bindings} SET mode = ${p('mode')}, provider_id = ${p('providerId')}, direct_provider_id = ${p('directProviderId')}, route_provider_id = ${p('routeProviderId')}, updated_at = ${p('updatedAt')} WHERE workspace_id = ${p('workspaceId')} AND agent = ${p('agent')}`, 'write'),
+    insertBinding: statement(sql`INSERT INTO ${bindings} (workspace_id,agent,mode,provider_id,direct_provider_id,route_provider_id,updated_at) VALUES (${p('workspaceId')},${p('agent')},${p('mode')},${p('providerId')},${p('directProviderId')},${p('routeProviderId')},${p('updatedAt')})`, 'write'),
     deleteBinding: statement(sql`DELETE FROM ${bindings} WHERE workspace_id = ${p('workspaceId')} AND agent = ${p('agent')}`, 'write'),
     // proxy_config（单行）---------------------------------------------------
     proxyConfig: statement(sql`SELECT record FROM ${proxyConfig} WHERE id = 1`, 'read'),
@@ -154,12 +173,43 @@ export const persistence: RepositoryDeclaration = {
     deleteProviderHealth: statement(sql`DELETE FROM ${health} WHERE provider_id = ${p('providerId')}`, 'write'),
     clearHealthByAgent: statement(sql`DELETE FROM ${health} WHERE agent = ${p('agent')}`, 'write'),
     // request_logs ---------------------------------------------------------
-    requestLog: statement(sql`SELECT request_id AS requestId, agent, provider_id AS providerId, binding_id AS bindingId, model, outbound_model AS outboundModel, status_code AS statusCode, latency_ms AS latencyMs, first_token_ms AS firstTokenMs, input_tokens AS inputTokens, output_tokens AS outputTokens, cache_read_tokens AS cacheReadTokens, is_streaming AS isStreaming, error_message AS errorMessage, created_at AS createdAt FROM ${requestLogs} WHERE request_id = ${p('requestId')}`, 'read'),
-    insertRequestLog: statement(sql`INSERT INTO ${requestLogs} (request_id,agent,provider_id,binding_id,model,outbound_model,status_code,latency_ms,first_token_ms,input_tokens,output_tokens,cache_read_tokens,is_streaming,error_message,created_at)
-      VALUES (${p('requestId')},${p('agent')},${p('providerId')},${p('bindingId')},${p('model')},${p('outboundModel')},${p('statusCode')},${p('latencyMs')},${p('firstTokenMs')},${p('inputTokens')},${p('outputTokens')},${p('cacheReadTokens')},${p('isStreaming')},${p('errorMessage')},${p('createdAt')})`, 'write'),
-    requestLogsByAgent: statement(sql`SELECT request_id AS requestId, agent, provider_id AS providerId, binding_id AS bindingId, model, outbound_model AS outboundModel, status_code AS statusCode, latency_ms AS latencyMs, first_token_ms AS firstTokenMs, input_tokens AS inputTokens, output_tokens AS outputTokens, cache_read_tokens AS cacheReadTokens, is_streaming AS isStreaming, error_message AS errorMessage, created_at AS createdAt FROM ${requestLogs} WHERE agent = ${p('agent')} ORDER BY created_at DESC, rowid DESC LIMIT ${p('limit')}`, 'read'),
-    requestLogsByProvider: statement(sql`SELECT request_id AS requestId, agent, provider_id AS providerId, binding_id AS bindingId, model, outbound_model AS outboundModel, status_code AS statusCode, latency_ms AS latencyMs, first_token_ms AS firstTokenMs, input_tokens AS inputTokens, output_tokens AS outputTokens, cache_read_tokens AS cacheReadTokens, is_streaming AS isStreaming, error_message AS errorMessage, created_at AS createdAt FROM ${requestLogs} WHERE provider_id = ${p('providerId')} ORDER BY created_at DESC, rowid DESC LIMIT ${p('limit')}`, 'read'),
-    requestLogs: statement(sql`SELECT request_id AS requestId, agent, provider_id AS providerId, binding_id AS bindingId, model, outbound_model AS outboundModel, status_code AS statusCode, latency_ms AS latencyMs, first_token_ms AS firstTokenMs, input_tokens AS inputTokens, output_tokens AS outputTokens, cache_read_tokens AS cacheReadTokens, is_streaming AS isStreaming, error_message AS errorMessage, created_at AS createdAt FROM ${requestLogs} ORDER BY created_at DESC, rowid DESC LIMIT ${p('limit')}`, 'read'),
+    requestLog: statement(sql`SELECT request_id AS requestId, agent, provider_id AS providerId, provider_name AS providerName, binding_id AS bindingId, model, outbound_model AS outboundModel, status_code AS statusCode, latency_ms AS latencyMs, first_token_ms AS firstTokenMs, input_tokens AS inputTokens, output_tokens AS outputTokens, cache_read_tokens AS cacheReadTokens, cache_creation_tokens AS cacheCreationTokens, is_streaming AS isStreaming, error_message AS errorMessage, created_at AS createdAt FROM ${requestLogs} WHERE request_id = ${p('requestId')}`, 'read'),
+    insertRequestLog: statement(sql`INSERT INTO ${requestLogs} (request_id,agent,provider_id,provider_name,binding_id,model,outbound_model,status_code,latency_ms,first_token_ms,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,is_streaming,error_message,created_at)
+      VALUES (${p('requestId')},${p('agent')},${p('providerId')},${p('providerName')},${p('bindingId')},${p('model')},${p('outboundModel')},${p('statusCode')},${p('latencyMs')},${p('firstTokenMs')},${p('inputTokens')},${p('outputTokens')},${p('cacheReadTokens')},${p('cacheCreationTokens')},${p('isStreaming')},${p('errorMessage')},${p('createdAt')})`, 'write'),
+    requestLogsByAgent: statement(sql`SELECT request_id AS requestId, agent, provider_id AS providerId, provider_name AS providerName, binding_id AS bindingId, model, outbound_model AS outboundModel, status_code AS statusCode, latency_ms AS latencyMs, first_token_ms AS firstTokenMs, input_tokens AS inputTokens, output_tokens AS outputTokens, cache_read_tokens AS cacheReadTokens, cache_creation_tokens AS cacheCreationTokens, is_streaming AS isStreaming, error_message AS errorMessage, created_at AS createdAt FROM ${requestLogs} WHERE agent = ${p('agent')} ORDER BY created_at DESC, rowid DESC LIMIT ${p('limit')}`, 'read'),
+    requestLogsByProvider: statement(sql`SELECT request_id AS requestId, agent, provider_id AS providerId, provider_name AS providerName, binding_id AS bindingId, model, outbound_model AS outboundModel, status_code AS statusCode, latency_ms AS latencyMs, first_token_ms AS firstTokenMs, input_tokens AS inputTokens, output_tokens AS outputTokens, cache_read_tokens AS cacheReadTokens, cache_creation_tokens AS cacheCreationTokens, is_streaming AS isStreaming, error_message AS errorMessage, created_at AS createdAt FROM ${requestLogs} WHERE provider_id = ${p('providerId')} ORDER BY created_at DESC, rowid DESC LIMIT ${p('limit')}`, 'read'),
+    requestLogs: statement(sql`SELECT request_id AS requestId, agent, provider_id AS providerId, provider_name AS providerName, binding_id AS bindingId, model, outbound_model AS outboundModel, status_code AS statusCode, latency_ms AS latencyMs, first_token_ms AS firstTokenMs, input_tokens AS inputTokens, output_tokens AS outputTokens, cache_read_tokens AS cacheReadTokens, cache_creation_tokens AS cacheCreationTokens, is_streaming AS isStreaming, error_message AS errorMessage, created_at AS createdAt FROM ${requestLogs} ORDER BY created_at DESC, rowid DESC LIMIT ${p('limit')}`, 'read'),
+    // 带参查询（request-log-server-side-query）：筛选 + 时间范围 + 页码 + 条数；
+    // 全部条件可选（? IS NULL 语义），start/end 为 epoch 秒、created_at 存毫秒。
+    requestLogsQuery: statement(sql`SELECT request_id AS requestId, agent, provider_id AS providerId, provider_name AS providerName, binding_id AS bindingId, model, outbound_model AS outboundModel, status_code AS statusCode, latency_ms AS latencyMs, first_token_ms AS firstTokenMs, input_tokens AS inputTokens, output_tokens AS outputTokens, cache_read_tokens AS cacheReadTokens, cache_creation_tokens AS cacheCreationTokens, is_streaming AS isStreaming, error_message AS errorMessage, created_at AS createdAt FROM ${requestLogs}
+      WHERE (${p('agent')} IS NULL OR agent = ${p('agent')})
+        AND (${p('provider')} IS NULL OR provider_name = ${p('provider')} OR provider_id = ${p('provider')})
+        AND (${p('model')} IS NULL OR model = ${p('model')} OR outbound_model = ${p('model')})
+        AND (${p('statusCode')} IS NULL OR status_code = ${p('statusCode')})
+        AND (${p('start')} IS NULL OR created_at >= ${p('start')} * 1000)
+        AND (${p('end')} IS NULL OR created_at <= ${p('end')} * 1000)
+      ORDER BY created_at DESC, rowid DESC LIMIT ${p('limit')} OFFSET ${p('offset')}`, 'read'),
+    requestLogsQueryCount: statement(sql`SELECT COUNT(*) AS total FROM ${requestLogs}
+      WHERE (${p('agent')} IS NULL OR agent = ${p('agent')})
+        AND (${p('provider')} IS NULL OR provider_name = ${p('provider')} OR provider_id = ${p('provider')})
+        AND (${p('model')} IS NULL OR model = ${p('model')} OR outbound_model = ${p('model')})
+        AND (${p('statusCode')} IS NULL OR status_code = ${p('statusCode')})
+        AND (${p('start')} IS NULL OR created_at >= ${p('start')} * 1000)
+        AND (${p('end')} IS NULL OR created_at <= ${p('end')} * 1000)`, 'read'),
+    // 筛选下拉的选项池（request-log-provider-model-filter）：供应商按请求数降序 + 计数；
+    // 显示名回落 provider_id（旧行没有 provider_name）。
+    requestLogsProviderCounts: statement(sql`SELECT COALESCE(NULLIF(provider_name, ''), provider_id) AS name, COUNT(*) AS count FROM ${requestLogs}
+      WHERE (${p('agent')} IS NULL OR agent = ${p('agent')})
+        AND (${p('start')} IS NULL OR created_at >= ${p('start')} * 1000)
+        AND (${p('end')} IS NULL OR created_at <= ${p('end')} * 1000)
+      GROUP BY name ORDER BY count DESC, name ASC LIMIT ${p('limit')}`, 'read'),
+    // 供应商名下的模型计数（级联二级；模型显示名 = outbound_model 回落 model）。
+    requestLogsModelCounts: statement(sql`SELECT COALESCE(NULLIF(outbound_model, ''), model) AS name, COUNT(*) AS count FROM ${requestLogs}
+      WHERE COALESCE(NULLIF(provider_name, ''), provider_id) = ${p('provider')}
+        AND (${p('agent')} IS NULL OR agent = ${p('agent')})
+        AND (${p('start')} IS NULL OR created_at >= ${p('start')} * 1000)
+        AND (${p('end')} IS NULL OR created_at <= ${p('end')} * 1000)
+      GROUP BY name ORDER BY count DESC, name ASC LIMIT ${p('limit')}`, 'read'),
   },
 };
 
@@ -200,7 +250,18 @@ export const providerRecordRuntimeSchema: RuntimeSchema<Provider> = {
 export interface EndpointRow { url: string; addedAt: number; lastUsed?: number }
 
 /** workspace_bindings 行的库侧原始形态（agent/mode 未校验，bindings.ts 负责校验）。 */
-export interface RawBindingRow { workspaceId: string; agent: string; mode: string; providerId: string | null; updatedAt: number }
+export interface RawBindingRow {
+  workspaceId: string;
+  agent: string;
+  mode: string;
+  /** 生效那枚的镜像（mode='provider' → 直连；mode='route' → 路由目标）。 */
+  providerId: string | null;
+  /** 直连那家（v2 起并存）；null = 未设置。 */
+  directProviderId: string | null;
+  /** 路由目标（v2 起并存）；null = 未设置。 */
+  routeProviderId: string | null;
+  updatedAt: number;
+}
 
 type Binding = OwnerRepository;
 
@@ -227,6 +288,7 @@ const proxySettingsRecordSchema = z.object({
   listenPort: z.number().int().min(0).max(65535),
   loggingEnabled: z.boolean(),
   failoverEnabled: z.boolean(),
+  failoverEnabledByAgent: z.record(z.string(), z.boolean()).optional(),
   maxRetries: z.number().int(),
   firstByteTimeoutSeconds: z.number().int(),
   streamIdleTimeoutSeconds: z.number().int(),
@@ -261,12 +323,12 @@ function parseRequestLog(row: Record<string, unknown>): RequestLogRecord {
     isStreaming: Number(row.isStreaming ?? 0) !== 0,
     createdAt: Number(row.createdAt ?? 0),
   };
-  const optionalStrings: readonly string[] = ['bindingId', 'model', 'outboundModel', 'errorMessage'];
+  const optionalStrings: readonly string[] = ['bindingId', 'model', 'outboundModel', 'errorMessage', 'providerName'];
   for (const key of optionalStrings) {
     const value = row[key];
     if (value !== null && value !== undefined && value !== '') record[key] = String(value);
   }
-  const optionalNumbers: readonly string[] = ['statusCode', 'latencyMs', 'firstTokenMs', 'inputTokens', 'outputTokens', 'cacheReadTokens'];
+  const optionalNumbers: readonly string[] = ['statusCode', 'latencyMs', 'firstTokenMs', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens'];
   for (const key of optionalNumbers) {
     const value = row[key];
     if (value !== null && value !== undefined) record[key] = Number(value);
@@ -288,6 +350,18 @@ export function agentProxyRepository(binding: Binding) {
     },
     providersByAgent(agent: AgentId, tx?: SyncTransaction | ReadSnapshot): Provider[] {
       return binding.all<{ id: string; record: string }>('providersByAgent', [agent], tx).map(row => parseProvider(row));
+    },
+    /** providers 行原样读取（不 parse）：overview 投影用它把解析失败的行分流出正常列表
+     * （unreadable 语义），正常读路径维持「损坏即抛 RECORD_CORRUPT」的严格口径。 */
+    providersRawByAgent(agent: AgentId, tx?: SyncTransaction | ReadSnapshot): Array<{ id: string; record: string }> {
+      return binding.all<{ id: string; record: string }>('providersByAgent', [agent], tx);
+    },
+    /** 单行原样读取（不 parse）：损坏行的删除预检用它拿行身份（agent 列），行不在返回 undefined。 */
+    providerRowById(id: string, tx?: SyncTransaction | ReadSnapshot): { agent: AgentId; record: string } | undefined {
+      const row = binding.all<{ agent: string; record: string }>('provider', [id], tx)[0];
+      if (!row) return undefined;
+      if (!isAgentId(row.agent)) return undefined;
+      return { agent: row.agent, record: row.record };
     },
     provider(id: string, tx?: SyncTransaction | ReadSnapshot): { agent: AgentId; provider: Provider } | undefined {
       const row = binding.all<{ agent: string; record: string }>('provider', [id], tx)[0];
@@ -337,6 +411,8 @@ export function agentProxyRepository(binding: Binding) {
         agent: String(row.agent),
         mode: String(row.mode),
         providerId: row.providerId === null || row.providerId === undefined ? null : String(row.providerId),
+        directProviderId: row.directProviderId === null || row.directProviderId === undefined ? null : String(row.directProviderId),
+        routeProviderId: row.routeProviderId === null || row.routeProviderId === undefined ? null : String(row.routeProviderId),
         updatedAt: Number(row.updatedAt ?? 0),
       }));
     },
@@ -348,15 +424,19 @@ export function agentProxyRepository(binding: Binding) {
         agent: String(row.agent),
         mode: String(row.mode),
         providerId: row.providerId === null || row.providerId === undefined ? null : String(row.providerId),
+        directProviderId: row.directProviderId === null || row.directProviderId === undefined ? null : String(row.directProviderId),
+        routeProviderId: row.routeProviderId === null || row.routeProviderId === undefined ? null : String(row.routeProviderId),
         updatedAt: Number(row.updatedAt ?? 0),
       };
     },
     /** UPSERT = UPDATE→changes===0 时 INSERT（同一事务，两步）——kernel 校验器禁止
-     * ON CONFLICT DO UPDATE（on/update 关键字触发跨 owner 启发式），语义等价。 */
-    upsertBinding(tx: SyncTransaction, row: { workspaceId: string; agent: AgentId; mode: BindingMode; providerId?: string; updatedAt: number }): void {
-      const values = [row.mode, row.providerId ?? null, row.updatedAt, row.workspaceId, row.agent];
+     * ON CONFLICT DO UPDATE（on/update 关键字触发跨 owner 启发式），语义等价。
+     * directProviderId / routeProviderId 是并存的两枚指针（binding-two-pointers）；
+     * providerId 为生效那枚的镜像。 */
+    upsertBinding(tx: SyncTransaction, row: { workspaceId: string; agent: AgentId; mode: BindingMode; providerId?: string; directProviderId?: string; routeProviderId?: string; updatedAt: number }): void {
+      const values = [row.mode, row.providerId ?? null, row.directProviderId ?? null, row.routeProviderId ?? null, row.updatedAt, row.workspaceId, row.agent];
       if (binding.run(tx, 'updateBinding', values).changes === 0) {
-        binding.run(tx, 'insertBinding', [row.workspaceId, row.agent, row.mode, row.providerId ?? null, row.updatedAt]);
+        binding.run(tx, 'insertBinding', [row.workspaceId, row.agent, row.mode, row.providerId ?? null, row.directProviderId ?? null, row.routeProviderId ?? null, row.updatedAt]);
       }
     },
     deleteBinding(tx: SyncTransaction, workspaceId: string, agent: AgentId): void {
@@ -413,10 +493,11 @@ export function agentProxyRepository(binding: Binding) {
     },
     insertRequestLog(tx: SyncTransaction, record: RequestLogRecord): void {
       binding.run(tx, 'insertRequestLog', [
-        record.requestId, record.agent, record.providerId, record.bindingId ?? null,
+        record.requestId, record.agent, record.providerId, record.providerName ?? null, record.bindingId ?? null,
         record.model ?? null, record.outboundModel ?? null, record.statusCode ?? null,
         record.latencyMs ?? null, record.firstTokenMs ?? null,
         record.inputTokens ?? 0, record.outputTokens ?? 0, record.cacheReadTokens ?? 0,
+        record.cacheCreationTokens ?? 0,
         record.isStreaming ? 1 : 0, record.errorMessage ?? null, record.createdAt,
       ]);
     },
@@ -428,6 +509,30 @@ export function agentProxyRepository(binding: Binding) {
     },
     requestLogs(limit: number, tx?: SyncTransaction | ReadSnapshot): RequestLogRecord[] {
       return binding.all<Record<string, unknown>>('requestLogs', [limit], tx).map(parseRequestLog);
+    },
+    /** 带参查询（request-log-server-side-query）：筛选 + epoch 秒时间范围 + 分页；
+     * 返回一页（创建时间倒序）。 */
+    requestLogsQuery(filter: { agent: string | null; provider: string | null; model: string | null; statusCode: number | null; start: number | null; end: number | null; limit: number; offset: number }, tx?: SyncTransaction | ReadSnapshot): RequestLogRecord[] {
+      return binding.all<Record<string, unknown>>('requestLogsQuery', [
+        filter.agent, filter.agent, filter.provider, filter.provider, filter.provider, filter.model, filter.model, filter.model,
+        filter.statusCode, filter.statusCode, filter.start, filter.start, filter.end, filter.end,
+        filter.limit, filter.offset,
+      ], tx).map(parseRequestLog);
+    },
+    requestLogsQueryCount(filter: { agent: string | null; provider: string | null; model: string | null; statusCode: number | null; start: number | null; end: number | null }, tx?: SyncTransaction | ReadSnapshot): number {
+      const row = binding.all<{ total: number }>('requestLogsQueryCount', [
+        filter.agent, filter.agent, filter.provider, filter.provider, filter.provider, filter.model, filter.model, filter.model,
+        filter.statusCode, filter.statusCode, filter.start, filter.start, filter.end, filter.end,
+      ], tx)[0];
+      return Number(row?.total ?? 0);
+    },
+    requestLogsProviderCounts(filter: { agent: string | null; start: number | null; end: number | null; limit: number }, tx?: SyncTransaction | ReadSnapshot): Array<{ name: string; count: number }> {
+      return binding.all<{ name: string; count: number }>('requestLogsProviderCounts', [filter.agent, filter.agent, filter.start, filter.start, filter.end, filter.end, filter.limit], tx)
+        .map(row => ({ name: String(row.name), count: Number(row.count) }));
+    },
+    requestLogsModelCounts(provider: string, filter: { agent: string | null; start: number | null; end: number | null; limit: number }, tx?: SyncTransaction | ReadSnapshot): Array<{ name: string; count: number }> {
+      return binding.all<{ name: string; count: number }>('requestLogsModelCounts', [provider, filter.agent, filter.agent, filter.start, filter.start, filter.end, filter.end, filter.limit], tx)
+        .map(row => ({ name: String(row.name), count: Number(row.count) }));
     },
   };
 }

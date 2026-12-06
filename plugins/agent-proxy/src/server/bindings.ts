@@ -11,8 +11,12 @@
  *   ① mode='provider' 且 provider.apiKeyRef 存在 → 经 credentials.ts 解密一次，
  *     失败即 CREDENTIAL_UNREADABLE(503)（由 credentials.resolveKey 包装）；
  *   ② 直连绑定的供应商若 providerNeedsRouting（shared/providerCapabilities.ts，
- *     cc-switch 后端 provider_router 同款谓词）→ 拒绝 409，Codex 分支提示
- *     「第三方上游须经本地路由」。
+ *     cc-switch provider_router 同款谓词）→ 不拦截，照常保存（cc-switch
+ *     useProviderActions.ts:207-228 只警告不拦截的放行规则；客户端在未确认时先弹
+ *     「请先启动路由」警告 toast）。
+ * - 两枚指针并存（cc-switch types/proxy.ts AppModeView，binding-two-pointers）：
+ *   写命令按 mode 只写对应一枚，另一枚保留旧行值（路由时记得直连那家、直连时
+ *   记得上次路由目标）；providerId 列收敛为生效那枚的镜像。
  */
 import { AorkError } from '@aork/sdk';
 import type { ReadSnapshot, SyncTransaction } from '@aork/sdk/server';
@@ -20,7 +24,6 @@ import { isAgentId } from '../contracts.js';
 import type { AgentId, BindingMode, EffectiveBinding, GlobalBinding, WorkspaceBinding } from '../contracts.js';
 import type { Provider } from '../shared/types.js';
 import type { AgentProxyRepository, RawBindingRow } from '../persistence/repository.js';
-import { getRoutingReason, providerNeedsRouting } from '../shared/providerCapabilities.js';
 import type { CredentialResolver } from './credentials.js';
 
 /** 全局默认绑定的哨兵 workspaceId（workspace_bindings 内每 Agent 一行）。 */
@@ -53,7 +56,12 @@ export interface PreparedBinding {
   agent: AgentId;
   /** 'inherit' 仅工作区层合法：执行侧删除该行（恢复继承）。 */
   mode: BindingMode;
+  /** 生效那枚的供应商 id（mode='provider' 的直连那家 / mode='route' 的路由目标）。 */
   providerId?: string;
+  /** 本次写入直连那枚的值；applyBinding 时未给则保留旧行值（两枚并存）。 */
+  directProviderId?: string;
+  /** 本次写入路由那枚的值；applyBinding 时未给则保留旧行值。 */
+  routeProviderId?: string;
   updatedAt: number;
   /** 全局层（workspaceId 未传）= true。 */
   isGlobal: boolean;
@@ -88,6 +96,8 @@ function parseBindingRow(row: RawBindingRow, sentinelExpected: boolean): Workspa
     updatedAt: row.updatedAt,
   };
   if (row.providerId !== null) binding.providerId = row.providerId;
+  if (row.directProviderId !== null) binding.directProviderId = row.directProviderId;
+  if (row.routeProviderId !== null) binding.routeProviderId = row.routeProviderId;
   return binding;
 }
 
@@ -110,6 +120,10 @@ export function createBindingService(deps: BindingServiceDeps): BindingService {
 
   function effectiveFromBinding(agent: AgentId, mode: BindingMode, providerId: string | undefined): EffectiveBinding {
     if (mode === 'route') {
+      // 路由目标优先（「路由到此」写入的绑定行 routeProviderId，两枚指针语义），
+      // 未指定（旧行 / 工作区 route 覆盖不带目标）回落队列头（候选链首）。
+      const target = providerId !== undefined ? loadProvider(agent, providerId) : undefined;
+      if (target !== undefined) return { mode: 'route', provider: target };
       const head = queueHead(agent);
       return head ? { mode: 'route', provider: head } : { mode: 'route' };
     }
@@ -166,28 +180,30 @@ export function createBindingService(deps: BindingServiceDeps): BindingService {
       if (input.mode === 'inherit') return prepared;
 
       if (input.mode === 'provider') {
-        if (!input.providerId) return prepared; // 直连官方端点（无供应商）。
+        // 直连官方端点（无供应商）：清空直连那枚（directProviderId 写 null）。
+        if (!input.providerId) {
+          prepared.directProviderId = '';
+          return prepared;
+        }
         const provider = requireProvider(agent, input.providerId, workspaceId);
         prepared.providerId = provider.id;
-        if (providerNeedsRouting(agent, provider)) {
-          const reason = getRoutingReason(agent, provider);
-          const detail = reason ? `：${reason}` : '：该上游需要协议转换';
-          throw new AorkError(
-            'UPSTREAM_REQUIRES_LOCAL_ROUTE',
-            agent === 'codex' ? `第三方上游须经本地路由${detail}` : `该供应商须经本地路由${detail}`,
-            409,
-          );
-        }
+        // 需路由的供应商照常放行（cc-switch useProviderActions.ts:207-228 只警告不拦截；
+        // 拦截会在确认框「仍然直连切换」后必失败）。警告由客户端 toast 承担。
         // 凭据解析预检：仅在供应商声明了 apiKeyRef 时解密一次（归属粒度 = Agent id，
         // agents.storeCredential 只对 ACP Provider 注册表发凭据）；失败由
         // credentials.resolveKey 包装为 CREDENTIAL_UNREADABLE(503)。
         if (provider.apiKeyRef) credentials.resolveKey(provider.apiKeyRef, agent);
+        prepared.directProviderId = provider.id;
         return prepared;
       }
 
-      // mode='route'：providerId 可选（指定当前路由供应商，即「路由至此」）。
-      if (input.providerId) requireProvider(agent, input.providerId, workspaceId);
-      if (input.providerId) prepared.providerId = input.providerId;
+      // mode='route'：providerId 可选（指定当前路由目标，即「路由到此」/「开始路由」；
+      // 缺省保留旧目标——工作区 route 覆盖不带目标的写入不丢上次的路由目标）。
+      if (input.providerId) {
+        requireProvider(agent, input.providerId, workspaceId);
+        prepared.providerId = input.providerId;
+        prepared.routeProviderId = input.providerId;
+      }
       return prepared;
     },
 
@@ -199,13 +215,26 @@ export function createBindingService(deps: BindingServiceDeps): BindingService {
         repository.deleteBinding(transaction, prepared.workspaceId, prepared.agent);
         return;
       }
+      const workspaceId = prepared.workspaceId ?? GLOBAL_WORKSPACE_ID;
+      // 两枚指针并存：本次写入只落对应一枚（prepareBinding 已填），另一枚保留旧行值
+      // （路由时记得直连那家、直连时记得上次路由目标；cc-switch AppModeView 语义）。
+      const previous = repository.binding(workspaceId, prepared.agent, transaction);
+      const directProviderId = prepared.directProviderId !== undefined
+        ? prepared.directProviderId
+        : previous?.directProviderId ?? undefined;
+      const routeProviderId = prepared.routeProviderId !== undefined
+        ? prepared.routeProviderId
+        : previous?.routeProviderId ?? undefined;
       const binding = {
-        workspaceId: prepared.workspaceId ?? GLOBAL_WORKSPACE_ID,
+        workspaceId,
         agent: prepared.agent,
         mode: prepared.mode,
         updatedAt: prepared.updatedAt,
+        // providerId 列 = 生效那枚的镜像（读方兼容）。
+        ...(prepared.providerId !== undefined ? { providerId: prepared.providerId } : {}),
+        ...(directProviderId !== undefined && directProviderId !== '' ? { directProviderId } : {}),
+        ...(routeProviderId !== undefined && routeProviderId !== '' ? { routeProviderId } : {}),
       };
-      if (prepared.providerId) (binding as { providerId?: string }).providerId = prepared.providerId;
       repository.upsertBinding(transaction, binding);
     },
   };

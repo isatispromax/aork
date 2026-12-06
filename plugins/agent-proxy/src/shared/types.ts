@@ -126,7 +126,8 @@ export interface ProviderMeta {
   endpointAutoSelect?: boolean;
   // 是否为官方合作伙伴
   isPartner?: boolean;
-  // 合作伙伴促销 key（仅用于识别；aork 界面不渲染任何推广内容）
+  // 合作伙伴促销 key（表单在展示「获取 API Key」链接时用它取推广语文案，
+  // 文案表见 ui/text.ts PARTNER_PROMOTIONS）
   partnerPromotionKey?: string;
   // API 格式（Claude / Codex 供应商使用）
   // - "anthropic": 原生 Anthropic Messages API 格式，直接透传

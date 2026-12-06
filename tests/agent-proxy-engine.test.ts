@@ -47,7 +47,10 @@ const codexAnthropicProvider = (upstreamPort: number): Provider => ({
     auth: {},
     config: `model_provider = "custom"\n\n[model_providers.custom]\nname = "custom"\nbase_url = "http://127.0.0.1:${upstreamPort}"\n`,
   },
-  meta: { apiFormat: 'anthropic' },
+  // codex → anthropic 上游的认证字段由 meta.apiKeyField 决定（auth.ts，
+  // cc-switch codex.rs extract_auth）：默认 AUTH_TOKEN → Bearer，
+  // 选 ANTHROPIC_API_KEY → x-api-key。此 fixture 走 x-api-key 分支。
+  meta: { apiFormat: 'anthropic', apiKeyField: 'ANTHROPIC_API_KEY' },
   apiKeyRef: 'ref-codex-1',
 });
 
@@ -213,7 +216,8 @@ describe('agent-proxy 本地代理引擎核心转发', () => {
         for (const stripped of ['originator', 'session_id', 'x-stainless-os', 'x-codex-internal', 'chatgpt-account-id', 'openai-beta']) {
           expect(seen.headers[stripped], `${stripped} 不应出站`).toBeUndefined();
         }
-        // codex + anthropic 上游 → x-api-key 策略；转换路径强制 identity 编码。
+        // codex + anthropic 上游按 meta.apiKeyField 选头（ANTHROPIC_API_KEY → x-api-key）；
+        // 转换路径强制 identity 编码。
         expect(seen.headers['x-api-key']).toBe('sk-real-codex-key');
         expect(seen.headers['accept-encoding']).toBe('identity');
         expectNoPlaceholderOutbound(seen);

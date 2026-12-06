@@ -1,300 +1,914 @@
 /* agent-proxy 设置界面唯一样式表。
  * 命名空间：构建期加 `agent-proxy-<hash>-` 前缀（scripts/build.mjs:179）。
- * 色值一律使用宿主主题变量 --aork-*（带浅色缺省兜底）；Radix/lucide/tailwind 的替代样式
- * 全部落在本文件（原生 details/dialog/checkbox 与内联 SVG）。基类
- * agentProxyPage/sectionCard/sectionTitle/muted 为骨架期已有，必须保留。 */
+ * 色值一律使用宿主主题变量 --aork-*（定义在 workbench client.tsx 的 light/dark 表，
+ * 不带行内兜底）；Radix/lucide/tailwind 的替代样式全部落本文件（原生
+ * details/dialog/checkbox 与内联 SVG）。基类 agentProxyPage/sectionCard/sectionTitle/muted
+ * 为骨架期已有，必须保留。
+ *
+ * 插件局部阶梯（--ap-*，定义在三个根类 .agentProxyPage / .toastHost / .apScope 上，各持
+ * 一份）：toastHost 是 portal 到 body 的通知宿主；apScope 挂在 .agentProxyPage 之外的
+ * 浮层根上（编辑页 / sheet / 悬浮卡 / 确认框），不挂就读不到令牌与字体，整块退回浏览器默认样式：
+ * - 圆角 --ap-radius-control 6 / panel 10 / dialog 14 / full（cc-switch tailwind control/panel/dialog）
+ *   嵌套圆角 = 外圆角 − 内衬：分段轨道 10 − 内衬 3 → 选中块 7。
+ * - 控件高度 --ap-h-control-sm 28 / --ap-h-control 32 / --ap-h-tabs 36 / --ap-h-card 58
+ * - 间距 --ap-space-1…7 = 4/6/8/12/16/20/24px（cc-switch 4px 基准刻度）
+ * - 层级 页面内 --ap-z-menu 120 < dropdown 200（相对顺序固定）。宿主没有 #content-area，
+ *   编辑页与 toast 宿主、sheet、hoverCard 一样 portal 到 body：一律字面层级，且必须高过
+ *   宿主设置层（z-index 70）——编辑页 1000 < sheet 1100 < hoverCard 1200 < toast
+ *   --ap-z-toast 1400（toast 宿主自带变量）；测速全屏面板留在页面内，沿用 1000
+ * - 动效 --ap-ease cubic-bezier(.4,0,.2,1)（cc 默认缓动）；时长用宿主 --aork-duration-*
+ * - 禁用透明度 --ap-opacity-disabled 0.45（cc-switch v7 统一值） */
 
 /* ── 页面框架（骨架基类） ─────────────────────────────────────────────── */
 
+.agentProxyPage,
+.toastHost,
+.apScope {
+  /* cc-switch 同款系统字体栈 + 抗锯齿（tailwind.config.cjs font-sans） */
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', Roboto, 'Helvetica Neue', Arial, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  /* 全局 box-sizing（cc-switch * { box-sizing: border-box } 的插件作用域等价） */
+  box-sizing: border-box;
+  --ap-radius-control: 6px;
+  --ap-radius-panel: 10px;
+  --ap-radius-dialog: 14px;
+  --ap-radius-full: 9999px;
+  --ap-h-control-sm: 28px;
+  --ap-h-control: 32px;
+  --ap-h-tabs: 36px;
+  --ap-h-card: 58px;
+  /* 按钮水平内边距（cc px-3.5 / px-3）；将来调密度改这里 */
+  --ap-pad-control: 14px;
+  --ap-pad-control-sm: 12px;
+  --ap-space-1: 4px;
+  --ap-space-2: 6px;
+  --ap-space-3: 8px;
+  --ap-space-4: 12px;
+  --ap-space-5: 16px;
+  --ap-space-6: 20px;
+  --ap-space-7: 24px;
+  --ap-z-menu: 120;
+  --ap-z-dropdown: 200;
+  --ap-z-toast: 1400;
+  --ap-ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --ap-opacity-disabled: 0.5;
+}
+
+/* 桌面应用惯例：界面文本默认不可选（cc-switch body user-select:none 的插件作用域等价），
+   输入控件与代码块恢复可选（与 AgentProxySettings 的 contextmenu 守卫白名单一致）。 */
 .agentProxyPage {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--ap-space-5);
   min-width: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  line-height: var(--aork-lh-body);
+  /* 列表区底部留白补足（宿主 settingsColumn pb 32 + 本页 16 = cc 列表区 pb-12 48） */
+  padding-bottom: 16px;
 }
 
-.sectionCard {
-  border: 1px solid var(--aork-border, #d9d9d9);
-  border-radius: 10px;
-  padding: 16px;
-  background: var(--aork-surface, #ffffff);
+/* ── 页面骨架（cc-switch App.tsx 的 Sidebar + <main id="content-area"/> 两栏）：
+   左栏导航常驻，中间是所选目的地（Agent 配置页 / 全局页）；页头与模式行随宿主滚动
+   容器固定（sticky）。页面根挂 data-settings-layout="wide"：宿主设置列不再居中限宽
+   （workbench settingsColumn），骨架贴着设置导航铺满设置面板。宿主列自带左右 24
+   （<900px 时 14）；两栏骨架用负 margin 把底色铺到列两侧，内容区内边距补回同值 →
+   页头左 24 右 16 / 模式行与正文左右 24（cc ps-6 pe-4 / px-6 等价）。 */
+
+.appShell {
+  /* 展开宽度 = cc SIDEBAR_EXPANDED_WIDTH */
+  --ap-side-nav-width: 200px;
+  display: grid;
+  grid-template-columns: var(--ap-side-nav-width) minmax(0, 1fr);
+  margin-inline: -24px;
+  min-width: 0;
+  /* 内容不够长时左栏底色也要铺到设置面板底部：100vh 减去上面的面包屑行 + 面板上内衬
+     （≈54）和下面的面板内衬 + 本页底部留白（16 + 16）。 */
+  min-height: calc(100vh - 88px);
 }
 
-.sectionTitle {
-  margin: 0 0 8px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--aork-text, #1f2328);
+/* 收起成图标轨（cc SIDEBAR_RAIL_WIDTH）：宽度一步到位，不做过渡 */
+.appShellCollapsed {
+  --ap-side-nav-width: 56px;
 }
 
-.muted {
-  color: var(--aork-text-secondary, #6a737d);
-  font-size: 12px;
-}
-
-/* ── 开关面板 / 状态栏 ───────────────────────────────────────────────── */
-
-.switchPanel {
+/* 内容区（cc <main class="flex min-w-0 flex-1 flex-col">）：页头 → 模式行 → 通知槽 → 正文 */
+.appMain {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--ap-space-5);
+  min-width: 0;
+  padding-inline: 24px;
+}
+
+.pageHeader {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  height: 52px;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--aork-border);
+  background: var(--aork-surface);
+  margin-inline: -24px;
+  padding: 0 16px 0 24px;
+}
+
+.pageHeaderTitle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
 }
 
-.statusBar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.statusBarSpacer {
-  flex: 1;
-  min-width: 8px;
-}
-
-.statusBadge {
+.pageHeaderGlyph {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 4px 10px;
-  border: 1px solid var(--aork-border, #d9d9d9);
-  border-radius: 999px;
-  background: var(--aork-surface, #fff);
-  font-size: 12px;
-  color: var(--aork-text-secondary, #6a737d);
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  color: var(--aork-text);
 }
 
-.statusBadgeLabel {
+.pageHeaderHeading {
+  margin: 0;
+  font-size: var(--aork-fs-title);
+  line-height: var(--aork-lh-title);
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--aork-text);
+}
+
+/* 全局页页头标题（cc AppPageHeader variant=page：18px 页面标题；图标位同 22 盒，图标 20） */
+.pageHeaderPageHeading {
+  margin: 0;
+  font-size: var(--aork-fs-page);
+  line-height: var(--aork-lh-page);
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--aork-text);
+}
+
+.pageHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: var(--ap-space-3);
+  min-width: 0;
+  margin-left: auto;
   flex-shrink: 0;
 }
 
-.statusBadgeSep {
-  color: var(--aork-text-tertiary, #9aa0a6);
+/* 页头 32×32 透明图标按钮（搜索 / 路由设置齿轮）；Lg=32 见方，默认 28 */
+.headerIconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--ap-h-control);
+  height: var(--ap-h-control);
+  border: 0;
+  border-radius: var(--ap-radius-control);
+  background: transparent;
+  color: var(--aork-text-secondary);
+  cursor: pointer;
+  transition: background-color var(--aork-duration-base) var(--ap-ease), color var(--aork-duration-base) var(--ap-ease);
 }
 
-.statusBadgeValue {
+.headerIconButton:hover {
+  background: var(--aork-bg-subtle);
+  color: var(--aork-text);
+}
+
+.headerIconButton[aria-pressed='true'] {
+  background: var(--aork-bg-subtle);
+  color: var(--aork-text);
+}
+
+.headerIconButtonLg {
+  width: var(--ap-h-control);
+  height: var(--ap-h-control);
+}
+
+/* 页头生效徽标（cc badge outline）：描边药丸 1px border / surface 底 / 4px 10px / 13px */
+.headerBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 280px;
+  min-width: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--aork-border);
+  border-radius: var(--ap-radius-full);
+  background: var(--aork-surface);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text-secondary);
+  cursor: default;
+}
+
+.headerBadgeLabel {
+  flex-shrink: 0;
+}
+
+.headerBadgeSep {
+  color: var(--aork-text-tertiary);
+  flex-shrink: 0;
+}
+
+.headerBadgeValue {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 600;
-  color: var(--aork-text, #1f2328);
+  font-weight: 500;
+  color: var(--aork-text);
 }
 
-.agentTabs {
+/* 页头「项目」入口（cc ProfileSwitcher 裁剪）：32 高描边按钮 + 可选工作区列表 */
+.projectScopeButton {
   display: inline-flex;
-  gap: 4px;
-  padding: 2px;
-  border: 1px solid var(--aork-border, #d9d9d9);
-  border-radius: 8px;
-  background: var(--aork-surface-muted, #f6f7f8);
+  align-items: center;
+  gap: var(--ap-space-2);
+  min-height: var(--ap-h-control);
+  padding: 0 10px;
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--ap-radius-control);
+  background: var(--aork-surface);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  font-weight: 500;
+  color: var(--aork-text);
+  white-space: nowrap;
 }
 
-.agentTab {
+/* 项目入口的触发器不吃图标钮的 28×28：按内容自适应到 32 高（cc 页头按钮同形） */
+.menu:has(.projectScopeButton) .menuTrigger {
+  width: auto;
+  height: var(--ap-h-control);
+}
+
+.menu:has(.projectScopeButton) .menuTrigger:hover {
+  background: transparent;
+  color: inherit;
+}
+
+.menu:has(.projectScopeButton) .menuTrigger:hover .projectScopeButton {
+  background: var(--aork-bg-subtle);
+}
+
+.projectScopeRow {
+  display: flex;
+  align-items: center;
+  gap: var(--ap-space-3);
+  width: 100%;
   border: 0;
   background: transparent;
-  padding: 5px 12px;
-  border-radius: 6px;
-  font-size: 13px;
-  color: var(--aork-text-secondary, #6a737d);
+  padding: 6px 10px;
+  border-radius: var(--ap-radius-control);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text);
   cursor: pointer;
+  text-align: left;
 }
 
-.agentTab:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.projectScopeRow:hover {
+  background: var(--aork-bg-subtle);
 }
 
-.agentTabActive {
-  background: var(--aork-surface, #fff);
-  color: var(--aork-text, #1f2328);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+.projectScopeRowName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.modeTabsRow {
+.projectScopeRowState {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-tertiary);
+}
+
+.projectScopeEmpty {
+  padding: 6px 10px;
+  font-size: var(--aork-fs-caption);
+  color: var(--aork-text-tertiary);
+}
+
+.projectScopeFooter {
+  margin-top: var(--ap-space-1);
+  padding-top: var(--ap-space-2);
+  border-top: 1px solid var(--aork-border);
+}
+
+.projectScopeManage {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 6px 10px;
+  border-radius: var(--ap-radius-control);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text-secondary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.projectScopeManage:hover {
+  background: var(--aork-bg-subtle);
+  color: var(--aork-text);
+}
+
+/* ── 左栏（cc Sidebar：<nav> bg-sidebar + border-e）────────────────────────
+   整列随两栏行高铺满（grid 默认 stretch）；行组 sticky 在宿主滚动容器顶部。
+   行组不设 overflow：顶条收起钮的悬停提示要能伸出栏外。 */
+.sideNav {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--aork-background);
+  border-inline-end: 1px solid var(--aork-border);
+}
+
+.sideNavSticky {
+  position: sticky;
+  top: 0;
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: var(--ap-space-2);
+}
+
+/* 顶条 44：品牌字在左、收起钮在右；收起后只剩居中的展开钮 */
+.sideNavTopBar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+  flex-shrink: 0;
+  height: 44px;
+  padding: 0 8px 0 16px;
 }
 
-.modeTabs {
-  display: inline-flex;
-  gap: 4px;
+.sideNavCollapsed .sideNavTopBar {
+  justify-content: center;
+  padding: 0;
 }
 
-.modeTab {
+.sideNavBrand {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  font-weight: 600;
+  color: var(--aork-text);
+}
+
+.sideNavToggle {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  border: 1px solid transparent;
+  justify-content: center;
+  width: var(--ap-h-control-sm);
+  height: var(--ap-h-control-sm);
+  flex-shrink: 0;
+  border: 0;
+  border-radius: var(--ap-radius-control);
   background: transparent;
-  padding: 6px 14px;
-  border-radius: 999px;
-  font-size: 13px;
-  color: var(--aork-text-secondary, #6a737d);
+  color: var(--aork-text-secondary);
   cursor: pointer;
+  transition: background-color var(--aork-duration-base) var(--ap-ease), color var(--aork-duration-base) var(--ap-ease);
 }
 
-.modeTab:hover {
-  background: var(--aork-surface-muted, #f6f7f8);
+.sideNavToggle:hover {
+  background: var(--aork-bg-subtle);
+  color: var(--aork-text);
 }
 
-.modeTabActive {
-  border-color: var(--aork-border-strong, #c9ccd1);
-  color: var(--aork-text, #1f2328);
+.sideNavGroup {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+/* 展开态的行（cc h-nav-row 28：mx-2 px-2 gap-2 rounded-control） */
+.sideNavItem {
+  display: flex;
+  align-items: center;
+  gap: var(--ap-space-3);
+  height: var(--aork-height-nav-row);
+  margin: 0 8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--ap-radius-control);
+  background: transparent;
+  color: var(--aork-text);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--aork-duration-base) var(--ap-ease);
+}
+
+/* 图标轨的行（cc 收起态 mx-auto h-8 w-rail-item）：28 见方，图标 20 */
+.sideNavRailItem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin: 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ap-radius-control);
+  background: transparent;
+  color: var(--aork-text-secondary);
+  cursor: pointer;
+  transition: background-color var(--aork-duration-base) var(--ap-ease);
+}
+
+.sideNavItem:hover:not(:disabled),
+.sideNavRailItem:hover:not(:disabled) {
+  background: var(--aork-hover);
+}
+
+.sideNavItem:disabled,
+.sideNavRailItem:disabled {
+  opacity: var(--ap-opacity-disabled);
+  cursor: not-allowed;
+}
+
+/* 选中行（cc selected && bg-selected font-medium）：悬停不换底 */
+.sideNavItemSelected,
+.sideNavItemSelected:hover:not(:disabled) {
+  background: var(--aork-selected);
+}
+
+.sideNavItemSelected {
+  font-weight: 500;
+}
+
+/* 图标位统一 18 盒（Agent 行 16 品牌图标、全局行 18 线性图标都居中，两组名称左缘对齐） */
+.sideNavItemGlyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: var(--aork-text-secondary);
+}
+
+.sideNavItemLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sideNavRailGlyph {
+  position: relative;
+  display: inline-flex;
+}
+
+/* 图标轨的角标（cc marker）：6px 圆点带 2px 侧栏底色描边，压在图标右上角 */
+.sideNavRailMarker {
+  position: absolute;
+  top: -5px;
+  right: -6px;
+  width: 6px;
+  height: 6px;
+  border: 2px solid var(--aork-background);
+  border-radius: var(--ap-radius-full);
+}
+
+.sideNavMarkerAlert {
+  background: var(--aork-error);
+}
+
+.sideNavMarkerRoute {
+  background: var(--aork-route-solid);
+}
+
+/* 分隔线（cc mx-4 my-1.5 h-px）；收起时缩成一枚 28 宽短线居中 */
+.sideNavDivider {
+  flex-shrink: 0;
+  height: 0;
+  margin: 6px 16px;
+  border-top: 1px solid var(--aork-border);
+}
+
+.sideNavCollapsed .sideNavDivider {
+  margin: 6px auto;
+  width: 28px;
+}
+
+/* 未选中 Agent 行尾的模式药丸（cc Sidebar modeTag）：18px 高、左右 6、11px 字 */
+.sideNavModeTag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 var(--ap-space-2);
+  border-radius: var(--ap-radius-full);
+  background: var(--aork-route-soft);
+  color: var(--aork-route-text);
+  font-size: var(--aork-fs-badge);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+/* 行尾「需要处理」红点（cc useSidebarStatus）：6px、role=img */
+.sideNavAlertDot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--ap-radius-full);
+  background: var(--aork-error);
+  flex-shrink: 0;
+}
+
+/* 模式行（cc ModeTabs 行）：48 高（上内边距 12）、随页头固定。内容区比 cc 窄
+   （要分出左栏），放不下时右端整组折到第二行，而不是溢出。 */
+.modeRow {
+  position: sticky;
+  top: 52px;
+  z-index: 29;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ap-space-5);
+  min-height: 48px;
+  padding-top: var(--ap-space-4);
+  background: var(--aork-surface);
+  margin-inline: -24px;
+  padding-inline: 24px;
+}
+
+/* 模式行右端一组：搜索槽 + 故障转移开关 + 路由设置齿轮；贴右，折行后仍贴右 */
+.modeRowTrailing {
+  display: flex;
+  align-items: center;
+  gap: var(--ap-space-5);
+  min-width: 0;
+  margin-left: auto;
+}
+
+/* 侧栏展开时内容区窄 144：搜索框从 256 收到 208，模式行（页签 +「?」+ 搜索 + 开关 +
+   齿轮）在窄到 680 宽的内容区里仍是一行（294 + 16 + 20 + 16 + 324 ≤ 680），不折行 */
+.appShell:not(.appShellCollapsed) .searchField {
+  width: 208px;
+}
+
+/* 模式页签的间距与生效格模式色规则跟在分段控件规则之后（要压过它们），见 .modeTabs */
+.modeSegmentBold {
   font-weight: 600;
-  background: var(--aork-surface, #fff);
 }
 
-.modeTab_direct {
-  border-color: var(--aork-direct-border, #8ab4f8);
+/* 模式行「?」帮助卡多行文案 */
+.helpCardLine {
+  display: block;
+  margin-bottom: 4px;
 }
 
-.modeTab_route {
-  border-color: var(--aork-route-border, #f2a65a);
+.helpCardLine:last-child {
+  margin-bottom: 0;
 }
+
+/* 模式行右端搜索槽（ProviderList portal 挂载点）：空时不占宽 */
+.searchSlotHost {
+  display: flex;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+/* 抽屉里的灰字应用名（cc SheetDescription） */
+.sheetSubtitle {
+  margin: 0 0 12px;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-tertiary);
+}
+
+/* 通知槽（页头→模式行→通知槽→列表 的第三段）：条间距 8px；下边距 12px
+   （根 gap 16 − 负 margin 4，panel-layout-rhythm） */
+.noticeSlot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ap-space-3);
+  margin-bottom: -4px;
+}
+
+/* 读不出条目通知的逐条行 */
+.unreadableList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.unreadableRow {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ap-space-3);
+  min-width: 0;
+}
+
+.unreadableText {
+  min-width: 0;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
+  word-break: break-all;
+}
+
+.agentProxyPage :is(input, textarea, select, pre, code),
+.agentProxyPage .selectable {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* 全局 box-sizing 覆盖到三个根的全部后代 */
+.agentProxyPage *,
+.toastHost *,
+.apScope * {
+  box-sizing: border-box;
+}
+
+.sectionCard {
+  border: 1px solid var(--aork-border);
+  border-radius: var(--ap-radius-panel);
+  /* 分区卡内边距 12px（cc-switch 卡片内 12） */
+  padding: var(--ap-space-4);
+  background: var(--aork-surface);
+}
+
+.sectionTitle {
+  margin: 0 0 var(--ap-space-3);
+  /* 分区标题 = section 角色（15/22·600） */
+  font-size: var(--aork-fs-section);
+  line-height: var(--aork-lh-section);
+  font-weight: 600;
+  color: var(--aork-text);
+}
+
+.muted {
+  color: var(--aork-text-secondary);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+}
+
+/* ── 模式圆点（页头徽标 / 模式页签生效格共用） ─────────────────────────── */
 
 .modeDot {
   display: inline-block;
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--ap-radius-full);
 }
 
 .modeDot_direct,
 .dotDirect {
-  background: var(--aork-direct, #3b82f6);
+  background: var(--aork-direct);
 }
 
 .modeDot_route,
 .dotRoute {
-  background: var(--aork-route, #f59e0b);
+  background: var(--aork-route);
+}
+
+/* 聚合（stack 一期预留：紫色 token 已在宿主主题表） */
+.modeDot_stack {
+  background: var(--aork-stack);
 }
 
 .dotMuted {
-  background: var(--aork-text-tertiary, #9aa0a6);
+  background: var(--aork-text-tertiary);
 }
 
+/* 模式行故障转移开关（cc ModeTabs：16px 图标 + 30×18 拨动，悬停提示走 HoverTip） */
 .failoverToggle {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  color: var(--aork-text-secondary, #6a737d);
+  gap: var(--ap-space-2);
+  color: var(--aork-text-secondary);
   cursor: pointer;
+  flex-shrink: 0;
 }
 
-.noticeStack {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-/* ── 按钮 ─────────────────────────────────────────────────────────────── */
+/* ── 按钮（cc-switch button.tsx 对齐：实心=action+hover 档、模式色=solid 档+brightness、
+   描边=surface+border-strong+bg-subtle hover、禁用统一 0.45 / 描边换色不降透明；
+   按下缩放 .96 只给执行动作的按钮，[aria-haspopup] 触发器不缩——弹层有自己的进场动画） ── */
 
 .buttonPrimary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--ap-space-2);
   border: 1px solid transparent;
-  border-radius: 8px;
-  padding: 7px 14px;
-  font-size: 13px;
-  font-weight: 500;
+  border-radius: var(--ap-radius-control);
+  min-height: var(--ap-h-control);
+  padding: 0 var(--ap-pad-control);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  font-weight: 600;
   cursor: pointer;
-  background: var(--aork-action, #2563eb);
-  color: var(--aork-action-text, #ffffff);
+  background: var(--aork-action);
+  color: var(--aork-action-on);
+  transition: background-color var(--aork-duration-base) var(--ap-ease), scale var(--aork-duration-base) var(--ap-ease);
 }
 
 .buttonPrimary:hover:not(:disabled) {
-  filter: brightness(1.05);
+  background: var(--aork-action-hover);
 }
 
 .buttonPrimary:disabled {
-  opacity: 0.55;
+  opacity: var(--ap-opacity-disabled);
   cursor: not-allowed;
 }
 
 .buttonNeutral {
-  background: var(--aork-surface, #fff);
-  color: var(--aork-text, #1f2328);
-  border-color: var(--aork-border-strong, #c9ccd1);
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  border-color: var(--aork-border-strong);
 }
 
+.buttonNeutral:hover:not(:disabled) {
+  background: var(--aork-bg-subtle);
+}
+
+/* 描边按钮禁用换色不降透明（cc-switch neutral 变体：border + fg-3 字 + 透明底） */
+.buttonNeutral:disabled {
+  opacity: 1;
+  background: transparent;
+  border-color: var(--aork-border);
+  color: var(--aork-text-tertiary);
+  cursor: not-allowed;
+}
+
+/* 透明变体（cc-switch quiet：页头里带 ⌄ / › 的次要操作）：主字色文字，hover 浅底。
+   叠在 buttonPrimary 上用（.buttonQuiet 只换底色与字色，不动尺寸）。 */
+.buttonQuiet {
+  background: transparent;
+  color: var(--aork-text);
+  font-weight: 500;
+}
+
+.buttonQuiet:hover:not(:disabled) {
+  background: var(--aork-bg-subtle);
+}
+
+/* 模式切换主操作：solid 档底 + on 白字；hover 走 brightness（cc direct/route 变体同款） */
 .buttonRoute {
-  background: var(--aork-route, #f59e0b);
-  color: var(--aork-route-text, #1f2937);
+  background: var(--aork-route-solid);
+  color: var(--aork-route-on);
+}
+
+.buttonRoute:hover:not(:disabled) {
+  filter: brightness(1.1);
 }
 
 .buttonDirect {
-  background: var(--aork-direct, #3b82f6);
-  color: var(--aork-action-text, #fff);
+  background: var(--aork-direct-solid);
+  color: var(--aork-direct-on);
+}
+
+.buttonDirect:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+/* 聚合确认键（stack 一期类型预留：紫色实心，按钮暂无入口） */
+.buttonStack {
+  background: var(--aork-stack-solid);
+  color: var(--aork-stack-on);
+}
+
+.buttonStack:hover:not(:disabled) {
+  filter: brightness(1.1);
 }
 
 .buttonDanger {
-  background: var(--aork-danger, #dc2626);
-  color: var(--aork-action-text, #fff);
+  background: var(--aork-danger);
+  color: var(--aork-action-on);
+}
+
+.buttonDanger:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.buttonDanger:disabled {
+  opacity: var(--ap-opacity-disabled);
+  cursor: not-allowed;
+}
+
+/* 按下缩放：执行动作的按钮缩到 .96；弹层触发器（[aria-haspopup]）不缩 */
+.buttonPrimary:active:not(:disabled):not([aria-haspopup]),
+.buttonNeutral:active:not(:disabled):not([aria-haspopup]),
+.buttonQuiet:active:not(:disabled):not([aria-haspopup]),
+.buttonRoute:active:not(:disabled):not([aria-haspopup]),
+.buttonDirect:active:not(:disabled):not([aria-haspopup]),
+.buttonStack:active:not(:disabled):not([aria-haspopup]),
+.buttonDanger:active:not(:disabled):not([aria-haspopup]),
+.iconButton:active:not(:disabled):not([aria-haspopup]),
+.buttonCompact:active:not(:disabled):not([aria-haspopup]) {
+  scale: 0.96;
 }
 
 .buttonCompact {
-  padding: 4px 10px;
-  font-size: 12px;
+  min-height: var(--ap-h-control-sm);
+  padding: 0 var(--ap-pad-control-sm);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
 }
 
 .iconButton {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: var(--ap-h-control-sm);
+  height: var(--ap-h-control-sm);
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--ap-radius-control);
   background: transparent;
-  color: var(--aork-text-secondary, #6a737d);
+  color: var(--aork-text-secondary);
   cursor: pointer;
+  transition: background-color var(--aork-duration-base) var(--ap-ease), color var(--aork-duration-base) var(--ap-ease), scale var(--aork-duration-base) var(--ap-ease);
 }
 
 .iconButton:hover:not(:disabled) {
-  background: var(--aork-surface-muted, #f0f1f3);
-  color: var(--aork-text, #1f2328);
+  background: var(--aork-bg-subtle);
+  color: var(--aork-text);
 }
 
 .iconButton:disabled {
-  opacity: 0.45;
+  opacity: var(--ap-opacity-disabled);
   cursor: not-allowed;
 }
 
 .iconBox {
-  width: 32px;
-  height: 32px;
+  width: var(--ap-h-control);
+  height: var(--ap-h-control);
   padding: 0;
   flex-shrink: 0;
 }
 
+/* 灰色文字动作钮（列表 / 绑定页的「前往」「清除」等；非表单行内链接档） */
 .linkButton {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--ap-space-1);
   border: 0;
   background: transparent;
   padding: 0;
-  font-size: 12px;
-  color: var(--aork-text-secondary, #6a737d);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
   cursor: pointer;
 }
 
 .linkButton:hover {
-  color: var(--aork-text, #1f2328);
+  color: var(--aork-text);
 }
 
-.hoverIcon {
+/* 表单行内链接（cc ApiKeySection:84-91：蓝色 text-caption + hover 变深，「获取 API Key ↗」） */
+.linkPrimary {
   display: inline-flex;
+  align-items: center;
+  gap: var(--ap-space-1);
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-primary);
+  cursor: pointer;
+}
+
+.linkPrimary:hover {
+  color: var(--aork-primary-hover);
+}
+
+/* 灰色小动作钮（cc ApiKeyInput 复制：text-fg-2 → hover text-fg-1；非链接档） */
+.copyButton {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ap-space-1);
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
+  cursor: pointer;
+}
+
+.copyButton:hover {
+  color: var(--aork-text);
 }
 
 .spin {
@@ -308,8 +922,9 @@
 }
 
 .spinInline {
-  color: var(--aork-text-tertiary, #9aa0a6);
-  font-size: 12px;
+  color: var(--aork-text-tertiary);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
 }
 
 /* ── 输入与字段 ───────────────────────────────────────────────────────── */
@@ -317,113 +932,526 @@
 .field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--ap-space-3);
   min-width: 0;
 }
 
 .fieldsGroup {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--ap-space-4);
   min-width: 0;
+}
+
+/* 模板变量输入组（cc ClaudeFormFields templateSection：组标题 + 变量项） */
+.templateGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ap-space-4);
+  min-width: 0;
+}
+
+.templateGroupTitle {
+  margin: 0;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  font-weight: 500;
+  color: var(--aork-text);
+}
+
+/* ── 高级选项折叠卡（cc ClaudeFormFields:1163-1196：rounded-lg=12px border p-4；
+   触发器整行左对齐 h-8 14px 中等字重带箭头；内容 space-y-4 pt-2） ── */
+
+.advancedCard {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--aork-border);
+  border-radius: 12px;
+  padding: var(--ap-space-5);
+}
+
+/* 触发器（cc CollapsibleTrigger Button h-8 w-full justify-start text-sm font-medium）：
+   整行左对齐、高 32px、无边框无底、hover 变淡 */
+.advancedTriggerBtn {
+  display: flex;
+  align-items: center;
+  gap: var(--ap-space-2);
+  width: 100%;
+  height: var(--ap-h-control);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  font-weight: 500;
+  color: var(--aork-text);
+  cursor: pointer;
+  transition: opacity var(--aork-duration-base) var(--ap-ease);
+}
+
+.advancedTriggerBtn:hover {
+  opacity: 0.7;
+}
+
+.advancedTriggerCaret {
+  flex-shrink: 0;
+  width: 16px;
+  color: var(--aork-text-secondary);
+  font-size: 12px;
+  line-height: 1;
+}
+
+/* 旧版触发器（CodexFormFields 仍在用；Claude 已换 advancedTriggerBtn） */
+.advancedTrigger {
+  align-self: flex-start;
+  font-weight: 500;
+}
+
+/* 折叠内容（cc CollapsibleContent space-y-4 pt-2：项距 16px、上间距 8px） */
+.advancedCardBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ap-space-5);
+  padding-top: var(--ap-space-3);
+  min-width: 0;
+}
+
+/* 段间上边线分隔（cc border-t border-border pt-3） */
+.advancedSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ap-space-4);
+  min-width: 0;
+  border-top: 1px solid var(--aork-border);
+  padding-top: var(--ap-space-4);
+}
+
+/* 组首灰字（cc routeOnlySettingsHint） */
+.routeOnlyHint {
+  margin: 0;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
+}
+
+/* ── 本地代理请求覆盖（cc LocalProxyRequestOverridesField：两列等宽、
+   等宽 12px 字体、最小高 132px、可纵向拉伸） ──────────────────────────── */
+
+.overridesGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--ap-space-4);
+  min-width: 0;
+}
+
+.overridesArea {
+  min-height: 132px;
+  resize: vertical;
+  font-family: var(--aork-font-code);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+}
+
+.overridesAreaInvalid {
+  border-color: var(--aork-error);
+}
+
+/* 覆盖 JSON 的实时校验红字（cc text-xs text-destructive，12px） */
+.overridesErrorText {
+  margin: 0;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-error);
+}
+
+/* ── 思考等级多选（Codex 目录行） ────────────────────────────────────── */
+
+.levelsTrigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ap-space-2);
+  width: 100%;
+  min-height: var(--ap-h-control);
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--ap-radius-control);
+  padding: var(--ap-space-2) 10px;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text);
+  background: var(--aork-surface);
+  cursor: pointer;
+  list-style: none;
+}
+
+.levelsTrigger::-webkit-details-marker {
+  display: none;
+}
+
+.levelsTriggerPlaceholder {
+  color: var(--aork-text-tertiary);
+}
+
+.levelsContent {
+  max-height: 280px;
+  overflow-y: auto;
+  gap: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--aork-border-strong) transparent;
+}
+
+.levelsOption {
+  display: flex;
+  align-items: center;
+  gap: var(--ap-space-3);
+  border: 0;
+  background: transparent;
+  padding: var(--ap-space-2) var(--ap-space-3);
+  border-radius: var(--ap-radius-control);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text);
+  cursor: pointer;
+}
+
+.levelsOption:hover {
+  background: var(--aork-bg-subtle);
+}
+
+.levelsDefault {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ap-space-1);
+  border-top: 1px solid var(--aork-border);
+  margin-top: var(--ap-space-1);
+  padding: var(--ap-space-3) var(--ap-space-2) var(--ap-space-1);
 }
 
 .providerForm {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: var(--ap-space-7);
   min-width: 0;
+}
+
+/* 表单主体（选择器之外的全部内容；form 步的布局与原 providerForm 一致） */
+.formFieldsGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ap-space-7);
+  min-width: 0;
+}
+
+/* 新增的选预设步：表单只剩选择器，撑满正文（editorBodyFill 配套）；
+   主体 display:none（cc AddProviderDialog：pick 步表单 div hidden）、footer 不渲染 */
+.providerFormPick {
+  flex: 1;
+  min-height: 0;
+}
+
+.providerFormPick .presetPicker {
+  flex: 1;
+  min-height: 0;
+  /* cc pick 步选择器 portal 占满内容区、无外框（单独渲染形态才带边框卡） */
+  border: 0;
+}
+
+.providerFormPick .presetPickerBody {
+  flex: 1;
+}
+
+/* 分类栏在选预设步只解除限高：高度靠行的默认拉伸铺满。不能写 flex: 1——父容器
+   .presetPickerBody 是横向 flex，flex 作用在宽度上，会盖掉基础规则的 168 定宽，
+   分类栏和右侧列表变成各占一半（cc 是 w-[168px] shrink-0）。 */
+.providerFormPick .presetNav {
+  max-height: none;
+}
+
+.providerFormPick .presetGridWrap {
+  max-height: none;
+  flex: 1;
+}
+
+.formFieldsGroupHidden {
+  display: none;
 }
 
 .formActions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
+  gap: var(--ap-space-3);
 }
 
 .fieldLabelRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--ap-space-3);
   min-height: 20px;
 }
 
 .fieldLabel {
-  font-size: 12px;
+  font-size: var(--aork-fs-strong);
+  line-height: var(--aork-lh-strong);
   font-weight: 500;
-  color: var(--aork-text, #1f2328);
+  color: var(--aork-text);
+}
+
+/* 校验出错时的标签（cc FormLabel error → text-destructive；错误色统一 --aork-error） */
+.fieldLabelError {
+  color: var(--aork-error);
 }
 
 .fieldRequired {
   margin-left: 2px;
-  color: var(--aork-danger, #dc2626);
+  color: var(--aork-error);
 }
 
 .fieldAside {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--ap-space-4);
 }
 
 .fieldHint {
   margin: 0;
-  font-size: 12px;
-  color: var(--aork-text-secondary, #6a737d);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
 }
 
 .formError {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--ap-space-2);
   margin: 0;
-  font-size: 12px;
-  color: var(--aork-danger-text, #b91c1c);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-danger-text);
 }
 
+/* 字段级错误（cc FormMessage：text-sm font-medium text-destructive，落在字段正下方） */
+.fieldErrorText {
+  margin: 0;
+  font-size: var(--aork-fs-strong);
+  line-height: var(--aork-lh-strong);
+  font-weight: 500;
+  color: var(--aork-error);
+}
+
+/* 基础信息两列网格（cc BasicFormFields grid grid-cols-2 gap-4）：左列图标块+名称、
+   右列备注；列间距 16 */
+.basicGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--ap-space-5);
+  min-width: 0;
+}
+
+/* 左列：图标块 + 名称输入同行（cc flex items-center gap-2） */
+.basicNameCell {
+  display: flex;
+  align-items: center;
+  gap: var(--ap-space-3);
+  min-width: 0;
+}
+
+.basicNameCell .field {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 名称左边的图标块（icon-picker 入口：原 icon / 首字母回落；点击开「选择图标」面板） */
+.basicIconBox {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--ap-h-control);
+  height: var(--ap-h-control);
+  border-radius: var(--ap-radius-control);
+  background: var(--aork-bg-subtle);
+  color: var(--aork-text-secondary);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+/* 图标选择器入口钮（cc BasicFormFields iconButton 同位）：复用 basicIconBox 外观，
+ * 悬停换深一档底色（cc hover:bg-subtle → aork 语义是 border 档） */
+.basicIconButton {
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  border-radius: var(--ap-radius-control);
+  flex-shrink: 0;
+}
+
+.basicIconButton:hover .basicIconBox,
+.basicIconButton:focus-visible .basicIconBox {
+  background: var(--aork-border);
+}
+
+/* ── 图标选择器（cc IconPicker GRID_CLASS / tileClass 的原生等价） ────── */
+
+.iconPicker {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.iconPickerBar {
+  display: flex;
+  align-items: center;
+  gap: var(--ap-space-2);
+}
+
+.iconPickerBar > .textInput {
+  flex: 1;
+  min-width: 0;
+}
+
+.iconPickerHeading {
+  margin: 0 0 var(--ap-space-2);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  font-weight: 500;
+  color: var(--aork-text-secondary);
+}
+
+.iconPickerEmpty {
+  margin: 0;
+  padding: 32px 0;
+  text-align: center;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text-secondary);
+}
+
+.iconGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: var(--ap-space-2);
+}
+
+.iconTile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--ap-radius-control);
+  background: none;
+  cursor: pointer;
+  transition: border-color var(--aork-duration-base) var(--ap-ease), background-color var(--aork-duration-base) var(--ap-ease);
+}
+
+.iconTile:hover {
+  background: var(--aork-bg-subtle);
+  border-color: var(--aork-border);
+}
+
+.iconTileSelected {
+  border-color: var(--aork-action);
+  background: var(--aork-bg-subtle);
+}
+
+.iconTileBox {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  color: var(--aork-text-secondary);
+}
+
+.iconTileName {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--aork-fs-badge);
+  line-height: var(--aork-lh-badge);
+  color: var(--aork-text-secondary);
+}
+
+/* 输入框（cc-switch fieldClass 对齐）：圆角 6、border-strong 描边、高 32；
+   聚焦描边换操作色 + 3px 20% 外光晕；禁用保持底色只降透明度；placeholder 用次三级字色 */
 .textInput {
   width: 100%;
-  border: 1px solid var(--aork-border-strong, #c9ccd1);
-  border-radius: 8px;
-  padding: 7px 10px;
-  font-size: 13px;
-  color: var(--aork-text, #1f2328);
-  background: var(--aork-surface, #fff);
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--ap-radius-control);
+  height: var(--ap-h-control);
+  padding: 0 10px;
+  font-size: var(--aork-fs-body);
+  color: var(--aork-text);
+  background: var(--aork-surface);
   outline: none;
+  transition: border-color var(--aork-duration-base) var(--ap-ease), box-shadow var(--aork-duration-base) var(--ap-ease);
+}
+
+.textInput::placeholder {
+  color: var(--aork-text-tertiary);
 }
 
 .textInput:focus {
-  border-color: var(--aork-action, #2563eb);
-  box-shadow: 0 0 0 2px var(--aork-action-soft, rgba(37, 99, 235, 0.15));
+  border-color: var(--aork-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--aork-primary) 20%, transparent);
 }
 
+/* 禁用态（cc 目标口径：底 --aork-hover、字三级文字色，不降透明度） */
 .textInput:disabled {
-  background: var(--aork-surface-muted, #f0f1f3);
-  color: var(--aork-text-tertiary, #9aa0a6);
+  background: var(--aork-hover);
+  color: var(--aork-text-tertiary);
+  cursor: not-allowed;
 }
 
 .textInput[aria-invalid='true'] {
-  border-color: var(--aork-danger, #dc2626);
+  border-color: var(--aork-danger);
 }
 
+/* 多行文本（cc-switch Textarea：min-h 80、py 8，其余同 fieldClass） */
 .textArea {
   resize: vertical;
-  line-height: 1.5;
+  height: auto;
+  min-height: 80px;
+  padding: var(--ap-space-3) 10px;
+  line-height: var(--aork-lh-body);
 }
 
+/* mono 配置编辑款：13px 等宽（cc JsonEditor CodeMirror 14px 的紧凑一档） */
 .textAreaMono {
-  font-family: var(--aork-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 12px;
+  font-family: var(--aork-font-code);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
 }
 
 .selectInput {
-  border: 1px solid var(--aork-border-strong, #c9ccd1);
-  border-radius: 8px;
-  padding: 6px 10px;
-  font-size: 13px;
-  color: var(--aork-text, #1f2328);
-  background: var(--aork-surface, #fff);
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--ap-radius-control);
+  height: var(--ap-h-control);
+  padding: 0 10px;
+  font-size: var(--aork-fs-body);
+  color: var(--aork-text);
+  background: var(--aork-surface);
   max-width: 100%;
+  outline: none;
+  transition: border-color var(--aork-duration-base) var(--ap-ease), box-shadow var(--aork-duration-base) var(--ap-ease);
+}
+
+/* 触发器外观随 fieldClass（原生 select 弹层随平台，记为平台限制） */
+.selectInput:focus {
+  border-color: var(--aork-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--aork-primary) 20%, transparent);
+}
+
+.selectInput:disabled {
+  background: var(--aork-hover);
+  color: var(--aork-text-tertiary);
+  cursor: not-allowed;
 }
 
 .toggleField {
@@ -433,14 +1461,15 @@
 .toggleRow {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--aork-text-secondary, #6a737d);
+  gap: var(--ap-space-3);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text-secondary);
   cursor: pointer;
 }
 
 .toggleInput {
-  accent-color: var(--aork-action, #2563eb);
+  accent-color: var(--aork-action);
   width: 14px;
   height: 14px;
 }
@@ -448,26 +1477,15 @@
 .toggleWrapRow {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 20px;
+  gap: var(--ap-space-2) var(--ap-space-5);
 }
 
-.helpTip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 999px;
-  border: 1px solid var(--aork-border-strong, #c9ccd1);
-  font-size: 11px;
-  color: var(--aork-text-tertiary, #9aa0a6);
-  cursor: help;
-  flex-shrink: 0;
-}
+/* 布尔项开关（.switch）与多选勾选框（.uiCheckbox）见「cc-switch 等价控件」段；
+   帮助说明的「?」统一走 HelpTip 说明卡（.helpTipBtn） */
 
 .inlineGroup {
   display: flex;
-  gap: 6px;
+  gap: var(--ap-space-2);
   align-items: center;
   min-width: 0;
 }
@@ -485,6 +1503,21 @@
   padding-right: 36px;
 }
 
+/* 官方类目的禁用态（cc ApiKeyInput:95 border-border bg-subtle text-fg-3 opacity-100）：
+   灰底 + 三级文字色，不降透明度 */
+.apiKeyInput:disabled {
+  opacity: 1;
+  background: var(--aork-bg-subtle);
+  color: var(--aork-text-tertiary);
+  cursor: not-allowed;
+}
+
+/* 隐藏 WebView2/Edge 的原生「显示密码」眼睛按钮：显隐只走自己的按钮（cc-switch index.css 同款） */
+.apiKeyInput::-ms-reveal,
+.apiKeyInput::-ms-clear {
+  display: none;
+}
+
 .apiKeyToggle {
   position: absolute;
   top: 50%;
@@ -494,44 +1527,32 @@
   border: 0;
   background: transparent;
   padding: 0;
-  color: var(--aork-text-tertiary, #9aa0a6);
+  color: var(--aork-text-tertiary);
   cursor: pointer;
 }
 
 .apiKeyToggle:hover {
-  color: var(--aork-text, #1f2328);
+  color: var(--aork-text);
 }
 
 .apiFieldSwitch {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--aork-text-secondary, #6a737d);
+  gap: var(--ap-space-2);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
 }
 
 /* ── 模型行 ───────────────────────────────────────────────────────────── */
 
-.modelGroup {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border: 1px dashed var(--aork-border, #d9d9d9);
-  border-radius: 10px;
-  padding: 10px 12px;
-}
-
+/* 标签行（cc GeminiFormFields:190-221：左「模型」右「获取模型列表」outline 小按钮；
+   无分组框，字段直接挂在表单列上） */
 .modelGroupHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-}
-
-.modelGroupTitle {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--aork-text, #1f2328);
+  gap: var(--ap-space-3);
 }
 
 .modelRow {
@@ -544,49 +1565,421 @@
 .modelRowLabel {
   flex-shrink: 0;
   width: 64px;
-  font-size: 12px;
-  color: var(--aork-text-secondary, #6a737d);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
 }
 
 .modelRowInputs {
   display: flex;
-  gap: 6px;
+  gap: var(--ap-space-2);
   flex: 1;
   min-width: 0;
 }
 
 .modelRowName {
   max-width: 160px;
-  font-size: 12px;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+}
+
+/* ── Claude 表单对齐 cc 的新增样式（字段说明「?」簇 / 请求地址行 / 直连警告 /
+   完整 URL 行 / 模型映射四列表格 / 兜底模型 / UA 预设菜单） ────────────────── */
+
+/* 字段名 + 「?」说明卡的水平簇（cc flex items-center gap-0.5） */
+.labelHelpCluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* 请求地址标签行（cc EndpointField flex flex-wrap items-center justify-between）：
+   左标签簇 + 右「管理与测速」文字按钮 */
+.endpointLabelRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ap-space-3);
+  min-width: 0;
+}
+
+/* 「管理与测速」（cc EndpointField:56-65：Zap 14px + 文字 12px，次级文字色、
+   hover 主文字色、无边框无底色） */
+.endpointManageBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ap-space-1);
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
+  cursor: pointer;
+  transition: color var(--aork-duration-base) var(--ap-ease);
+}
+
+.endpointManageBtn:hover {
+  color: var(--aork-text);
+}
+
+/* 直连模式格式后果提示 / 兜底缺失警告（cc text-xs text-warning-text，警告色小字） */
+.directModeWarning {
+  margin: 0;
+  font-size: var(--aork-fs-caption);
+  line-height: 1.6;
+  color: var(--aork-warning-text);
+}
+
+/* 完整 URL 一行两端（cc FullUrlToggle flex items-center justify-between gap-4） */
+.fullUrlRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ap-space-5);
+  min-width: 0;
+}
+
+/* 模型映射区块（cc ClaudeFormFields:1206-1278：border-t + pt-2 + 标题行两端） */
+.modelMappingBlock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ap-space-2);
+  min-width: 0;
+  border-top: 1px solid var(--aork-border);
+  padding-top: var(--ap-space-3);
+}
+
+.modelMappingHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ap-space-3);
+  min-width: 0;
+}
+
+.modelMappingActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ap-space-3);
+  flex-shrink: 0;
+}
+
+/* 四列表格（cc grid-cols-[120px_1fr_minmax(0,1fr)_104px] gap-2） */
+.modelTableBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ap-space-3);
+  min-width: 0;
+}
+
+.modelTableGrid {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr) minmax(0, 1fr) 104px;
+  gap: var(--ap-space-2);
+  min-width: 0;
+  align-items: center;
+}
+
+.modelTableHeader {
+  padding: 0 var(--ap-space-1);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  font-weight: 500;
+  color: var(--aork-text-secondary);
+}
+
+/* 角色格（cc flex h-9 items-center rounded-md border bg-subtle px-3 text-sm font-medium
+   text-fg-2）；Subagent 名称格同底、常规字重 */
+.modelRoleCell {
+  display: flex;
+  align-items: center;
+  height: var(--ap-h-control);
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--ap-radius-control);
+  background: var(--aork-bg-subtle);
+  padding: 0 var(--ap-space-4);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  font-weight: 500;
+  color: var(--aork-text-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.modelRoleCellPlain {
+  font-weight: 400;
+}
+
+/* 1M 勾选格（cc flex h-9 items-center gap-2 text-sm text-fg-2） */
+.oneMLabel {
+  display: flex;
+  align-items: center;
+  gap: var(--ap-space-2);
+  height: var(--ap-h-control);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.oneMLabel:has(.oneMCheckbox:disabled) {
+  cursor: not-allowed;
+}
+
+.oneMCheckbox {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  accent-color: var(--aork-action);
+  cursor: pointer;
+}
+
+.oneMCheckbox:disabled {
+  cursor: not-allowed;
+}
+
+/* 默认兜底模型区块（cc border-t + pt-4 + space-y-2） */
+.fallbackBlock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ap-space-2);
+  min-width: 0;
+  border-top: 1px solid var(--aork-border);
+  padding-top: var(--ap-space-5);
+}
+
+.fallbackGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 104px;
+  gap: var(--ap-space-2);
+  min-width: 0;
+  align-items: center;
+}
+
+/* UA 行（输入框 + 右侧「预设 ▾」outline 按钮，cc CustomUserAgentField flex items-center gap-2） */
+.uaRow {
+  display: flex;
+  align-items: center;
+  gap: var(--ap-space-2);
+  min-width: 0;
+}
+
+/* UA 预设菜单（portal 固定定位；cc DropdownMenuContent：描边圆角 + 阴影 + 滚动） */
+.uaMenu {
+  position: fixed;
+  z-index: var(--ap-z-dropdown);
+  display: flex;
+  flex-direction: column;
+  width: 260px;
+  max-height: 256px;
+  overflow-y: auto;
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--ap-radius-panel);
+  background: var(--aork-surface);
+  box-shadow: var(--aork-shadow-md);
+  padding: var(--ap-space-1);
+}
+
+.uaMenuItem {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  border-radius: var(--ap-radius-control);
+  padding: var(--ap-space-2) var(--ap-space-3);
+  text-align: left;
+  font-family: var(--aork-font-code);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text);
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.uaMenuItem:hover {
+  background: var(--aork-bg-subtle);
+}
+
+/* ── JSON 代码编辑器（行号 + 语法高亮；透明文字 textarea 叠高亮层） ─────── */
+
+.jsonEditor {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  min-height: 54px;
+  border: 1px solid var(--aork-border-strong);
+  border-radius: 8px;
+  background: var(--aork-surface);
+  overflow: hidden;
+  transition: border-color var(--aork-duration-base) var(--ap-ease), box-shadow var(--aork-duration-base) var(--ap-ease);
+}
+
+.jsonEditor:focus-within {
+  border-color: var(--aork-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--aork-primary) 20%, transparent);
+}
+
+.jsonEditorInvalid,
+.jsonEditorInvalid:focus-within {
+  border-color: var(--aork-danger);
+}
+
+/* 行号栏：纵向随 textarea 滚动同步（overflow hidden + scrollTop 平移） */
+.jsonGutter {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-width: 40px;
+  padding: var(--ap-space-3) var(--ap-space-2) var(--ap-space-3) 0;
+  border-right: 1px solid var(--aork-border);
+  background: var(--aork-bg-subtle);
+  overflow: hidden;
+  text-align: right;
+  user-select: none;
+}
+
+.jsonGutterLine {
+  font-family: var(--aork-font-code);
+  font-size: 14px;
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text-tertiary);
+}
+
+/* 编辑区：pre 与 textarea 完全同字体/行高/内边距（对齐的三个关键值都在这） */
+.jsonScroller {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.jsonHighlight {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: var(--ap-space-3) 10px;
+  font-family: var(--aork-font-code);
+  font-size: 14px;
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text);
+  white-space: pre;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.jsonTextarea {
+  position: relative;
+  display: block;
+  width: 100%;
+  border: 0;
+  padding: var(--ap-space-3) 10px;
+  font-family: var(--aork-font-code);
+  font-size: 14px;
+  line-height: var(--aork-lh-body);
+  color: transparent;
+  caret-color: var(--aork-text);
+  background: transparent;
+  outline: none;
+  overflow: auto;
+  resize: none;
+}
+
+.jsonTextarea::placeholder {
+  color: var(--aork-text-tertiary);
+}
+
+.jsonTextarea::selection {
+  background: color-mix(in srgb, var(--aork-primary) 20%, transparent);
+}
+
+/* JSON token 色（对照 cc CodeMirror oneDark 的键/字符串/数字/常量档，走主题文字色系） */
+.jsonTokKey {
+  color: var(--aork-text);
+}
+
+.jsonTokStr {
+  color: var(--aork-success);
+}
+
+.jsonTokNum {
+  color: var(--aork-warning-text);
+}
+
+.jsonTokBool {
+  color: var(--aork-primary);
+}
+
+.jsonTokNull {
+  color: var(--aork-primary);
 }
 
 /* ── 模型下拉（portal） ───────────────────────────────────────────────── */
 
 .modelDropdown {
   position: fixed;
-  z-index: 200;
+  z-index: var(--ap-z-dropdown);
   display: flex;
   flex-direction: column;
   max-height: 320px;
-  border: 1px solid var(--aork-border-strong, #c9ccd1);
-  border-radius: 10px;
-  background: var(--aork-surface, #fff);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--ap-radius-panel);
+  background: var(--aork-surface);
+  box-shadow: var(--aork-shadow-md);
   overflow: hidden;
+  /* 进场：淡入 + zoom-in-95（cc-switch 弹层动画；关闭为条件卸载，瞬时消失） */
+  opacity: 1;
+  transform: scale(1);
+  transform-origin: top;
+  transition: opacity var(--aork-duration-base) var(--ap-ease), transform var(--aork-duration-base) var(--ap-ease);
+}
+
+@starting-style {
+  .modelDropdown {
+    opacity: 0;
+    transform: scale(0.95);
+  }
 }
 
 .modelDropdownSearch {
-  padding: 8px;
-  border-bottom: 1px solid var(--aork-border, #e3e5e8);
+  padding: var(--ap-space-3);
+  border-bottom: 1px solid var(--aork-border);
 }
 
 .modelDropdownInput {
-  font-size: 12px;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
 }
 
 .modelDropdownList {
-  overflow-y: auto;
-  padding: 4px;
+  overflow-y: scroll;
+  padding: var(--ap-space-1);
+  max-height: 256px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--aork-border-strong) transparent;
+}
+
+/* 厂商分组（cc CommandGroup：ownedBy 缺省 Other、组名排序；组名吸顶灰字） */
+.modelDropdownGroup {
+  display: flex;
+  flex-direction: column;
+}
+
+.modelDropdownGroupHeading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: var(--ap-space-2) var(--ap-space-3);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  font-weight: 500;
+  color: var(--aork-text-secondary);
+  background: var(--aork-surface);
 }
 
 .modelDropdownItem {
@@ -597,36 +1990,33 @@
   width: 100%;
   border: 0;
   background: transparent;
-  padding: 6px 8px;
-  border-radius: 6px;
+  padding: var(--ap-space-2) var(--ap-space-3);
+  border-radius: var(--ap-radius-control);
   text-align: left;
   cursor: pointer;
 }
 
 .modelDropdownItem:hover {
-  background: var(--aork-surface-muted, #f0f1f3);
+  background: var(--aork-bg-subtle);
 }
 
 .modelDropdownId {
-  font-family: var(--aork-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 12px;
-  color: var(--aork-text, #1f2328);
+  font-family: var(--aork-font-code);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.modelDropdownDetail {
-  font-size: 11px;
-  color: var(--aork-text-tertiary, #9aa0a6);
-}
-
 .modelDropdownEmpty {
-  padding: 12px;
+  padding: var(--ap-space-4);
   text-align: center;
-  font-size: 12px;
-  color: var(--aork-text-tertiary, #9aa0a6);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-tertiary);
 }
 
 /* ── 芯片 / 通知 / toast ──────────────────────────────────────────────── */
@@ -637,9 +2027,10 @@
   height: 18px;
   flex-shrink: 0;
   white-space: nowrap;
-  border-radius: 999px;
-  padding: 0 6px;
-  font-size: 11px;
+  border-radius: var(--ap-radius-full);
+  padding: 0 var(--ap-space-2);
+  font-size: var(--aork-fs-badge);
+  line-height: var(--aork-lh-badge);
 }
 
 .chipHelp {
@@ -647,119 +2038,188 @@
 }
 
 .chip_outline {
-  border: 1px solid var(--aork-border-strong, #c9ccd1);
-  color: var(--aork-text-secondary, #6a737d);
+  border: 1px solid var(--aork-border-strong);
+  color: var(--aork-text-secondary);
 }
 
 .chip_direct {
-  background: var(--aork-direct-soft, rgba(59, 130, 246, 0.12));
-  color: var(--aork-direct-text, #1d4ed8);
+  background: var(--aork-direct-soft);
+  color: var(--aork-direct-text);
 }
 
 .chip_route {
-  background: var(--aork-route-soft, rgba(245, 158, 11, 0.14));
-  color: var(--aork-route-text, #b45309);
+  background: var(--aork-route-soft);
+  color: var(--aork-route-text);
+}
+
+.chip_stack {
+  background: var(--aork-stack-soft);
+  color: var(--aork-stack-text);
 }
 
 .chip_success {
-  background: var(--aork-success-soft, rgba(34, 197, 94, 0.14));
-  color: var(--aork-success-text, #15803d);
+  background: var(--aork-success-soft);
+  color: var(--aork-success-text);
 }
 
 .chip_warning {
-  background: var(--aork-warning-soft, rgba(245, 158, 11, 0.16));
-  color: var(--aork-warning-text, #b45309);
+  background: var(--aork-warning-soft);
+  color: var(--aork-warning-text);
 }
 
 .chip_danger {
-  background: var(--aork-danger-soft, rgba(220, 38, 38, 0.12));
-  color: var(--aork-danger-text, #b91c1c);
+  background: var(--aork-danger-soft);
+  color: var(--aork-danger-text);
 }
 
+/* 通知条（cc-switch Notice）：soft 底、无边框，语气靠左侧 16px 图标 + 语气色 */
 .notice {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
-  border-radius: 10px;
-  padding: 10px 12px;
-  border: 1px solid transparent;
+  gap: var(--ap-space-4);
+  border-radius: var(--ap-radius-panel);
+  padding: 10px var(--ap-space-4);
 }
 
 .notice_neutral {
-  background: var(--aork-surface-muted, #f6f7f8);
-  border-color: var(--aork-border, #d9d9d9);
-}
-
-.notice_info {
-  background: var(--aork-info-soft, rgba(59, 130, 246, 0.08));
-  border-color: var(--aork-info-border, rgba(59, 130, 246, 0.35));
+  /* 中性灰底（cc-switch notice neutral：--aork-code 档），无描边（notice-viewing-cta） */
+  background: var(--aork-code);
 }
 
 .notice_warning {
-  background: var(--aork-warning-soft, rgba(245, 158, 11, 0.1));
-  border-color: var(--aork-warning-border, rgba(245, 158, 11, 0.4));
+  background: var(--aork-warning-soft);
+}
+
+/* Google 官方「OAuth 认证模式」提示卡（cc GeminiFormFields:135-154：rounded 12px、
+   1px border-strong、中性底 --aork-hover、内边距 16px、Info 20px、标题正文 14px） */
+.noticeInfo {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ap-space-4);
+  border: 1px solid var(--aork-border-strong);
+  border-radius: 12px;
+  background: var(--aork-hover);
+  padding: var(--ap-space-5);
+}
+
+.noticeInfoIcon {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  color: var(--aork-text);
+}
+
+.noticeInfoBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ap-space-1);
+  min-width: 0;
+}
+
+.noticeInfoTitle,
+.noticeInfoText {
+  margin: 0;
+  font-size: var(--aork-fs-strong);
+  line-height: var(--aork-lh-strong);
+  color: var(--aork-text);
+}
+
+.noticeInfoTitle {
+  font-weight: 500;
 }
 
 .noticeBody {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--ap-space-1);
 }
 
 .noticeTitle {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
   font-weight: 600;
-  color: var(--aork-text, #1f2328);
+  color: var(--aork-text);
 }
 
 .noticeActions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--ap-space-2);
   flex-shrink: 0;
   flex-wrap: wrap;
 }
 
 .toastHost {
   position: fixed;
+  user-select: text;
+  -webkit-user-select: text;
   bottom: 20px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 300;
+  z-index: var(--ap-z-toast);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--ap-space-3);
   max-width: min(480px, calc(100vw - 32px));
 }
 
+/* toast：中性面板（surface + 描边 + lg 阴影），状态靠左侧 16px 彩色图标（sonner 语义）；
+   进场 fade + zoom-in-95，退场由 .toastClosing 反向（ToastHost 延迟卸载） */
 .toast {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  border-radius: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--aork-border-strong, #c9ccd1);
-  background: var(--aork-surface, #fff);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  border-radius: var(--ap-radius-panel);
+  padding: 10px var(--ap-space-4);
+  border: 1px solid var(--aork-border);
+  background: var(--aork-surface);
+  box-shadow: var(--aork-shadow-lg);
+  opacity: 1;
+  transform: scale(1);
+  transition: opacity var(--aork-duration-base) var(--ap-ease), transform var(--aork-duration-base) var(--ap-ease);
 }
 
-.toast_success {
-  border-color: var(--aork-success-border, rgba(34, 197, 94, 0.5));
+@starting-style {
+  .toast {
+    opacity: 0;
+    transform: scale(0.95);
+  }
 }
 
-.toast_error {
-  border-color: var(--aork-danger-border, rgba(220, 38, 38, 0.5));
+.toastClosing {
+  opacity: 0;
+  transform: scale(0.95);
+  pointer-events: none;
 }
 
-.toast_warning {
-  border-color: var(--aork-warning-border, rgba(245, 158, 11, 0.5));
+.toastIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  margin-top: 1px;
 }
 
-.toast_info {
-  border-color: var(--aork-info-border, rgba(59, 130, 246, 0.5));
+.toastIcon_success {
+  color: var(--aork-success);
+}
+
+.toastIcon_error {
+  color: var(--aork-danger);
+}
+
+.toastIcon_warning {
+  color: var(--aork-warning);
+}
+
+.toastIcon_info {
+  color: var(--aork-text-secondary);
 }
 
 .toastBody {
@@ -768,24 +2228,41 @@
 
 .toastMessage {
   margin: 0;
-  font-size: 13px;
-  color: var(--aork-text, #1f2328);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text);
 }
 
 .toastDescription {
   margin: 2px 0 0;
-  font-size: 12px;
-  color: var(--aork-text-secondary, #6a737d);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
 }
 
+/* 关闭钮：20px 圆形描边钮压在右上角（cc sonner closeButton：-end-2 -top-2 圆形描边） */
 .toastClose {
-  border: 0;
-  background: transparent;
-  font-size: 14px;
-  line-height: 1;
-  color: var(--aork-text-tertiary, #9aa0a6);
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--aork-border);
+  border-radius: var(--ap-radius-full);
+  background: var(--aork-surface);
+  color: var(--aork-text-secondary);
+  box-shadow: var(--aork-shadow-sm);
   cursor: pointer;
   flex-shrink: 0;
+  transition: color var(--aork-duration-base);
+}
+
+.toastClose:hover {
+  color: var(--aork-text);
 }
 
 /* ── 供应商卡片 ───────────────────────────────────────────────────────── */
@@ -793,50 +2270,98 @@
 .listRoot {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  /* 分区间距 16px（cc SwitchModePanel 列表 space-y-4，panel-layout-rhythm） */
+  gap: var(--ap-space-5);
   min-width: 0;
 }
 
-.searchRow {
-  display: flex;
-  justify-content: flex-end;
-  min-height: 32px;
-}
-
-.searchSlot {
-  min-width: 0;
-}
-
+/* 搜索框（模式行右端槽位，256 宽最小 160）：打开 150ms 淡入 + 右移 8px，关闭反向；
+   减弱动效时直开直关（cc AnimatePresence 0.15s easeOut 等价） */
 .searchField {
   position: relative;
   display: flex;
   align-items: center;
   width: 256px;
+  min-width: 160px;
   max-width: 100%;
-  gap: 4px;
+  gap: var(--ap-space-1);
+  animation: ap-search-in 150ms ease-out;
+}
+
+.searchFieldClosing {
+  animation: ap-search-out 150ms ease-out forwards;
+  pointer-events: none;
+}
+
+@keyframes ap-search-in {
+  from { opacity: 0; transform: translateX(8px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes ap-search-out {
+  from { opacity: 1; transform: translateX(0); }
+  to { opacity: 0; transform: translateX(8px); }
 }
 
 .searchGlyph {
   position: absolute;
   left: 10px;
-  color: var(--aork-text-tertiary, #9aa0a6);
+  color: var(--aork-text-tertiary);
   pointer-events: none;
 }
 
+/* 13px（fs-body）；左留 32 给 16px 放大镜（距左 10）；无清除词时右留 36，有词时 88 */
 .searchInput {
-  padding-left: 30px;
-  padding-right: 52px;
-  font-size: 12px;
+  padding-left: 32px;
+  padding-right: 36px;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
 }
 
+.searchField:not(.searchFieldClosing):has(.searchClear) .searchInput {
+  padding-right: 88px;
+}
+
+/* 「清除」：24 高透明文字按钮（cc quiet compact px-1.5 h-6） */
 .searchClear {
   position: absolute;
-  right: 34px;
+  right: 32px;
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 var(--ap-space-2);
   border: 0;
+  border-radius: var(--ap-radius-control);
   background: transparent;
-  font-size: 12px;
-  color: var(--aork-text-secondary, #6a737d);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
   cursor: pointer;
+}
+
+.searchClear:hover {
+  color: var(--aork-text);
+}
+
+/* 「×」：24×24 图标按钮（cc icon-compact h-6 w-6） */
+.searchClose {
+  position: absolute;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--ap-radius-control);
+  background: transparent;
+  color: var(--aork-text-secondary);
+  cursor: pointer;
+}
+
+.searchClose:hover {
+  background: var(--aork-bg-subtle);
+  color: var(--aork-text);
 }
 
 .searchGlyphStatic {
@@ -844,23 +2369,25 @@
   left: 10px;
   top: 50%;
   transform: translateY(-50%);
-  color: var(--aork-text-tertiary, #9aa0a6);
+  color: var(--aork-text-tertiary);
   pointer-events: none;
 }
 
 .noSearchResults {
-  border: 1px dashed var(--aork-border, #d9d9d9);
-  border-radius: 10px;
-  padding: 28px 16px;
+  border: 1px dashed var(--aork-border);
+  border-radius: var(--ap-radius-panel);
+  padding: 32px 24px;
   text-align: center;
-  font-size: 13px;
-  color: var(--aork-text-secondary, #6a737d);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text-secondary);
 }
 
 .listSection {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  /* 分区内标题/帮助与卡片的间距 8px（cc section 内 gap-2，panel-layout-rhythm） */
+  gap: var(--ap-space-3);
 }
 
 .sectionGap {
@@ -870,75 +2397,87 @@
 .sectionHeader {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--ap-space-2);
+}
+
+/* 列表分区标题（cc ProviderList：12px/600 次级色；数量后缀由调用方拼接） */
+.listSectionTitle {
+  margin: 0;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  font-weight: 600;
+  color: var(--aork-text-secondary);
 }
 
 .sectionEmpty {
-  border: 1px dashed var(--aork-border, #d9d9d9);
-  border-radius: 10px;
-  padding: 12px 14px;
-  font-size: 12px;
-  color: var(--aork-text-tertiary, #9aa0a6);
+  border: 1px dashed var(--aork-border);
+  border-radius: var(--ap-radius-panel);
+  padding: var(--ap-space-4) var(--ap-space-4);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-tertiary);
 }
 
 .listItems {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  /* 卡片间距 8px（cc 卡片列表 gap-2，panel-layout-rhythm） */
+  gap: var(--ap-space-3);
 }
 
 .skeletonList {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--ap-space-3);
 }
 
 .skeletonCard {
   height: 60px;
   width: 100%;
-  border: 1px dashed var(--aork-border, #d9d9d9);
-  border-radius: 10px;
-  background: var(--aork-surface-muted, #f6f7f8);
+  border: 1px dashed var(--aork-border);
+  border-radius: var(--ap-radius-panel);
+  background: var(--aork-bg-subtle);
 }
 
 .card {
   position: relative;
-  border: 1px solid var(--aork-border, #d9d9d9);
-  border-radius: 12px;
-  background: var(--aork-surface, #fff);
-  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+  border: 1px solid var(--aork-border);
+  border-radius: var(--ap-radius-panel);
+  background: var(--aork-surface);
+  transition: border-color var(--aork-duration-base) var(--ap-ease), box-shadow var(--aork-duration-base) var(--ap-ease), background-color var(--aork-duration-base) var(--ap-ease);
 }
 
 .card:hover {
-  border-color: var(--aork-border-strong, #c9ccd1);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  border-color: var(--aork-border-strong);
+  box-shadow: var(--aork-shadow-sm);
 }
 
 .cardDirect {
-  border-color: var(--aork-direct-border, #93b8f7);
-  background: var(--aork-direct-soft, rgba(59, 130, 246, 0.07));
+  border-color: var(--aork-direct-border);
+  background: var(--aork-direct-soft);
 }
 
 .cardRoute {
-  border-color: var(--aork-route-border, #f2b268);
-  background: var(--aork-route-soft, rgba(245, 158, 11, 0.08));
+  border-color: var(--aork-route-border);
+  background: var(--aork-route-soft);
 }
 
+/* dim 卡不整卡淡化（cc-switch 只压图标 0.60 + 标题换次级色，见 providerIconDim / cardTitleDim） */
 .cardDim {
-  opacity: 0.62;
+  /* 语义挂点：无自身样式 */
 }
 
 .cardDragging {
   cursor: grabbing;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  box-shadow: var(--aork-shadow-md);
 }
 
 .cardRow {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-height: 56px;
-  padding: 10px 12px 10px 8px;
+  gap: var(--ap-space-4);
+  min-height: var(--ap-h-card);
+  padding: 10px var(--ap-space-4) 10px var(--ap-space-3);
 }
 
 .dragHandle {
@@ -950,10 +2489,10 @@
   flex-shrink: 0;
   border: 0;
   background: transparent;
-  color: var(--aork-text-tertiary, #9aa0a6);
+  color: var(--aork-text-tertiary);
   cursor: grab;
   opacity: 0;
-  transition: opacity 120ms ease;
+  transition: opacity var(--aork-duration-base) var(--ap-ease);
 }
 
 .card:hover .dragHandle,
@@ -981,15 +2520,24 @@
   width: 30px;
   height: 30px;
   flex-shrink: 0;
-  border-radius: 8px;
-  border: 1px solid var(--aork-border, #d9d9d9);
-  font-size: 13px;
+  border-radius: var(--ap-radius-control);
+  border: 1px solid var(--aork-border);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
   font-weight: 600;
-  color: var(--aork-text-secondary, #6a737d);
+  color: var(--aork-text-secondary);
 }
 
 .providerIconDim {
   opacity: 0.6;
+}
+
+/* 适配后仍带近黑笔画的图标（多色图标的深色细节）：深色主题垫白衬底 + 深墨色，
+ * 否则看不见（cc ProviderIconBox dark:bg-white 同语义）。根上拿不到主题变量，
+ * 沿本文件既定手法用 light-dark() 两套字面量（color-scheme 随宿主主题翻转）。 */
+.providerIconBacking {
+  background: light-dark(transparent, #ffffff);
+  color: light-dark(var(--aork-text-secondary, #52525b), #27272a);
 }
 
 .cardMain {
@@ -1000,7 +2548,7 @@
 .cardTitleRow {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--ap-space-2);
   min-width: 0;
 }
 
@@ -1010,13 +2558,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
+  font-size: var(--aork-fs-strong);
+  line-height: var(--aork-lh-strong);
   font-weight: 600;
-  color: var(--aork-text, #1f2328);
+  color: var(--aork-text);
 }
 
 .cardTitleDim {
-  color: var(--aork-text-secondary, #6a737d);
+  color: var(--aork-text-secondary);
   font-weight: 500;
 }
 
@@ -1024,8 +2573,9 @@
   margin-top: 2px;
   display: flex;
   min-width: 0;
-  font-size: 12px;
-  color: var(--aork-text-secondary, #6a737d);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
 }
 
 .cardSubtitleText {
@@ -1038,46 +2588,33 @@
 .cardSide {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--ap-space-4);
   flex-shrink: 0;
 }
 
-.cardFooter {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  max-width: 190px;
-}
-
 .footerLatency {
-  font-family: var(--aork-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 12px;
-  color: var(--aork-text-secondary, #6a737d);
+  font-family: var(--aork-font-code);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
 }
 
 .footerLatencyGood {
-  color: var(--aork-success-text, #15803d);
+  color: var(--aork-success-text);
 }
 
 .footerLatencyWarn {
-  color: var(--aork-warning-text, #b45309);
+  color: var(--aork-warning-text);
 }
 
 .footerLatencyBad {
-  color: var(--aork-danger-text, #b91c1c);
-}
-
-.footerRequests {
-  font-size: 11px;
-  color: var(--aork-text-tertiary, #9aa0a6);
-  white-space: nowrap;
+  color: var(--aork-danger-text);
 }
 
 .cardActions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--ap-space-2);
   flex-shrink: 0;
 }
 
@@ -1085,25 +2622,26 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 4px;
+  gap: var(--ap-space-1);
   min-width: 84px;
 }
 
 .statusLabel {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--ap-space-2);
   white-space: nowrap;
-  padding: 0 4px;
-  font-size: 13px;
+  padding: 0 var(--ap-space-1);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
   font-weight: 600;
-  color: var(--aork-text, #1f2328);
+  color: var(--aork-text);
 }
 
 .statusDot {
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--ap-radius-full);
 }
 
 .moveGroup {
@@ -1125,11 +2663,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
+  width: var(--ap-h-control-sm);
+  height: var(--ap-h-control-sm);
+  border-radius: var(--ap-radius-control);
   cursor: pointer;
-  color: var(--aork-text-secondary, #6a737d);
+  color: var(--aork-text-secondary);
   list-style: none;
 }
 
@@ -1138,22 +2676,34 @@
 }
 
 .menuTrigger:hover {
-  background: var(--aork-surface-muted, #f0f1f3);
-  color: var(--aork-text, #1f2328);
+  background: var(--aork-bg-subtle);
+  color: var(--aork-text);
 }
 
 .menuContent {
   position: absolute;
   top: calc(100% + 4px);
-  z-index: 120;
+  z-index: var(--ap-z-menu);
   min-width: 180px;
   display: flex;
   flex-direction: column;
-  padding: 4px;
-  border: 1px solid var(--aork-border-strong, #c9ccd1);
-  border-radius: 10px;
-  background: var(--aork-surface, #fff);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  padding: var(--ap-space-1);
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--ap-radius-control);
+  background: var(--aork-surface);
+  box-shadow: var(--aork-shadow-md);
+  /* 进场：150ms 淡入 + zoom-in-95；details 收起是瞬时（原生限制），只做进场 */
+  opacity: 1;
+  transform: scale(1);
+  transform-origin: top;
+  transition: opacity var(--aork-duration-base) var(--ap-ease), transform var(--aork-duration-base) var(--ap-ease);
+}
+
+@starting-style {
+  .menuContent {
+    opacity: 0;
+    transform: scale(0.95);
+  }
 }
 
 .menu_end {
@@ -1171,258 +2721,557 @@
   gap: 2px;
   border: 0;
   background: transparent;
-  padding: 6px 8px;
-  border-radius: 6px;
+  padding: var(--ap-space-2) var(--ap-space-3);
+  border-radius: var(--ap-radius-control);
   text-align: left;
-  font-size: 13px;
-  color: var(--aork-text, #1f2328);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text);
   cursor: pointer;
 }
 
-.menuItem:hover:not(:disabled) {
-  background: var(--aork-surface-muted, #f0f1f3);
+.menuItem:hover:not([aria-disabled='true']) {
+  background: var(--aork-bg-subtle);
 }
 
-.menuItem:disabled {
-  opacity: 0.55;
+/* 禁用项不摘焦点（读屏 Tab 过来还能读到原因）：aria-disabled + 半透明 + not-allowed */
+.menuItem[aria-disabled='true'] {
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
 .menuItemDanger {
-  color: var(--aork-danger-text, #b91c1c);
+  color: var(--aork-danger-text);
+}
+
+.menuItemLabelRow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ap-space-2);
+  min-width: 0;
+  max-width: 240px;
 }
 
 .menuItemLabel {
-  max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .menuItemReason {
-  font-size: 11px;
-  color: var(--aork-text-tertiary, #9aa0a6);
+  font-size: var(--aork-fs-badge);
+  line-height: var(--aork-lh-badge);
+  color: var(--aork-text-tertiary);
   max-width: 240px;
 }
 
+/* 分隔线：全宽（负 margin 抵消容器 p-1 内衬）、上下 4px（cc-switch -mx-1 my-1） */
 .menuSeparator {
   height: 1px;
-  margin: 4px 6px;
-  background: var(--aork-border, #e3e5e8);
+  margin: var(--ap-space-1) calc(var(--ap-space-1) * -1);
+  background: var(--aork-border);
 }
 
 /* ── 对话框（原生 dialog） ────────────────────────────────────────────── */
 
+/* 进场 fade + zoom-in-95（200ms，cc-switch dialog duration-200）；退场由
+   ConfirmDialog 挂 [data-closing] 后延迟 close() 反向播完。::backdrop 可能继承
+   不到根上的主题变量，直接用 light-dark() 给两套遮罩色（html 的 color-scheme 随主题翻转）。 */
 .dialog {
   border: 0;
   padding: 0;
   background: transparent;
   max-width: min(480px, calc(100vw - 32px));
   width: 100%;
+  opacity: 1;
+  transform: scale(1);
+  transition: opacity var(--aork-duration-slow) var(--ap-ease), transform var(--aork-duration-slow) var(--ap-ease);
+}
+
+.dialog[data-closing] {
+  opacity: 0;
+  transform: scale(0.95);
+  pointer-events: none;
+}
+
+@starting-style {
+  .dialog {
+    opacity: 0;
+    transform: scale(0.95);
+  }
 }
 
 .dialog::backdrop {
-  background: rgba(15, 18, 22, 0.45);
+  /* 遮罩色走统一 token；::backdrop 在旧内核可能继承不到根上的自定义属性，退回
+     light-dark() 两套字面量（取值与 --aork-overlay 完全一致） */
+  background: var(--aork-overlay, light-dark(rgba(9, 9, 11, 0.36), rgba(0, 0, 0, 0.55)));
+  opacity: 1;
+  transition: opacity var(--aork-duration-slow) var(--ap-ease);
+}
+
+.dialog[data-closing]::backdrop {
+  opacity: 0;
+}
+
+@starting-style {
+  .dialog::backdrop {
+    opacity: 0;
+  }
 }
 
 .dialogCard {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  border: 1px solid var(--aork-border-strong, #c9ccd1);
-  border-radius: 14px;
-  background: var(--aork-surface, #fff);
-  padding: 20px;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.2);
-  max-height: min(72vh, 560px);
+  gap: var(--ap-space-5);
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--ap-radius-dialog);
+  background: var(--aork-surface);
+  padding: var(--ap-space-6);
+  box-shadow: var(--aork-shadow-lg);
+  max-height: 90vh;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--aork-border-strong) transparent;
+}
+
+/* 标题行：语气图标（danger 红三角 / 其余 Info 圆）+ 标题 */
+.dialogTitleRow {
+  display: flex;
+  align-items: center;
+  gap: var(--ap-space-2);
+  min-width: 0;
+}
+
+.dialogTitleIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--aork-text);
+}
+
+.dialogTitleIconDanger {
+  color: var(--aork-danger);
 }
 
 .dialogTitle {
   margin: 0;
-  font-size: 15px;
+  /* 对话框标题 = title 角色（16/24·600） */
+  font-size: var(--aork-fs-title);
+  line-height: var(--aork-lh-title);
   font-weight: 600;
-  color: var(--aork-text, #1f2328);
+  color: var(--aork-text);
+}
+
+/* 可选勾选行（cc-switch ConfirmDialog checkboxLabel：勾选状态经 onConfirm 回传） */
+.dialogCheckboxRow {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ap-space-2);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .dialogBody {
-  font-size: 13px;
-  color: var(--aork-text-secondary, #6a737d);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text-secondary);
 }
 
 .dialogActions {
   display: flex;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--ap-space-3);
+  padding-top: var(--ap-space-1);
 }
 
 .dialogNote {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--ap-space-3);
   min-width: 0;
+}
+
+/* 说明行（cc DialogDescription）：13px 次级色 */
+.dialogLead {
+  margin: 0;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text-secondary);
 }
 
 .dialogNoteText {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
 }
 
 .dialogPickLabel {
-  font-size: 12px;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
   font-weight: 600;
-  color: var(--aork-text-secondary, #6a737d);
+  color: var(--aork-text-secondary);
 }
 
+/* 「路由到」选择器：36 高（cc h-9，高于 32 的通用控件档） */
+.dialogPickSelect {
+  height: 36px;
+}
+
+/* 后果列表（cc ModeDialog :369-376）：灰底圆角10、内边距 12px 16px、去原生圆点、
+   「·」前缀、行距 6px */
 .dialogNoteList {
   margin: 0;
-  padding: 10px 12px 10px 26px;
-  border-radius: 10px;
-  background: var(--aork-surface-muted, #f6f7f8);
-  font-size: 12px;
+  padding: var(--ap-space-4) var(--ap-space-5);
+  list-style: none;
+  border-radius: var(--ap-radius-panel);
+  background: var(--aork-bg-subtle);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--ap-space-2);
+}
+
+.dialogNoteItem {
+  display: flex;
+  gap: var(--ap-space-2);
 }
 
 .dialogError {
   margin: 0;
-  border-radius: 8px;
-  background: var(--aork-danger-soft, rgba(220, 38, 38, 0.1));
-  color: var(--aork-danger-text, #b91c1c);
-  padding: 8px 10px;
-  font-size: 12px;
+  border-radius: var(--ap-radius-control);
+  background: var(--aork-danger-soft);
+  color: var(--aork-danger-text);
+  padding: var(--ap-space-3) 10px;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+}
+
+/* ── 编辑页面板（新增/编辑供应商的整页外壳；cc-switch FullScreenPanel 供应商面板形态） ── */
+
+/* 只盖住右栏内容区、左栏留着（cc FullScreenPanel 只盖 <main id="content-area"> 的等价）。
+   宿主整页滚动、内容区常比视口高，不能 absolute inset: 0 铺进内容区（底栏会落到视口外）：
+   仍 fixed 定位、portal 在 body 上，四边由 useContentAreaInset 按内容区的可见区域量出后
+   写成行内 insets；下面的 inset: 0 是没交内容区时铺满视口的兜底。层级高于页面；无进出场
+   动画（即时出现/消失，cc motionPreset="none" 同语义）。
+   面板 portal 在 body 上、落在 .agentProxyPage 之外：层级用字面值（要高过宿主设置层 70，
+   让给从面板里打开的 sheet 1100 与悬浮卡 1200），令牌与字体靠根上的 .apScope 补回。 */
+.editorPanel {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  background: var(--aork-background);
+}
+
+/* 页面自带 #content-area（cc 外壳形态）且调用方没交内容区：portal 进它 absolute 铺满 */
+.editorPanelHosted {
+  position: absolute;
+}
+
+/* 页头：高 52、下边框、左内边距 24 右 16（cc h-[52px] ps-6 pe-4 border-b） */
+.editorHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--ap-space-3);
+  height: 52px;
+  flex-shrink: 0;
+  padding: 0 var(--ap-space-5) 0 var(--ap-space-7);
+  border-bottom: 1px solid var(--aork-border);
+  background: var(--aork-background);
+}
+
+/* 左端返回钮：32×32 透明、chevron 16px，悬停 --aork-hover（cc quiet icon-compact h-8 w-8） */
+.editorBackButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--ap-h-control);
+  height: var(--ap-h-control);
+  margin-left: calc(-1 * var(--ap-space-3));
+  border: 0;
+  border-radius: var(--ap-radius-control);
+  background: transparent;
+  color: var(--aork-text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--aork-duration-base) var(--ap-ease), color var(--aork-duration-base) var(--ap-ease), scale var(--aork-duration-base) var(--ap-ease);
+}
+
+.editorBackButton:hover {
+  background: var(--aork-hover);
+  color: var(--aork-text);
+}
+
+.editorBackButton:active {
+  scale: 0.96;
+}
+
+/* 标题 16px/600 超长截断（标题里常带用户起的名字）；后接 13px 三级灰应用名 */
+.editorTitle {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--aork-fs-title);
+  line-height: var(--aork-lh-title);
+  font-weight: 600;
+  color: var(--aork-text);
+}
+
+.editorSubtitle {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text-tertiary);
+}
+
+/* 正文：面板内独立滚动区（flex-1 + min-height:0，滚动条位置稳定） */
+.editorBodyScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--aork-border-strong) transparent;
+}
+
+/* 内容内边距上 16 / 左右 24 / 下 24；分区之间 24px（cc 表单步 pt-4 + space-y-6） */
+.editorBodyContent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ap-space-7);
+  min-width: 0;
+  padding: var(--ap-space-5) var(--ap-space-7) var(--ap-space-7);
+}
+
+/* 新增的选预设步：去掉内边距、选择器撑满正文（cc pick 步 p-0） */
+.editorBodyFill {
+  padding: 0;
+  height: 100%;
+}
+
+/* 底栏：高 56、上边框、内边距 24、靠右、间距 8（cc h-14 border-t px-6 gap-2） */
+.editorFooter {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--ap-space-3);
+  height: 56px;
+  flex-shrink: 0;
+  padding: 0 var(--ap-space-7);
+  border-top: 1px solid var(--aork-border);
+  background: var(--aork-background);
 }
 
 /* ── 全屏面板（测速） ─────────────────────────────────────────────────── */
 
+/* 全屏面板（测速）：遮罩走 --aork-overlay，进场 fade + zoom-in-95，
+   退场由 FullScreenPanel 挂 .fullScreenClosing 延迟卸载反向播完。
+   与编辑页同层的 body portal（字面层级的缘由见 .editorPanel）；从编辑页里打开时
+   靠 DOM 顺序压在它上面。 */
 .fullScreen {
   position: fixed;
   inset: 0;
-  z-index: 150;
+  z-index: 1000;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
-  background: rgba(15, 18, 22, 0.45);
+  padding: var(--ap-space-7);
+  background: var(--aork-overlay);
+  opacity: 1;
+  transition: opacity var(--aork-duration-base) var(--ap-ease);
 }
 
+.fullScreenClosing {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@starting-style {
+  .fullScreen {
+    opacity: 0;
+  }
+}
+
+/* 面板卡：玻璃面材质（cc-switch EndpointSpeedTest 内层 .glass：半透明底 + blur + 10% 描边） */
 .fullScreenCard {
   display: flex;
   flex-direction: column;
   width: min(720px, 100%);
   max-height: 84vh;
-  border: 1px solid var(--aork-border-strong, #c9ccd1);
-  border-radius: 14px;
-  background: var(--aork-surface, #fff);
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.24);
+  border: 1px solid var(--aork-glass-border);
+  border-radius: var(--ap-radius-dialog);
+  background: var(--aork-glass-bg);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: var(--aork-shadow-lg);
   overflow: hidden;
+  transform: scale(1);
+  transition: transform var(--aork-duration-base) var(--ap-ease);
+}
+
+.fullScreenClosing .fullScreenCard {
+  transform: scale(0.95);
+}
+
+@starting-style {
+  .fullScreenCard {
+    transform: scale(0.95);
+  }
 }
 
 .fullScreenHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--aork-border, #e3e5e8);
+  gap: var(--ap-space-4);
+  padding: var(--ap-space-4) var(--ap-space-5);
+  border-bottom: 1px solid var(--aork-border);
+}
+
+/* 顶部条左侧返回键 + 标题（cc FullScreenPanel 的 AppPageHeader leading 形态） */
+.fullScreenTitleRow {
+  display: flex;
+  align-items: center;
+  gap: var(--ap-space-3);
+  min-width: 0;
+}
+
+.fullScreenBackButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ap-radius-control);
+  background: transparent;
+  color: var(--aork-text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.fullScreenBackButton:hover {
+  background: var(--aork-bg-subtle);
+  color: var(--aork-text);
 }
 
 .fullScreenTitle {
   margin: 0;
-  font-size: 15px;
+  /* 面板标题 = title 角色（16/24·600） */
+  font-size: var(--aork-fs-title);
+  line-height: var(--aork-lh-title);
   font-weight: 600;
-  color: var(--aork-text, #1f2328);
+  color: var(--aork-text);
 }
 
+/* 大滚动区常显留槽（cc-switch .scroll-stable：overflow-y: scroll，8px 滚动条槽常在）；
+   内容 padding 24 对齐 cc FullScreenPanel px-6 py-6 */
 .fullScreenBody {
-  padding: 18px;
-  overflow-y: auto;
+  padding: var(--ap-space-7);
+  overflow-y: scroll;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--ap-space-4);
+  scrollbar-width: thin;
+  scrollbar-color: var(--aork-border-strong) transparent;
 }
 
+/* footer 定高 56（cc h-14）：上边线、右对齐 */
 .fullScreenFooter {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
-  gap: 8px;
-  padding: 12px 18px;
-  border-top: 1px solid var(--aork-border, #e3e5e8);
+  gap: var(--ap-space-3);
+  height: 56px;
+  padding: 0 var(--ap-space-7);
+  border-top: 1px solid var(--aork-border);
 }
 
 .fullScreenActions {
   display: flex;
-  gap: 8px;
+  gap: var(--ap-space-3);
 }
 
 .speedTestPanel {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--ap-space-4);
 }
 
 .speedTestToolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--ap-space-4);
   flex-wrap: wrap;
 }
 
 .speedTestCount {
-  font-size: 13px;
-  color: var(--aork-text-secondary, #6a737d);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text-secondary);
 }
 
 .speedTestTools {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: var(--ap-space-4);
   flex-wrap: wrap;
 }
 
 .speedTestAutoSelect {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--aork-text-secondary, #6a737d);
+  gap: var(--ap-space-2);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
   cursor: pointer;
 }
 
 .speedTestAdd {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--ap-space-2);
 }
 
 .speedTestList {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--ap-space-3);
 }
 
 .speedTestRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--aork-border, #d9d9d9);
-  border-radius: 10px;
-  background: var(--aork-surface, #fff);
+  gap: var(--ap-space-4);
+  padding: 10px var(--ap-space-4);
+  border: 1px solid var(--aork-border);
+  border-radius: var(--ap-radius-panel);
+  background: var(--aork-surface);
   cursor: pointer;
 }
 
 .speedTestRow:hover {
-  background: var(--aork-surface-muted, #f6f7f8);
+  background: var(--aork-bg-subtle);
 }
 
 .speedTestRowSelected {
-  border-color: var(--aork-action, #2563eb);
-  background: var(--aork-action-soft, rgba(37, 99, 235, 0.06));
+  border-color: var(--aork-action);
+  background: var(--aork-action-soft);
 }
 
 .speedTestRowMain {
@@ -1436,13 +3285,13 @@
 .speedTestDot {
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--ap-radius-full);
   flex-shrink: 0;
-  background: var(--aork-surface-muted, #d7dade);
+  background: var(--aork-bg-subtle);
 }
 
 .speedTestDotSelected {
-  background: var(--aork-action, #2563eb);
+  background: var(--aork-action);
 }
 
 .speedTestUrl {
@@ -1450,36 +3299,39 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
-  color: var(--aork-text, #1f2328);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text);
 }
 
 .speedTestRowSide {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--ap-space-3);
   flex-shrink: 0;
 }
 
 .speedTestFailed {
-  font-size: 12px;
-  color: var(--aork-text-tertiary, #9aa0a6);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-tertiary);
 }
 
 .speedTestPending {
-  font-size: 12px;
-  color: var(--aork-text-tertiary, #9aa0a6);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-tertiary);
 }
 
 .speedTestRemove {
   border: 0;
   background: transparent;
-  font-size: 15px;
+  font-size: var(--aork-fs-section);
   line-height: 1;
-  color: var(--aork-text-tertiary, #9aa0a6);
+  color: var(--aork-text-tertiary);
   cursor: pointer;
   opacity: 0;
-  transition: opacity 120ms ease;
+  transition: opacity var(--aork-duration-base) var(--ap-ease);
 }
 
 .speedTestRow:hover .speedTestRemove {
@@ -1487,7 +3339,7 @@
 }
 
 .speedTestRemove:hover {
-  color: var(--aork-danger-text, #b91c1c);
+  color: var(--aork-danger-text);
 }
 
 /* ── 空状态 ───────────────────────────────────────────────────────────── */
@@ -1497,8 +3349,8 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 56px 24px;
+  gap: var(--ap-space-3);
+  padding: 56px var(--ap-space-7);
   text-align: center;
 }
 
@@ -1508,25 +3360,27 @@
   justify-content: center;
   width: 56px;
   height: 56px;
-  margin-bottom: 8px;
-  border-radius: 16px;
-  border: 1px solid var(--aork-border, #d9d9d9);
-  background: var(--aork-surface-muted, #f6f7f8);
-  color: var(--aork-text-secondary, #6a737d);
+  margin-bottom: var(--ap-space-3);
+  border-radius: var(--ap-radius-panel);
+  border: 1px solid var(--aork-border);
+  background: var(--aork-bg-subtle);
+  color: var(--aork-text-secondary);
 }
 
 .emptyTitle {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--aork-fs-section);
+  line-height: var(--aork-lh-section);
   font-weight: 600;
-  color: var(--aork-text, #1f2328);
+  color: var(--aork-text);
 }
 
 .emptyHint {
   margin: 0;
   max-width: 460px;
-  font-size: 13px;
-  color: var(--aork-text-secondary, #6a737d);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text-secondary);
 }
 
 .emptyActions {
@@ -1534,8 +3388,8 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  margin-top: 8px;
+  gap: var(--ap-space-3);
+  margin-top: var(--ap-space-3);
 }
 
 /* ── 预设选择器（两步） ───────────────────────────────────────────────── */
@@ -1544,15 +3398,15 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  border-radius: 12px;
-  background: var(--aork-surface-muted, #f6f7f8);
-  padding: 12px 14px;
+  border-radius: var(--ap-radius-panel);
+  background: var(--aork-bg-subtle);
+  padding: var(--ap-space-4) var(--ap-space-4);
 }
 
 .presetBarRow {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--ap-space-4);
   min-width: 0;
 }
 
@@ -1564,7 +3418,7 @@
 .presetBarNameRow {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--ap-space-2);
   min-width: 0;
 }
 
@@ -1572,112 +3426,96 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
+  font-size: var(--aork-fs-strong);
+  line-height: var(--aork-lh-strong);
   font-weight: 600;
-  color: var(--aork-text, #1f2328);
+  color: var(--aork-text);
 }
 
 .presetBarDomain {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
-  color: var(--aork-text-secondary, #6a737d);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
 }
 
 .versionSwitch {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  gap: 8px 12px;
+  gap: var(--ap-space-3) var(--ap-space-4);
 }
 
 .dimensionLabel {
   min-width: 32px;
   text-align: center;
-  font-size: 12px;
-  color: var(--aork-text-secondary, #6a737d);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
   white-space: nowrap;
 }
 
-.segmentedGroup {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 2px;
-  border: 1px solid var(--aork-border-strong, #c9ccd1);
-  border-radius: 8px;
-  background: var(--aork-surface, #fff);
-  justify-self: start;
-}
-
-.segmentedItem {
-  border: 0;
-  background: transparent;
-  padding: 5px 12px;
-  border-radius: 6px;
-  font-size: 12px;
-  color: var(--aork-text-secondary, #6a737d);
-  cursor: pointer;
-}
-
-.segmentedItem:hover {
-  background: var(--aork-surface-muted, #f0f1f3);
-}
-
-.segmentedItemActive {
-  background: var(--aork-surface-muted, #e8eaee);
-  color: var(--aork-text, #1f2328);
-  font-weight: 600;
-}
+/* 版本分段控件统一走 .segmented*（cc-switch SegmentedControl 等价，见等价控件段） */
 
 .presetPicker {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--aork-border, #d9d9d9);
-  border-radius: 12px;
+  border: 1px solid var(--aork-border);
+  border-radius: var(--ap-radius-panel);
   overflow: hidden;
-  background: var(--aork-surface, #fff);
+  background: var(--aork-surface);
 }
 
+/* 搜索行：只带外层内衬（cc px-6 pb-3 pt-4：左右 24 / 上 16 / 下 12）。放大镜 / 清空钮
+   不能挂在这一层上定位——它们要相对输入框定位，见 .presetSearchField。 */
 .presetPickerSearch {
+  padding: var(--ap-space-5) var(--ap-space-7) var(--ap-space-4);
+}
+
+/* 输入框 + 框内放大镜 / 清空钮的定位壳（模式行 .searchField 同构）：两个钮都相对输入框定位 */
+.presetSearchField {
   position: relative;
   display: flex;
   align-items: center;
-  padding: 14px 16px 10px;
+  min-width: 0;
 }
 
+/* 左留 32 给 16px 放大镜（距左 10）、右留 36 给 22px 清空钮（距右 6）：与模式行搜索框同一套几何 */
 .presetSearchInput {
-  padding-left: 30px;
-  padding-right: 30px;
+  padding-left: 32px;
+  padding-right: 36px;
 }
 
 .presetSearchClear {
   position: absolute;
-  right: 22px;
+  right: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 22px;
   height: 22px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--ap-radius-control);
   background: transparent;
-  font-size: 14px;
-  color: var(--aork-text-tertiary, #9aa0a6);
+  font-size: var(--aork-fs-strong);
+  line-height: var(--aork-lh-strong);
+  color: var(--aork-text-tertiary);
   cursor: pointer;
 }
 
 .presetSearchClear:hover {
-  background: var(--aork-surface-muted, #f0f1f3);
-  color: var(--aork-text, #1f2328);
+  background: var(--aork-bg-subtle);
+  color: var(--aork-text);
 }
 
+/* 分类栏 + 列表（cc gap-4 px-6 pb-4：间距 16、左右 24、下 16） */
 .presetPickerBody {
   display: flex;
-  gap: 14px;
+  gap: var(--ap-space-5);
   min-height: 0;
-  padding: 0 16px 16px;
+  padding: 0 var(--ap-space-7) var(--ap-space-5);
 }
 
 .presetNav {
@@ -1686,37 +3524,40 @@
   flex-shrink: 0;
   flex-direction: column;
   gap: 2px;
-  overflow-y: auto;
+  overflow-y: scroll;
   max-height: 360px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--aork-border-strong) transparent;
 }
 
 .presetNavButton {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  height: 32px;
-  padding: 0 8px;
+  gap: var(--ap-space-3);
+  height: var(--ap-h-control);
+  padding: 0 var(--ap-space-3);
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--ap-radius-control);
   background: transparent;
-  font-size: 13px;
-  color: var(--aork-text, #1f2328);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text);
   cursor: pointer;
   text-align: left;
 }
 
 .presetNavButton:hover {
-  background: var(--aork-surface-muted, #f0f1f3);
+  background: var(--aork-bg-subtle);
 }
 
 .presetNavButtonActive {
-  background: var(--aork-selected, rgba(37, 99, 235, 0.1));
+  background: var(--aork-selected);
   font-weight: 600;
 }
 
 .presetNavButtonDim {
-  color: var(--aork-text-tertiary, #9aa0a6);
+  color: var(--aork-text-tertiary);
 }
 
 .presetNavLabel {
@@ -1726,68 +3567,72 @@
 }
 
 .presetNavCount {
-  font-size: 11px;
-  color: var(--aork-text-tertiary, #9aa0a6);
+  font-size: var(--aork-fs-badge);
+  line-height: var(--aork-lh-badge);
+  color: var(--aork-text-tertiary);
   font-variant-numeric: tabular-nums;
 }
 
 .presetGridWrap {
   flex: 1;
   min-width: 0;
-  overflow-y: auto;
+  overflow-y: scroll;
   max-height: 360px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--ap-space-3);
+  scrollbar-width: thin;
+  scrollbar-color: var(--aork-border-strong) transparent;
 }
 
 .presetSections {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--ap-space-5);
 }
 
 .presetSection {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--ap-space-3);
 }
 
 .presetSectionTitle {
   margin: 0;
   padding: 0 2px;
-  font-size: 12px;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
   font-weight: 500;
-  color: var(--aork-text-secondary, #6a737d);
+  color: var(--aork-text-secondary);
 }
 
 .presetGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: var(--ap-space-3);
 }
 
 .presetRow {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--ap-space-4);
   height: 52px;
   min-width: 0;
-  padding: 0 12px;
-  border: 1px solid var(--aork-border, #d9d9d9);
-  border-radius: 12px;
-  background: var(--aork-surface, #fff);
+  padding: 0 var(--ap-space-4);
+  border: 1px solid var(--aork-border);
+  border-radius: var(--ap-radius-panel);
+  background: var(--aork-surface);
   text-align: left;
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background-color var(--aork-duration-base) var(--ap-ease);
 }
 
 .presetRow:hover {
-  background: var(--aork-surface-muted, #f6f7f8);
+  background: var(--aork-bg-subtle);
 }
 
 .presetRowSelected {
-  border-color: var(--aork-border-strong, #b8bcc2);
+  border-color: var(--aork-border-strong);
 }
 
 .presetRowMain {
@@ -1800,9 +3645,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
   font-weight: 500;
-  color: var(--aork-text, #1f2328);
+  color: var(--aork-text);
 }
 
 .presetRowDetail {
@@ -1810,25 +3656,27 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
-  color: var(--aork-text-secondary, #6a737d);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
 }
 
 .presetIconBox {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: var(--ap-h-control);
+  height: var(--ap-h-control);
   flex-shrink: 0;
-  border-radius: 8px;
-  border: 1px solid var(--aork-border, #d9d9d9);
-  background: var(--aork-surface, #fff);
-  color: var(--aork-text-secondary, #6a737d);
+  border-radius: var(--ap-radius-control);
+  border: 1px solid var(--aork-border);
+  background: var(--aork-surface);
+  color: var(--aork-text-secondary);
 }
 
 .presetIconLetter {
-  font-size: 13px;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
   font-weight: 600;
 }
 
@@ -1836,15 +3684,16 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 40px 12px;
+  gap: var(--ap-space-2);
+  padding: 40px var(--ap-space-4);
   text-align: center;
 }
 
 .presetNoResultsTitle {
   margin: 0;
-  font-size: 13px;
-  color: var(--aork-text, #1f2328);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text);
 }
 
 .editorGroup {
@@ -1852,4 +3701,1921 @@
   flex-direction: column;
   gap: 10px;
   min-width: 0;
+}
+
+/* Gemini 编辑器组的松排版（cc GeminiConfigEditor space-y-6=24px：提示、.env、
+   settings.json、不生效字段面板彼此 24px） */
+.editorGroupLoose {
+  gap: var(--ap-space-7);
+}
+
+/* ── 配置编辑器：格式化按钮 / 压缩阈值输入（cc-switch JsonEditor / CodexConfigSections 对齐） ── */
+
+.editorFormatButton {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ap-space-2);
+  width: fit-content;
+  padding: var(--ap-space-1) 10px;
+  border: none;
+  border-radius: var(--ap-radius-control);
+  background: transparent;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  font-weight: 500;
+  color: var(--aork-text);
+  cursor: pointer;
+}
+
+.compactLimitInput {
+  width: 112px;
+  height: var(--ap-h-control-sm);
+  padding: 0 var(--ap-space-3);
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--ap-radius-control);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  font-family: var(--aork-font-code);
+  color: var(--aork-text);
+  background: var(--aork-surface);
+}
+
+.compactLimitInput:disabled {
+  background: var(--aork-bg-subtle);
+  color: var(--aork-text-tertiary);
+}
+
+/* ── 不随切换生效字段面板（cc-switch InactiveFieldsPanel：灰底圆角卡 + 说明行 + chips） ── */
+
+.inactivePanel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ap-space-2);
+  padding: 12px;
+  border: 1px solid var(--aork-border);
+  border-radius: var(--ap-radius-panel);
+  background: var(--aork-bg-subtle);
+}
+
+.inactivePanelHint {
+  margin: 0;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
+}
+
+.inactiveChipRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ap-space-2);
+}
+
+.inactiveChip {
+  padding: 2px 8px;
+  border: 1px solid var(--aork-border);
+  border-radius: var(--ap-radius-control);
+  background: transparent;
+  font-family: var(--aork-font-code);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text);
+  cursor: pointer;
+}
+
+.inactiveChip:hover {
+  background: var(--aork-surface);
+}
+
+/* ── 通知条：语气图标 / 第二行 / 关闭（cc-switch Notice 对齐） ──────────── */
+
+.noticeGlyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+}
+
+.noticeGlyph_neutral {
+  color: var(--aork-text-secondary);
+}
+
+.noticeGlyph_warning {
+  color: var(--aork-warning-text);
+}
+
+.noticeGlyph_danger {
+  color: var(--aork-danger-text);
+}
+
+.noticeGlyph_direct {
+  color: var(--aork-direct-text);
+}
+
+.noticeGlyph_route {
+  color: var(--aork-route-text);
+}
+
+.notice_danger {
+  background: var(--aork-danger-soft);
+}
+
+.notice_direct {
+  background: var(--aork-direct-soft);
+}
+
+.notice_route {
+  background: var(--aork-route-soft);
+}
+
+.noticeChildren {
+  font-size: var(--aork-fs-caption);
+  line-height: 18px;
+  color: var(--aork-text-secondary);
+}
+
+.noticeDismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  align-self: center;
+  border: 0;
+  border-radius: var(--ap-radius-control);
+  background: transparent;
+  color: var(--aork-text-secondary);
+  font-size: var(--aork-fs-strong);
+  line-height: var(--aork-lh-strong);
+  cursor: pointer;
+}
+
+.noticeDismiss:hover {
+  background: var(--aork-hover);
+  color: var(--aork-text);
+}
+
+/* ── cc-switch 等价控件（Segmented / Switch / Checkbox / HoverTip / HelpTip / Sheet / 状态心跳） ── */
+
+.spinner {
+  display: inline-block;
+  flex-shrink: 0;
+  animation: ap-spin 0.9s linear infinite;
+}
+
+/* 分段控件：轨道 surface-muted、内衬 3px；选中项 surface 凸起块 + 小阴影 */
+.segmented {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  padding: 3px;
+  background: var(--aork-bg-subtle);
+  border-radius: var(--ap-radius-panel);
+}
+
+.segmentedMd {
+  height: var(--ap-h-tabs);
+  border-radius: var(--ap-radius-panel);
+}
+
+.segmentedSm {
+  height: var(--ap-h-control-sm);
+  /* cc segmented-control.tsx:53：sm 轨道 rounded-[8px]（md 10px 见 .segmentedMd） */
+  border-radius: 8px;
+}
+
+.segmentThumb {
+  position: absolute;
+  pointer-events: none;
+  background: var(--aork-surface);
+  box-shadow: var(--aork-shadow-sm);
+  border-radius: 7px;
+}
+
+.segmentThumbAnimate {
+  /* 200ms 滑动档：cc-switch sliding-indicator 用 ease-out，与默认缓动不同 */
+  transition:
+    left var(--aork-duration-slow) ease-out,
+    top var(--aork-duration-slow) ease-out,
+    width var(--aork-duration-slow) ease-out,
+    height var(--aork-duration-slow) ease-out;
+}
+
+.segmentedThumbMd {
+  border-radius: 7px;
+}
+
+.segmentedThumbSm {
+  border-radius: 5px;
+}
+
+.segmentedItem {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ap-space-2);
+  white-space: nowrap;
+  border: 0;
+  background: transparent;
+  font-weight: 500;
+  color: var(--aork-text-secondary);
+  cursor: pointer;
+  transition: color var(--aork-duration-base);
+}
+
+.segmentedItem:hover:not(:disabled) {
+  color: var(--aork-text);
+}
+
+.segmentedItem:disabled {
+  cursor: not-allowed;
+  opacity: var(--ap-opacity-disabled);
+}
+
+.segmentedItemSelected {
+  color: var(--aork-text);
+  font-weight: 600;
+}
+
+.segmentedItemMd {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 7px;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+}
+
+.segmentedItemSm {
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 5px;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+}
+
+.segmentedItemMd:focus-visible,
+.segmentedItemSm:focus-visible {
+  outline: 2px solid var(--aork-focus-ring);
+  outline-offset: 2px;
+}
+
+/* 模式页签组（cc ModeTabs 自带的一组类，不走共享分段控件的默认值）：页签间 2、
+   左右内边距 16、图标与文字间 6（cc gap-0.5 / px-4 / gap-1.5） */
+.modeTabs {
+  gap: 2px;
+}
+
+.modeTabs .segmentedItem {
+  gap: var(--ap-space-2);
+}
+
+.modeTabs .segmentedItemMd {
+  padding: 0 var(--ap-space-5);
+}
+
+/* 模式页签生效格的模式色文字（cc MODE_TONE[mode].text；滑块铺底只给正在看的格）。
+   排在分段控件规则之后：生效格同时是正在看的那格时，要压过 .segmentedItemSelected 的
+   主文字色；悬停也不换色（cc 对生效格不挂 hover 类），所以另带一条更高优先级的悬停规则。 */
+.modeSegment_direct,
+.segmentedItem.modeSegment_direct:hover:not(:disabled) {
+  color: var(--aork-direct-text);
+}
+
+.modeSegment_route,
+.segmentedItem.modeSegment_route:hover:not(:disabled) {
+  color: var(--aork-route-text);
+}
+
+.modeSegment_stack,
+.segmentedItem.modeSegment_stack:hover:not(:disabled) {
+  color: var(--aork-stack-text);
+}
+
+/* 开关：开 = 宿主主色轨道 + 反色圆点，关 = control-off 灰 + 白圆点（30×18；sm 26×16；
+   过渡 150ms、禁用 45% 透明——cc-switch switch.tsx / failover-toggle-visual）；
+   ::before 把点击区扩到 38×28（cc-switch switch 同款触达优化） */
+.switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ap-radius-full);
+  background: var(--aork-control-off);
+  cursor: pointer;
+  transition: background-color 150ms var(--ap-ease);
+}
+
+.switch::before {
+  content: '';
+  position: absolute;
+  inset: -5px -4px;
+}
+
+.switchSm {
+  width: 26px;
+  height: 16px;
+}
+
+.switch[aria-checked='true'] {
+  background: var(--aork-primary-fill);
+}
+
+.switch:disabled {
+  cursor: not-allowed;
+  opacity: var(--ap-opacity-disabled);
+}
+
+.switch:focus-visible {
+  outline: 2px solid var(--aork-focus-ring);
+  outline-offset: 2px;
+}
+
+.switchThumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--ap-radius-full);
+  background: #ffffff;
+  box-shadow: var(--aork-shadow-sm);
+  transition: transform 150ms var(--ap-ease);
+}
+
+.switchSm .switchThumb {
+  width: 12px;
+  height: 12px;
+}
+
+.switch[aria-checked='true'] .switchThumb {
+  transform: translateX(12px);
+}
+
+.switchSm[aria-checked='true'] .switchThumb {
+  transform: translateX(10px);
+}
+
+/* 勾选框：16px、1.5px 描边；选中 = 操作色底 + 反色勾（横杠 = indeterminate）。
+   勾/横杠画在相邻的 .uiCheckboxMark 层上：input 不支持伪元素，而 CSS 里的 url() 数据图
+   会被构建闸门当成未注册共享依赖拒绝（插件客户端只许 import 共享入口），故用纯 CSS 描边绘制。 */
+.uiCheckboxShell {
+  position: relative;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.uiCheckbox {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid var(--aork-border-strong);
+  border-radius: 4px;
+  background-color: var(--aork-surface);
+  cursor: pointer;
+  transition:
+    background-color var(--aork-duration-base),
+    border-color var(--aork-duration-base);
+}
+
+.uiCheckbox:hover:not(:disabled):not(:checked):not(:indeterminate) {
+  border-color: var(--aork-text-tertiary);
+}
+
+.uiCheckbox:checked,
+.uiCheckbox:indeterminate {
+  border-color: var(--aork-action);
+  background-color: var(--aork-action);
+}
+
+.uiCheckboxMark {
+  position: absolute;
+  inset: 0;
+  display: none;
+  pointer-events: none;
+}
+
+.uiCheckbox:checked + .uiCheckboxMark,
+.uiCheckbox:indeterminate + .uiCheckboxMark {
+  display: block;
+}
+
+/* 反色勾：border 直角边旋转 45°（长臂 6.5px + 短臂 3px，描边 1.6px ≈ 原 24 视图 4/24） */
+.uiCheckbox:checked + .uiCheckboxMark::after {
+  content: '';
+  position: absolute;
+  left: 6.5px;
+  top: 4.75px;
+  width: 3px;
+  height: 6.5px;
+  border-right: 1.6px solid #ffffff;
+  border-bottom: 1.6px solid #ffffff;
+  transform: rotate(45deg);
+}
+
+/* indeterminate 横杠：12/24 长 ≈ 6.7px 白杠，圆角端点 */
+.uiCheckbox:indeterminate + .uiCheckboxMark::before {
+  content: '';
+  position: absolute;
+  left: 4.65px;
+  top: 7.2px;
+  width: 6.7px;
+  height: 1.6px;
+  border-radius: 0.8px;
+  background-color: #ffffff;
+}
+
+.uiCheckbox:focus-visible {
+  outline: 2px solid var(--aork-focus-ring);
+  outline-offset: 2px;
+}
+
+.uiCheckbox:disabled {
+  cursor: not-allowed;
+  opacity: var(--ap-opacity-disabled);
+}
+
+/* 悬停提示：反色胶囊（--aork-inverse-*），画在 ::after 上 */
+.hoverTip {
+  position: relative;
+  display: inline-flex;
+}
+
+.hoverTip::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 6px);
+  transform: translateX(-50%);
+  z-index: 1300;
+  max-width: 280px;
+  overflow: hidden;
+  padding: var(--ap-space-2) var(--ap-space-4);
+  border-radius: var(--ap-radius-full);
+  background: var(--aork-inverse-bg);
+  color: var(--aork-inverse-fg);
+  font-size: var(--aork-fs-caption);
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  box-shadow: var(--aork-shadow-md);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--aork-duration-fast);
+}
+
+.hoverTipTop::after {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.hoverTip:hover::after,
+/* 只认键盘带来的聚焦（cc-switch hover-tip 同规则）；不支持 :has 的内核只剩悬停态 */
+.hoverTip:has(:focus-visible)::after {
+  opacity: 1;
+}
+
+/* 说明卡（HelpTip / DisabledReason）：surface 面板，portal 到 body，fixed 定位 */
+.hoverCardAnchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.hoverCard {
+  position: fixed;
+  z-index: 1200;
+  width: max-content;
+  max-width: min(300px, calc(100vw - 16px));
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 9px var(--ap-space-4) 10px;
+  border: 1px solid var(--aork-border);
+  border-radius: 8px;
+  background: var(--aork-surface);
+  color: var(--aork-text-secondary);
+  font-size: var(--aork-fs-caption);
+  line-height: 18px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-shadow: var(--aork-shadow-md);
+}
+
+.hoverCardTitle {
+  display: block;
+  margin-bottom: 2px;
+  font-weight: 600;
+  color: var(--aork-text);
+}
+
+.helpTipBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ap-radius-full);
+  background: transparent;
+  color: var(--aork-text-tertiary);
+  cursor: help;
+  transition:
+    color var(--aork-duration-base),
+    background-color var(--aork-duration-base);
+}
+
+.helpTipBtn:hover {
+  background: var(--aork-bg-subtle);
+  color: var(--aork-text);
+}
+
+.helpTipBtn:focus-visible {
+  outline: 2px solid var(--aork-focus-ring);
+  outline-offset: 2px;
+}
+
+.disabledReasonBtn {
+  cursor: not-allowed;
+  opacity: var(--ap-opacity-disabled);
+}
+
+/* 右侧抽屉（Sheet）：overlay 遮罩 + 圆角 14 面板 + 大阴影；
+   进出场 200ms fade + 右滑 4px（cc-sheet slide-in-from-right-4），出场由 .sheet*Closing 反向播完 */
+.sheetOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  justify-content: flex-end;
+  background: var(--aork-overlay);
+  opacity: 1;
+  transition: opacity var(--aork-duration-slow) var(--ap-ease);
+}
+
+.sheetClosing {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@starting-style {
+  .sheetOverlay {
+    opacity: 0;
+  }
+}
+
+.sheetPanel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-width: 100vw;
+  background: var(--aork-surface);
+  border-radius: var(--ap-radius-dialog) 0 0 14px;
+  box-shadow: var(--aork-shadow-lg);
+  transform: translateX(0);
+  transition: transform var(--aork-duration-slow) var(--ap-ease), opacity var(--aork-duration-slow) var(--ap-ease);
+}
+
+.sheetPanelClosing {
+  transform: translateX(4px);
+  opacity: 0;
+}
+
+@starting-style {
+  .sheetPanel {
+    transform: translateX(4px);
+    opacity: 0;
+  }
+}
+
+.sheetHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ap-space-3);
+  padding: var(--ap-space-4) var(--ap-space-5);
+  border-bottom: 1px solid var(--aork-border);
+}
+
+.sheetTitle {
+  margin: 0;
+  font-size: var(--aork-fs-title);
+  line-height: var(--aork-lh-title);
+  font-weight: 600;
+  color: var(--aork-text);
+}
+
+.sheetBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--ap-space-5);
+  scrollbar-width: thin;
+  scrollbar-color: var(--aork-border-strong) transparent;
+}
+
+.sheetFooter {
+  display: flex;
+  /* 「更多路由设置 ›」左对齐（cc RouteSettingsSheet footer justify-start） */
+  justify-content: flex-start;
+  gap: var(--ap-space-3);
+  padding: var(--ap-space-4) var(--ap-space-5);
+  border-top: 1px solid var(--aork-border);
+}
+
+/* 抽屉底部的「更多路由设置 ›」：28 高透明底、13px 文字 + 14px 右箭头（route-settings-more-link） */
+.moreRouteLink {
+  min-height: var(--ap-h-control-sm);
+  padding: 0 var(--ap-space-2);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+}
+
+/* 状态圆点心跳呼吸（cc-switch .status-heartbeat 等价）：
+   呼吸动画 + 窗口失活降 0.5 且不过渡；减少动态效果时恒为 1 */
+.statusDot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: var(--ap-radius-full);
+}
+
+.statusDot_direct {
+  background: var(--aork-direct);
+}
+
+.statusDot_route {
+  background: var(--aork-route);
+}
+
+.statusDot_muted {
+  background: var(--aork-text-tertiary);
+}
+
+.statusHeartbeat {
+  animation: ap-heartbeat 2.4s ease-in-out infinite;
+  transition: opacity 300ms ease-out;
+}
+
+.statusDot[data-window-active='false'].statusHeartbeat {
+  opacity: 0.5;
+  transition-duration: 0s;
+}
+
+@keyframes ap-heartbeat {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* 切换明暗期间暂停过渡：AgentProxySettings 监听系统明暗翻转，给根挂
+   data-theme-switching 两帧后移除（cc-switch .theme-switching 的插件作用域等价） */
+.agentProxyPage[data-theme-switching],
+.agentProxyPage[data-theme-switching] *,
+.agentProxyPage[data-theme-switching] *::before,
+.agentProxyPage[data-theme-switching] *::after,
+.toastHost[data-theme-switching],
+.toastHost[data-theme-switching] * {
+  transition: none !important;
+}
+
+/* 焦点环（cc-switch *:focus-visible 全局规则的插件作用域等价）：两个根内所有可聚焦
+   元素 2px 主题色环 + 2px 偏移；宿主焦点规则只挂 .layout/.settings，够不到 portal 层 */
+.agentProxyPage :focus-visible,
+.toastHost :focus-visible {
+  outline: 2px solid var(--aork-focus-ring);
+  outline-offset: 2px;
+}
+
+/* 焦点环只给键盘用户：AgentProxySettings 按导航键挂 data-input-modality="keyboard"、
+   指针按下移除；非键盘时按钮 / 页签 / 菜单触发器不画环（输入类照常，点进去也算
+   :focus-visible，上面的规则已含 input/textarea/select）。 */
+.agentProxyPage:not([data-input-modality='keyboard']) :is(button, summary, [role='tab']):focus-visible,
+.toastHost:not([data-input-modality='keyboard']) :is(button, summary, [role='tab']):focus-visible {
+  outline: none;
+}
+
+/* 减少动态效果：两个根内全部过渡 / 动画关闭（含进出场与滑动块），仅保留 .spin/.spinner
+   加载转圈（cc-switch reduced-motion 精神的插件全量版） */
+/* 宿主设置列 <900px 时左右内边距收窄为 14（workbench settingsColumn 同断点）：
+   两栏骨架、sticky 页头 / 模式行的负 margin 与内边距跟着改，背景仍铺满列宽。 */
+@media (max-width: 899px) {
+  .appShell,
+  .pageHeader,
+  .modeRow {
+    margin-inline: -14px;
+  }
+
+  .appMain,
+  .pageHeader,
+  .modeRow {
+    padding-inline: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agentProxyPage,
+  .agentProxyPage *,
+  .agentProxyPage *::before,
+  .agentProxyPage *::after,
+  .toastHost,
+  .toastHost *,
+  .toastHost *::before,
+  .toastHost *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+    animation-iteration-count: 1 !important;
+  }
+
+  .agentProxyPage .spin,
+  .agentProxyPage .spinner {
+    animation-duration: 0.9s !important;
+    animation-iteration-count: infinite !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .statusHeartbeat {
+    animation: none;
+  }
+
+  .statusDot[data-window-active='false'].statusHeartbeat {
+    opacity: 1;
+  }
+}
+
+/* 插件内细滚动条（cc-switch ::-webkit-scrollbar 的插件作用域等价：8px、轨道透明、
+   滑块 border-strong / hover text-3、全圆；宿主全局规则按既定决策不动）。
+   .scrollThin 供 TSX 取用；下面的选择器组直接覆盖插件全部滚动容器。 */
+.scrollThin,
+.levelsContent,
+.modelDropdownList,
+.dialogCard,
+.fullScreenBody,
+.editorBodyScroll,
+.presetNav,
+.presetGridWrap,
+.sheetBody {
+  scrollbar-width: thin;
+  scrollbar-color: var(--aork-border-strong) transparent;
+}
+
+.scrollThin::-webkit-scrollbar,
+.levelsContent::-webkit-scrollbar,
+.modelDropdownList::-webkit-scrollbar,
+.dialogCard::-webkit-scrollbar,
+.fullScreenBody::-webkit-scrollbar,
+.presetNav::-webkit-scrollbar,
+.presetGridWrap::-webkit-scrollbar,
+.sheetBody::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.scrollThin::-webkit-scrollbar-track,
+.scrollThin::-webkit-scrollbar-corner,
+.levelsContent::-webkit-scrollbar-track,
+.modelDropdownList::-webkit-scrollbar-track,
+.dialogCard::-webkit-scrollbar-track,
+.fullScreenBody::-webkit-scrollbar-track,
+.presetNav::-webkit-scrollbar-track,
+.presetGridWrap::-webkit-scrollbar-track,
+.sheetBody::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scrollThin::-webkit-scrollbar-thumb,
+.levelsContent::-webkit-scrollbar-thumb,
+.modelDropdownList::-webkit-scrollbar-thumb,
+.dialogCard::-webkit-scrollbar-thumb,
+.fullScreenBody::-webkit-scrollbar-thumb,
+.presetNav::-webkit-scrollbar-thumb,
+.presetGridWrap::-webkit-scrollbar-thumb,
+.sheetBody::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: var(--ap-radius-full);
+  background-clip: padding-box;
+  background-color: var(--aork-border-strong);
+}
+
+.scrollThin::-webkit-scrollbar-thumb:hover,
+.levelsContent::-webkit-scrollbar-thumb:hover,
+.modelDropdownList::-webkit-scrollbar-thumb:hover,
+.dialogCard::-webkit-scrollbar-thumb:hover,
+.fullScreenBody::-webkit-scrollbar-thumb:hover,
+.presetNav::-webkit-scrollbar-thumb:hover,
+.presetGridWrap::-webkit-scrollbar-thumb:hover,
+.sheetBody::-webkit-scrollbar-thumb:hover {
+  background-color: var(--aork-text-tertiary);
+}
+
+
+/* ── Codex 模型列表目录编辑器（cc CodexFormFields renderCatalogRows：四列网格
+   minmax(0,1fr)/minmax(0,1fr)/140px/minmax(0,1fr)/36px，行距 8px，列头仅宽屏显示）── */
+
+.catalogSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ap-space-2);
+  min-width: 0;
+}
+
+.catalogHeaderRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ap-space-3);
+  flex-wrap: wrap;
+}
+
+.catalogTitleRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.catalogActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ap-space-2);
+}
+
+.catalogNotice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--ap-space-2);
+  margin: 0;
+  font-size: var(--aork-fs-caption);
+  line-height: 1.6;
+  color: var(--aork-text-secondary);
+}
+
+.catalogRows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ap-space-2);
+  min-width: 0;
+}
+
+.catalogHeadRow {
+  display: none;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 140px minmax(0, 1fr) 36px;
+  gap: var(--ap-space-2);
+  padding-left: 24px;
+  font-size: var(--aork-fs-caption);
+  font-weight: 500;
+  color: var(--aork-text-secondary);
+}
+
+@media (min-width: 720px) {
+  .catalogHeadRow {
+    display: grid;
+  }
+
+  .catalogRowGrid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 140px minmax(0, 1fr) 36px;
+  }
+}
+
+/* 拖拽行包装：手柄 24px 高 16px 宽（单行隐藏但留位，各列照旧与表头对齐） */
+.catalogRowWrapper {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ap-space-1);
+  min-width: 0;
+}
+
+.catalogRowWrapper:hover .catalogDragHandle {
+  opacity: 1;
+}
+
+.catalogRowDragging {
+  border-radius: 8px;
+  background: var(--aork-surface);
+  box-shadow: var(--aork-shadow-md);
+}
+
+.catalogDragHandle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 32px;
+  flex-shrink: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--aork-text-tertiary);
+  cursor: grab;
+  opacity: 0;
+  transition: opacity var(--aork-duration-base) var(--ap-ease);
+}
+
+.catalogDragHandle:disabled {
+  visibility: hidden;
+}
+
+.catalogDragHandle:focus-visible,
+.catalogDragHandle:active {
+  opacity: 1;
+}
+
+.catalogDragHandle:active {
+  cursor: grabbing;
+}
+
+.catalogRowMain {
+  min-width: 0;
+  flex: 1;
+}
+
+.catalogRowGrid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--ap-space-2);
+  min-width: 0;
+}
+
+/* 行下附加行（Fast / Lite 速度档、GPT 窗口警示）：跨全部列 */
+.catalogTiers {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ap-space-1) var(--ap-space-5);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
+}
+
+.catalogTierItem {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ap-space-1);
+}
+
+.catalogTierLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--aork-text-secondary);
+}
+
+.catalogTierSelect {
+  width: auto;
+}
+
+.catalogDeleteButton {
+  height: 32px;
+  align-self: center;
+  justify-self: start;
+  color: var(--aork-text-secondary);
+}
+
+.catalogDeleteButton:hover {
+  color: var(--aork-error);
+}
+
+/* GPT 上下文窗口 272K 警示（cc GptContextWindowHint：警告色小字） */
+.warningNote {
+  color: var(--aork-warning-text);
+}
+
+/* 「选择模型」勾选弹层（cc FetchedModelPicker → details + checkbox 清单） */
+.catalogPickerTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.fetchedPickerPanel {
+  width: 320px;
+  max-height: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ap-space-2);
+}
+
+.fetchedPickerList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.fetchedPickerId {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--aork-fs-caption);
+}
+
+.fetchedPickerActions {
+  display: flex;
+  justify-content: flex-end;
+  border-top: 1px solid var(--aork-border);
+  padding-top: var(--ap-space-2);
+}
+
+/* 子代理推理强度下拉（cc w-36 shrink-0） */
+.subagentEffortSelect {
+  width: 144px;
+  flex-shrink: 0;
+}
+
+/* ── 全局页正文列（settings-routing-section-layout）：正文最大 760 居中、节间距 28；
+   设置卡 = cc SettingsCard（1px 边框 + 行间 1px 分隔线），节标题行 15/600 +「?」 ── */
+
+.settingsColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  min-width: 0;
+}
+
+.settingsCard {
+  border: 1px solid var(--aork-border);
+  border-radius: var(--aork-radius-md);
+  background: var(--aork-surface);
+  overflow: hidden;
+}
+
+.settingsCard > * + * {
+  border-top: 1px solid var(--aork-border);
+}
+
+.settingsRow {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  min-height: 28px;
+}
+
+/* 卡内首行（cc px-4 py-3.5）：上下略厚一档 */
+.settingsRowLead {
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+
+/* 运行状态圆点（proxy-service-status-line）：6px，运行 --aork-primary、停止 caption 灰 */
+.serviceDot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--ap-radius-full);
+  background: var(--aork-text-caption);
+  flex: none;
+}
+
+.serviceDot[data-running] {
+  background: var(--aork-primary);
+}
+
+/* 故障转移面板顶部的 Agent 分段控件（failover-per-agent-config）：
+   28px 轨道（--aork-code 底、内衬 3px）、选中项 --aork-surface 滑块 */
+.failoverSegmented {
+  display: inline-flex;
+  align-items: stretch;
+  height: var(--ap-h-control-sm);
+  padding: 3px;
+  gap: 2px;
+  border-radius: 8px;
+  background: var(--aork-code);
+  align-self: flex-start;
+}
+
+.failoverSegment {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--aork-text-secondary);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.failoverSegment:hover {
+  color: var(--aork-text);
+}
+
+.failoverSegmentOn {
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  font-weight: 600;
+  box-shadow: var(--aork-shadow-sm);
+}
+
+/* ── 请求日志面板（request-log-panel-placement）：
+   层次 = 页签行（surface）→ 表头（浅底 36px）→ 表体（行高 40）→ 翻页条（浅底 44px） ── */
+
+.logPanel {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--aork-border);
+  border-radius: var(--aork-radius-md);
+  background: var(--aork-surface);
+  /* 不用 overflow:hidden：页签行里挂着下拉菜单，面板级裁剪会切掉弹层；
+     表格的横向裁剪在 .logScroller 上做，翻页条的底角自己圆角收口 */
+}
+
+/* 面板上方的筛选行（时间范围 / 应用 / 供应商-模型） */
+.logFilterRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 36px;
+}
+
+.logFilterSeparator {
+  width: 1px;
+  height: 16px;
+  background: var(--aork-border);
+}
+
+/* 页签行（44px）：「请求日志」+ 计数徽标 + 右端工具条 */
+.logTabRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 8px 0 16px;
+}
+
+.logTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding: 0 2px;
+  margin-right: 12px;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  font-weight: 600;
+  color: var(--aork-text);
+  border-bottom: 2px solid var(--aork-text);
+}
+
+/* 作为左栏独立页面时的页签行：页头已有「请求日志」标题，这里只留一行总数，不画下划线页签 */
+.logTabBare {
+  font-weight: 500;
+  color: var(--aork-text-secondary);
+  border-bottom-color: transparent;
+}
+
+.logCountBadge {
+  border-radius: 4px;
+  background: var(--aork-code);
+  padding: 0 6px;
+  font-size: var(--aork-fs-caption);
+  line-height: 18px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--aork-text-tertiary);
+}
+
+.logToolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.logToolbarSeparator {
+  width: 1px;
+  height: 16px;
+  background: var(--aork-border);
+}
+
+/* 下拉（原生 details/summary；触发钮样式由内容自带） */
+.logMenu {
+  position: relative;
+}
+
+.logMenuSummary {
+  display: inline-flex;
+  list-style: none;
+  cursor: pointer;
+}
+
+.logMenuSummary::-webkit-details-marker {
+  display: none;
+}
+
+.logMenuContent {
+  position: absolute;
+  top: calc(100% + 4px);
+  z-index: var(--ap-z-menu);
+  min-width: 192px;
+  max-width: 320px;
+  display: flex;
+  flex-direction: column;
+  padding: var(--ap-space-1);
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--ap-radius-control);
+  background: var(--aork-surface);
+  box-shadow: var(--aork-menu-shadow);
+}
+
+/* details 的对齐类挂在根上；两个修饰类分别钉住左右 */
+.logMenu.logMenuEnd .logMenuContent {
+  right: 0;
+}
+
+.logMenu.logMenuStart .logMenuContent {
+  left: 0;
+}
+
+/* 安静小钮（状态码筛选 / 列菜单）：28px、未选次要色、选中浅底 + 主文字 */
+.logQuietButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--aork-text-secondary);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.logQuietButton:hover,
+.logQuietButton[data-active] {
+  background: var(--aork-code);
+  color: var(--aork-text);
+}
+
+.logQuietButton[data-active] {
+  font-weight: 500;
+}
+
+/* 筛选行的描边触发钮（时间范围 / 供应商-模型；32px 高、surface 底 + border-strong） */
+.logOutlineButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--aork-radius-sm);
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.logOutlineButton:hover {
+  background: var(--aork-hover);
+}
+
+.logOutlineLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 菜单项（30px 高、勾选图标 + 计数在右） */
+.logMenuItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--aork-text);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  text-align: left;
+  cursor: pointer;
+}
+
+.logMenuItem:hover {
+  background: var(--aork-hover);
+}
+
+.logMenuMeta {
+  margin-left: auto;
+  padding-left: 12px;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--aork-text-tertiary);
+  white-space: nowrap;
+}
+
+.logMenuSeparator {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--aork-border);
+}
+
+.logCascadeScroll {
+  display: flex;
+  flex-direction: column;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.logCascadeToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--aork-text-tertiary);
+  cursor: pointer;
+}
+
+.logCascadeToggle:hover {
+  background: var(--aork-hover);
+  color: var(--aork-text);
+}
+
+/* 应用分段组（request-log-app-filter）：轨道 32px、1px border-strong、surface 底、内衬 2px */
+.appSegmented {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--aork-border-strong);
+  background: var(--aork-surface);
+}
+
+.appSegmentChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--aork-text-secondary);
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.appSegmentChip:hover {
+  color: var(--aork-text);
+}
+
+.appSegmentChip[aria-pressed='true'] {
+  background: var(--aork-code);
+  color: var(--aork-text);
+  font-weight: 600;
+}
+
+.appSegmentIcon {
+  width: 30px;
+  justify-content: center;
+  padding: 0;
+}
+
+/* 表格（border-separate；表头 36px 浅底 12px；行高 40；一律左对齐；按内容取宽横向滚动） */
+.logScroller {
+  width: 100%;
+  overflow-x: auto;
+  /* 宽表超出面板左右边时圆角内收（面板自身不裁剪，见 .logPanel 注释） */
+  border-radius: var(--aork-radius-md);
+}
+
+.logTable {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  font-variant-numeric: tabular-nums;
+}
+
+.logHeadRow {
+  height: 36px;
+}
+
+.logTh {
+  position: static;
+  height: 36px;
+  padding: 0 8px;
+  background: var(--aork-code);
+  border-bottom: 1px solid var(--aork-border);
+  color: var(--aork-text-secondary);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.logTh:first-child {
+  padding-left: 16px;
+}
+
+.logTh:last-child {
+  padding-right: 16px;
+}
+
+.logRow {
+  height: 40px;
+}
+
+.logRow:last-child .logTd {
+  border-bottom: none;
+}
+
+.logRowInteractive {
+  cursor: pointer;
+}
+
+.logTd {
+  height: 40px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--aork-border);
+  color: var(--aork-text);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.logTd:first-child {
+  padding-left: 16px;
+}
+
+.logTd:last-child {
+  padding-right: 16px;
+}
+
+/* 行悬停整行浅底（固定列同步变色：底色画在格子上） */
+.logRowInteractive:hover .logTd {
+  background: var(--aork-hover);
+}
+
+/* 列组换组处的左间距（组内 8+8=16px、换组 32px；首尾 16px 不变） */
+.logGroupGap {
+  padding-left: 32px;
+}
+
+.logGroupGap:first-child {
+  padding-left: 16px;
+}
+
+/* 固定列（request-log-pinned-columns）：贴左、独立底色、滚过后右缘分隔线 + 淡阴影 */
+.logPinHead,
+.logPinBody {
+  position: sticky;
+  z-index: 1;
+}
+
+.logPinHead {
+  background: var(--aork-code);
+}
+
+.logPinBody {
+  background: var(--aork-surface);
+  transition: background-color var(--aork-duration-fast) var(--ap-ease);
+}
+
+.logRowInteractive:hover .logPinBody {
+  background: var(--aork-hover);
+}
+
+.logPinEdge {
+  box-shadow: inset -1px 0 0 var(--aork-border), 8px 0 8px -8px rgba(0, 0, 0, 0.14);
+}
+
+/* 单元格内零件 */
+.logTimeButton {
+  border: 0;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+
+.logTimeButton:focus-visible {
+  outline: 2px solid var(--aork-focus-ring);
+  outline-offset: 1px;
+}
+
+.logAppCell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.logSrOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.logMono {
+  font-family: var(--aork-font-code);
+  font-size: var(--aork-fs-caption);
+}
+
+.logMuted {
+  color: var(--aork-text-tertiary);
+}
+
+.logUnit {
+  margin-left: 2px;
+  font-size: var(--aork-fs-badge);
+  line-height: var(--aork-lh-badge);
+  font-weight: 400;
+  color: var(--aork-text-tertiary);
+}
+
+.logStatusBadge {
+  border-radius: 4px;
+  background: var(--aork-danger-soft);
+  padding: 0 4px;
+  font-size: var(--aork-fs-badge);
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: var(--aork-danger-text);
+}
+
+/* 表头「?」说明 */
+.logHelpAnchor {
+  position: relative;
+  display: inline-flex;
+  margin-left: 2px;
+}
+
+.logHelpButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 0;
+  padding: 0;
+  border-radius: var(--ap-radius-full);
+  background: transparent;
+  color: var(--aork-text-caption);
+  cursor: help;
+}
+
+.logHelpButton:hover,
+.logHelpButton:focus-visible {
+  color: var(--aork-text-secondary);
+}
+
+.logHelpCard {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: var(--ap-z-dropdown);
+  width: max-content;
+  max-width: 260px;
+  padding: 8px 10px;
+  border: 1px solid var(--aork-border-strong);
+  border-radius: var(--ap-radius-control);
+  background: var(--aork-surface);
+  box-shadow: var(--aork-shadow-md);
+  color: var(--aork-text-secondary);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  font-weight: 400;
+  text-align: left;
+  white-space: normal;
+}
+
+.logHelpTitle {
+  display: block;
+  margin-bottom: 2px;
+  font-weight: 600;
+  color: var(--aork-text);
+}
+
+/* 空状态（表体一行合并单元格「暂无数据」）与骨架 */
+.logEmpty {
+  padding: 40px 16px;
+  text-align: center;
+  font-size: var(--aork-fs-body);
+  color: var(--aork-text-tertiary);
+}
+
+.logSkeleton {
+  height: 240px;
+  border-radius: var(--aork-radius-md);
+  background: var(--aork-code);
+  animation: logPulse 1.5s ease-in-out infinite;
+}
+
+@keyframes logPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+/* 翻页条（44px 浅底；左右内边距 16；底角自圆角收口——面板不裁剪，见 .logPanel 注释） */
+.logPagination {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 16px;
+  border-top: 1px solid var(--aork-border);
+  background: var(--aork-code);
+  border-radius: 0 0 var(--aork-radius-md) var(--aork-radius-md);
+  color: var(--aork-text-tertiary);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+}
+
+.logPageSizeSelect {
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--aork-border-strong);
+  border-radius: 6px;
+  background: var(--aork-surface);
+  color: var(--aork-text-secondary);
+  font-size: var(--aork-fs-caption);
+  cursor: pointer;
+}
+
+.logPageNav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--aork-text-secondary);
+  cursor: pointer;
+}
+
+.logPageNav:hover:not(:disabled) {
+  background: var(--aork-hover);
+  color: var(--aork-text);
+}
+
+.logPageNav:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.logPageText {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+  color: var(--aork-text-secondary);
+}
+
+.logPageInput {
+  width: 40px;
+  height: 24px;
+  border: 1px solid var(--aork-border-strong);
+  border-radius: 4px;
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  font-size: var(--aork-fs-caption);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.logPageInput:focus {
+  outline: none;
+  border-color: var(--aork-focus-ring);
+}
+
+/* 关闭日志开关时的提示行（面板下方一行安静提示，不再压在表格上方） */
+.logLoggingHint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-tertiary);
+}
+
+/* 整段空状态（usage-page-empty-state 的 aork 等价：只有标题 + 说明） */
+.logEmptyState {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 48px 16px;
+  border: 1px dashed var(--aork-border);
+  border-radius: var(--aork-radius-md);
+  text-align: center;
+}
+
+.logEmptyTitle {
+  margin: 0;
+  font-size: var(--aork-fs-section);
+  line-height: var(--aork-lh-section);
+  color: var(--aork-text);
+}
+
+.logEmptyBody {
+  margin: 0;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text-secondary);
+}
+
+/* ── 请求详情抽屉（分节标题 + 1px 边框卡；行高 32、左标签右值右对齐） ── */
+
+.detailSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.detailSectionTitle {
+  margin: 0;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  font-weight: 600;
+  color: var(--aork-text);
+}
+
+.detailCard {
+  margin: 0;
+  border: 1px solid var(--aork-border);
+  border-radius: var(--aork-radius-md);
+  padding: 6px 0;
+}
+
+.detailRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+  padding: 4px 14px;
+}
+
+.detailLabel {
+  flex: none;
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  color: var(--aork-text-secondary);
+}
+
+.detailValue {
+  margin: 0;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--aork-text);
+}
+
+.detailValueMono {
+  font-family: var(--aork-font-code);
+  font-size: var(--aork-fs-caption);
+}
+
+.detailValueStrong {
+  font-weight: 600;
+}
+
+.detailValueMuted {
+  color: var(--aork-text-tertiary);
+}
+
+.detailRowTotal {
+  margin-top: 6px;
+  border-top: 1px solid var(--aork-border);
+  padding-top: 10px;
+}
+
+/* 行尾复制钮（24px） */
+.detailCopyButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--aork-text-secondary);
+  cursor: pointer;
+}
+
+.detailCopyButton:hover {
+  background: var(--aork-hover);
+  color: var(--aork-text);
+}
+
+/* 错误信息文本块（红色标题 + 等宽、保留换行、淡红底、可选中） */
+.detailError {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--aork-radius-md);
+  background: var(--aork-danger-soft);
+  color: var(--aork-text);
+  font-family: var(--aork-font-code);
+  font-size: var(--aork-fs-caption);
+  line-height: var(--aork-lh-caption);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* 「用量设置」抽屉的数据来源只读行（整行可点 → 跳本地路由节） */
+.logSettingsRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  padding: 12px 14px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--aork-duration-fast) var(--ap-ease);
+}
+
+.logSettingsRow:hover {
+  background: var(--aork-hover);
+}
+
+.logSettingsRowLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  font-weight: 500;
+  color: var(--aork-text);
+}
+
+.logSettingsRowTrailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  color: var(--aork-text-tertiary);
+}
+
+.logSettingsRowState {
+  font-size: var(--aork-fs-body);
+  line-height: var(--aork-lh-body);
+  color: var(--aork-text-secondary);
 }

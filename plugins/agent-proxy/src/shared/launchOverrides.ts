@@ -103,6 +103,8 @@ export interface LaunchOverridesInput {
   /** 本地代理引擎监听端口；undefined = 引擎未监听。 */
   listenPort?: number;
   bindingId: string;
+  /** 写给客户端的代理主机（proxy-client-host；cc-switch clientHost 语义：空 = 回环推导）。 */
+  clientHost?: string;
   /** 已解密的 API Key（api-key 档案直连态使用）；route 态不需要。 */
   apiKey?: string;
 }
@@ -120,7 +122,7 @@ export interface LaunchOverridesInput {
 export function resolveLaunchOverridesForBinding(
   input: LaunchOverridesInput,
 ): Record<string, string> {
-  const { agent, authentication, binding, listenPort, bindingId } = input;
+  const { agent, authentication, binding, listenPort, bindingId, clientHost } = input;
   // 非 api-key 档案：自身登录态，任何绑定都不生效。
   if (authentication !== "api-key") return {};
 
@@ -134,16 +136,16 @@ export function resolveLaunchOverridesForBinding(
     }
     const overrides: Record<string, string> = {};
     if (agent === "claude") {
-      overrides.ANTHROPIC_BASE_URL = proxyRouteUrl(listenPort, bindingId, "claude");
+      overrides.ANTHROPIC_BASE_URL = proxyRouteUrl(listenPort, bindingId, "claude", clientHost);
       // 占位符只落 AUTH_TOKEN（claude.rs:1107-1129）：绝不写 ANTHROPIC_API_KEY——
       // Claude Code 把该键视为用户自定义 API key（弹确认框/警告）。上游跳用哪种
       // 认证头由引擎按行内凭据注入，与占位符键名无关。
       overrides.ANTHROPIC_AUTH_TOKEN = PROXY_AUTH_PLACEHOLDER;
     } else if (agent === "codex") {
-      overrides.OPENAI_BASE_URL = proxyRouteUrl(listenPort, bindingId, "codex");
+      overrides.OPENAI_BASE_URL = proxyRouteUrl(listenPort, bindingId, "codex", clientHost);
       overrides.OPENAI_API_KEY = PROXY_AUTH_PLACEHOLDER;
     } else {
-      overrides.GOOGLE_GEMINI_BASE_URL = proxyRouteUrl(listenPort, bindingId, "gemini");
+      overrides.GOOGLE_GEMINI_BASE_URL = proxyRouteUrl(listenPort, bindingId, "gemini", clientHost);
       overrides.GEMINI_API_KEY = PROXY_AUTH_PLACEHOLDER;
     }
     // 路由态的模型名随请求进入代理后做映射，注入键仍来自队列头供应商（如有）。

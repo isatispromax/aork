@@ -1,9 +1,11 @@
 /**
  * 供应商卡片列表（源：/home/isatis/gh/cc-switch/src/components/providers/ProviderList.tsx
  * 裁剪移植）：⌘F 搜索（名称/备注/官网/请求地址）+ 分区渲染 + @dnd-kit 拖拽排序 + 空状态。
- * TanStack → useDragSort 内的 runtime.command；列表自己管搜索开关（宿主页头搜索槽二期）。
+ * TanStack → useDragSort 内的 runtime.command；搜索框经 searchSlot portal 到页面层模式行的
+ * 槽位（cc searchSlot 同缝），开关由页头按钮与 ⌘F 共用（页面层 searchOpen 下发）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { DndContext, closestCenter, type Modifier } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import type { UiRuntime } from '@aork/sdk/client';
@@ -14,6 +16,7 @@ import {
   buildSwitchSections,
   joinClasses,
   isTextEditableTarget,
+  HelpTip,
   type CardPresentation,
   type ProviderSection,
   type SwitchModeInput,
@@ -42,9 +45,12 @@ export interface ProviderListProps {
   /** 搜索面板开关由页头按钮控制时传入；不传则列表自己管（只能 ⌘F 打开）。 */
   searchOpen?: boolean | undefined;
   onSearchOpenChange?: ((open: boolean) => void) | undefined;
+  /** 模式行右端的搜索槽挂载点（页面层下发）：搜索框 portal 到那里（cc searchSlot 同缝）。
+   * 不传时搜索框不渲染（只能 ⌘F 聚焦已打开的输入框）。 */
+  searchSlot?: HTMLDivElement | null | undefined;
 }
 
-export function ProviderList({ agent, providers, runtime, onEdit, onDelete, onDuplicate, onCreate, switchMode, isLoading = false, searchOpen, onSearchOpenChange }: ProviderListProps): ReactNode {
+export function ProviderList({ agent, providers, runtime, onEdit, onDelete, onDuplicate, onCreate, switchMode, isLoading = false, searchOpen, onSearchOpenChange, searchSlot }: ProviderListProps): ReactNode {
   const { checkProvider, isChecking } = useStreamCheck(agent, runtime);
   const providersById = useMemo(() => Object.fromEntries(providers.map(provider => [provider.id, provider])), [providers]);
   const { sortedProviders, sensors, handleDragEnd } = useDragSort(providersById, agent, runtime);
@@ -53,6 +59,16 @@ export function ProviderList({ agent, providers, runtime, onEdit, onDelete, onDu
   const [innerSearchOpen, setInnerSearchOpen] = useState(false);
   const isSearchOpen = searchOpen ?? innerSearchOpen;
   const setIsSearchOpen = onSearchOpenChange ?? setInnerSearchOpen;
+  // 搜索框退场动画的渲染锁：关闭后先播 150ms 反向再卸载（hooks 保持在早退分支之前）。
+  const [renderSearch, setRenderSearch] = useState(isSearchOpen);
+  useEffect(() => {
+    if (isSearchOpen) {
+      setRenderSearch(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setRenderSearch(false), 160);
+    return () => window.clearTimeout(timer);
+  }, [isSearchOpen]);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const focusSearch = useCallback(() => {
     const input = searchInputRef.current;
@@ -164,53 +180,52 @@ export function ProviderList({ agent, providers, runtime, onEdit, onDelete, onDu
     />
   );
 
-  const searching = searchKeyword.length > 0;
+  // 搜索框（cc ProviderList searchField）：portal 到页面层模式行的槽位；打开 150ms 淡入
+  // 右移 8px，关闭反向（减弱动效时关）；关闭后保留搜索词但不过滤。
+  const searchField = (
+    <div className={joinClasses(styles.searchField, !isSearchOpen && styles.searchFieldClosing)}>
+      <svg className={styles.searchGlyph} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7" />
+        <path d="m20 20-3.5-3.5" />
+      </svg>
+      <input
+        ref={searchInputRef}
+        value={searchTerm}
+        onChange={event => setSearchTerm(event.target.value)}
+        placeholder="按名称/备注/网址搜索供应商..."
+        aria-label="搜索供应商"
+        title="根据名称、备注、官网和请求地址匹配结果。 按 Esc 关闭"
+        className={joinClasses(styles.textInput, styles.searchInput)}
+      />
+      {searchTerm && (
+        <button type="button" className={styles.searchClear} onClick={() => setSearchTerm('')}>
+          清除
+        </button>
+      )}
+      <button type="button" className={styles.searchClose} onClick={() => setIsSearchOpen(false)} aria-label="关闭供应商搜索">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+  );
 
+  // 关闭反向动画：isSearchOpen=false 后先播 150ms 退场再卸载（减弱动效时 CSS 直接关）。
   return (
     <div className={styles.listRoot}>
-      <div className={styles.searchRow}>
-        <div className={styles.searchSlot}>
-          {isSearchOpen && (
-            <div className={styles.searchField}>
-              <svg className={styles.searchGlyph} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-                <circle cx="11" cy="11" r="7" />
-                <path d="m20 20-3.5-3.5" />
-              </svg>
-              <input
-                ref={searchInputRef}
-                value={searchTerm}
-                onChange={event => setSearchTerm(event.target.value)}
-                placeholder="搜索名称、备注、官网或接口地址…"
-                aria-label="搜索供应商"
-                title="匹配供应商名称、备注、官网与请求地址。按 Esc 关闭。"
-                className={joinClasses(styles.textInput, styles.searchInput)}
-              />
-              {searchTerm && (
-                <button type="button" className={styles.searchClear} onClick={() => setSearchTerm('')}>
-                  清除
-                </button>
-              )}
-              <button type="button" className={styles.iconButton} onClick={() => setIsSearchOpen(false)} aria-label="关闭搜索">
-                ×
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
+      {searchSlot && renderSearch && createPortal(searchField, searchSlot)}
 
       {filteredProviders.length === 0 ? (
-        <div className={styles.noSearchResults}>没有匹配「{searchTerm.trim()}」的供应商。</div>
+        <div className={styles.noSearchResults}>没有符合搜索条件的供应商。</div>
       ) : (
         <DndContext sensors={sensors} modifiers={verticalDragModifiers} collisionDetection={closestCenter} onDragEnd={event => void handleDragEnd(event)}>
           {sections.map((section, index) => (
             <section key={section.key} className={styles.listSection}>
               {section.title && (
                 <div className={styles.sectionHeader}>
-                  <h2 className={styles.sectionTitle}>{section.title}</h2>
+                  <h2 className={styles.listSectionTitle}>{section.title}</h2>
                   {section.help && (
-                    <span className={styles.helpTip} title={section.help.body} tabIndex={0} role="note">
-                      ?
-                    </span>
+                    <HelpTip title={section.help.title}>{section.help.body}</HelpTip>
                   )}
                 </div>
               )}

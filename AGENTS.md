@@ -15,3 +15,7 @@ This repo uses a single-context layout. See `docs/agents/domain.md`.
 ### CodeGraph
 
 Use the codegraph index for symbol lookup and impact analysis before grepping. See `docs/agents/codegraph.md`.
+
+### Agent proxy ↔ cc-switch
+
+`plugins/agent-proxy` ports cc-switch's provider UI and local proxy engine. Before aligning or extending it, read `docs/agent-proxy-cc-switch.md`.

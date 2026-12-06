@@ -21,21 +21,25 @@ export interface StreamCheckResult {
   errorKind?: string;
 }
 
-/** 按连不上的原因挑一句能照着做的提示；认不出原因时退回通用提示。 */
+/**
+ * 按连不上的原因挑一句能照着做的提示；认不出原因时退回通用提示。
+ * 五类文案 + 兜底句照抄 cc-switch zh.json streamCheck.hint.* / streamCheck.unreachableHint
+ * （blocked 里的产品名按 aork 语境把「CC Switch」改写为「本应用」）。
+ */
 function unreachableHint(kind?: string): string {
   switch (kind) {
     case 'blocked':
-      return '连接被拦截：检查是否有防火墙或安全软件拦截了该地址。';
+      return '系统拒绝了这次连接，通常是防火墙或安全软件拦截了本应用。请在防火墙里允许本应用联网，连接局域网地址也需要放行。';
     case 'refused':
-      return '连接被拒绝：确认供应商服务正在运行、端口没有填错。';
+      return '地址可以到达，但这个端口上没有服务在运行。请确认服务已经启动、端口填写正确。';
     case 'timeout':
-      return '连接超时：网络可能较慢或该地址被限流，稍后重试。';
+      return '连接超时。请检查网络和地址是否正确；也可能是防火墙或安全软件拦截了连接但没有回应。';
     case 'dns':
-      return '域名解析失败：检查地址拼写，或当前网络无法访问该域名。';
+      return '域名解析失败。请检查地址里的域名有没有写错，或者网络、DNS 是否正常。';
     case 'tls':
-      return 'TLS 握手失败：证书无效或该端点不支持 HTTPS。';
+      return 'HTTPS 连接失败（证书或握手出错）。请检查地址该用 http 还是 https，以及服务端证书是否有效。';
     default:
-      return '无法建立连接：检查请求地址、网络与代理设置后重试。';
+      return '无法建立连接（DNS / 连接 / TLS / 超时）。请检查 base_url 与网络。';
   }
 }
 

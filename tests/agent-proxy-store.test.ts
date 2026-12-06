@@ -4,7 +4,9 @@ import { AorkError } from '@aork/sdk';
 import type { ServerPluginContext, SyncTransaction } from '@aork/sdk/server';
 import { bindingIdFor, PROXY_AUTH_PLACEHOLDER, PROXY_ENGINE_SETTINGS_DEFAULTS, proxyRoutePrefix, proxyRouteUrl } from '../plugins/agent-proxy/src/contracts.js';
 import { AGENT_PROXY_NAMESPACE, defaultProxySettings, persistence } from '../plugins/agent-proxy/src/persistence/repository.js';
+import { providerNeedsRouting } from '../plugins/agent-proxy/src/shared/providerCapabilities.js';
 import { createAgentProxyStore, type AgentProxyStore } from '../plugins/agent-proxy/src/server/store.js';
+import { providerModelFetchApiFormat } from '../plugins/agent-proxy/src/server/modelFetch.js';
 import { bindingIdForSync, createOverrides } from '../plugins/agent-proxy/src/server/overrides.js';
 import type { Provider } from '../plugins/agent-proxy/src/shared/types.js';
 
@@ -21,7 +23,9 @@ interface TestHarness {
 
 function createHarness(): TestHarness {
   const db = new DatabaseSync(':memory:');
-  for (const statement of persistence.migrations[0]!.statements) db.exec(statement);
+  for (const migration of persistence.migrations) {
+    for (const statement of migration.statements) db.exec(statement);
+  }
   const cache = new Map<string, StatementSync>();
   const statementOf = (name: string): StatementSync => {
     const existing = cache.get(name);
@@ -210,6 +214,111 @@ describe('agent-proxy 持久化 repository（node:sqlite 内存库）', () => {
     const truncated = store.logs.appendLog({ ...base, requestId: 'r2', errorMessage: 'x'.repeat(5000) });
     expect(truncated.errorMessage).toHaveLength(4096);
   });
+
+  it('请求日志筛选查询：占位符与参数个数一一对应，provider / model 各匹配两列，分页与 total 同一筛选', () => {
+    const { store } = createHarness();
+    const base = { agent: 'claude' as const, model: 'glm-5.3', statusCode: 200, isStreaming: false };
+    store.logs.appendLog({ ...base, requestId: 'r1', providerId: 'p1', providerName: '智谱' }, {});
+    store.logs.appendLog({ ...base, requestId: 'r2', providerId: 'p1', model: 'glm-5.3-air' }, {});
+    store.logs.appendLog({ ...base, requestId: 'r3', providerId: 'p2', outboundModel: 'glm-5.3' }, {});
+    const all: { agent: string | null; provider: string | null; model: string | null; statusCode: number | null; start: number | null; end: number | null } = { agent: null, provider: null, model: null, statusCode: null, start: null, end: null };
+    const ids = (filter: typeof all, limit = 20, offset = 0) => store.repository.requestLogsQuery({ ...filter, limit, offset }).map(log => log.requestId).sort();
+    expect(ids(all)).toEqual(['r1', 'r2', 'r3']);
+    expect(store.repository.requestLogsQueryCount(all)).toBe(3);
+    // model 同时匹配 model 与出站 model。
+    expect(ids({ ...all, model: 'glm-5.3' })).toEqual(['r1', 'r3']);
+    expect(store.repository.requestLogsQueryCount({ ...all, model: 'glm-5.3' })).toBe(2);
+    // provider 同时匹配显示名与 id。
+    expect(ids({ ...all, provider: '智谱' })).toEqual(['r1']);
+    expect(store.repository.requestLogsQueryCount({ ...all, provider: 'p1' })).toBe(2);
+    // 分页：每页 2 条，两页拼起来是全量。
+    expect(ids(all, 2, 0)).toHaveLength(2);
+    expect([...ids(all, 2, 0), ...ids(all, 2, 2)].sort()).toEqual(['r1', 'r2', 'r3']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 两枚指针（binding-two-pointers）/ 需路由放行（direct-switch-anyway）/ 队列顺序持久化
+// ---------------------------------------------------------------------------
+
+describe('agent-proxy 绑定两枚指针与放行规则', () => {
+  it('workspace_bindings 两枚指针并存：route 写路由枚保留直连枚，provider 写直连枚保留路由枚，providerId 为生效镜像', () => {
+    const { store, tx } = createHarness();
+    const p1 = store.prepareSaveProvider('claude', claudeProvider({ id: 'p1' }));
+    const p2 = store.prepareSaveProvider('claude', claudeProvider({ id: 'p2' }));
+    store.saveProviderInTx(tx, p1);
+    store.saveProviderInTx(tx, p2);
+
+    // 直连到 p1 → 直连枚 = p1；再进入路由到 p2 → 路由枚 = p2，直连枚保留。
+    store.bindings.applyBinding(tx, store.prepareBinding({ agent: 'claude', mode: 'provider', providerId: 'p1' }));
+    store.bindings.applyBinding(tx, store.prepareBinding({ agent: 'claude', mode: 'route', providerId: 'p2' }));
+    const routing = store.repository.binding('__global__', 'claude')!;
+    expect(routing).toMatchObject({ mode: 'route', providerId: 'p2', directProviderId: 'p1', routeProviderId: 'p2' });
+
+    // 路由中回直连 p1：providerId 镜像 = p1，路由枚保留（下次开始路由预选）。
+    store.bindings.applyBinding(tx, store.prepareBinding({ agent: 'claude', mode: 'provider', providerId: 'p1' }));
+    const direct = store.repository.binding('__global__', 'claude')!;
+    expect(direct).toMatchObject({ mode: 'provider', providerId: 'p1', directProviderId: 'p1', routeProviderId: 'p2' });
+
+    // 「路由到此」只换路由枚，仍在路由模式。
+    store.bindings.applyBinding(tx, store.prepareBinding({ agent: 'claude', mode: 'route', providerId: 'p1' }));
+    expect(store.repository.binding('__global__', 'claude')!).toMatchObject({ mode: 'route', providerId: 'p1', routeProviderId: 'p1' });
+
+    // 全局读投影带两枚。
+    expect(store.bindings.globalBinding('claude')).toMatchObject({ mode: 'route', directProviderId: 'p1', routeProviderId: 'p1' });
+  });
+
+  it('路由模式下直连那家与路由目标都被引用时删除被拒（删除保护查两枚指针）', () => {
+    const { store, tx } = createHarness();
+    for (const id of ['p1', 'p2']) store.saveProviderInTx(tx, store.prepareSaveProvider('claude', claudeProvider({ id })));
+    store.bindings.applyBinding(tx, store.prepareBinding({ agent: 'claude', mode: 'provider', providerId: 'p1' }));
+    store.bindings.applyBinding(tx, store.prepareBinding({ agent: 'claude', mode: 'route', providerId: 'p2' }));
+
+    // p1 不在生效镜像列（镜像 = p2），但它是直连那家 → 删除仍被拒。
+    try {
+      store.prepareDeleteProvider('p1');
+      throw new Error('expected PROVIDER_IN_USE');
+    } catch (error) {
+      expect(error).toBeInstanceOf(AorkError);
+      expect((error as AorkError).code).toBe('PROVIDER_IN_USE');
+    }
+    // p2 是生效路由目标 → 删除被拒。
+    try {
+      store.prepareDeleteProvider('p2');
+      throw new Error('expected PROVIDER_IN_USE');
+    } catch (error) {
+      expect((error as AorkError).code).toBe('PROVIDER_IN_USE');
+    }
+  });
+
+  it('需路由的供应商直连绑定照常保存（direct-switch-anyway：只警告不拦截 409）', () => {
+    const { store, tx } = createHarness();
+    // apiFormat=openai_chat 的 claude 供应商必须经路由转换（providerNeedsRouting）。
+    const needsRoute = claudeProvider({ id: 'p1', meta: { apiFormat: 'openai_chat' } });
+    store.saveProviderInTx(tx, store.prepareSaveProvider('claude', needsRoute));
+    expect(providerNeedsRouting('claude', store.provider('p1')!.provider)).toBe(true);
+
+    const prepared = store.prepareBinding({ agent: 'claude', mode: 'provider', providerId: 'p1' });
+    store.bindings.applyBinding(tx, prepared);
+    expect(store.repository.binding('__global__', 'claude')).toMatchObject({ mode: 'provider', providerId: 'p1' });
+  });
+
+  it('setFailoverQueue 按新顺序写回成员 sortIndex（上移/下移后顺序持久化），非成员不动', () => {
+    const { store, tx } = createHarness();
+    const providers = ['p1', 'p2', 'p3'].map((id, index) => claudeProvider({ id, sortIndex: index, inFailoverQueue: true }));
+    for (const provider of providers) store.saveProviderInTx(tx, store.prepareSaveProvider('claude', provider));
+    // 队列外供应商（sortIndex 3）不得被队列重排波及。
+    store.saveProviderInTx(tx, store.prepareSaveProvider('claude', claudeProvider({ id: 'p4', sortIndex: 3 })));
+
+    // p1 上移到第一位后的新顺序 = [p1, p3, p2]（p3 上移一位、p2 下移一位）。
+    store.setFailoverQueueInTx(tx, store.prepareSetFailoverQueue('claude', ['p1', 'p3', 'p2']));
+    expect(store.provider('p1')!.provider.sortIndex).toBe(0);
+    expect(store.provider('p3')!.provider.sortIndex).toBe(1);
+    expect(store.provider('p2')!.provider.sortIndex).toBe(2);
+    expect(store.provider('p4')!.provider.sortIndex).toBe(3);
+    // 候选链顺序（failoverQueue 按 sortIndex）与写入顺序一致。
+    expect(store.failoverQueue('claude').map(provider => provider.id)).toEqual(['p1', 'p3', 'p2']);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -361,5 +470,28 @@ describe('LAUNCH_OVERRIDES 项目级代理绑定端到端', () => {
       expect((error as AorkError).code).toBe('AGENT_PROXY_UNAVAILABLE');
       expect((error as AorkError).status).toBe(503);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// providerId 拉模型分支的 apiFormat 透传/覆写通道（store fetchModels → modelFetch）
+// ---------------------------------------------------------------------------
+
+describe('providerModelFetchApiFormat：拉模型接口格式派生', () => {
+  it('覆写优先透传；claude 映射 gemini_native；gemini 固定 google-generative-ai；codex 按 meta', () => {
+    const claudeGeminiNative = claudeProvider({ meta: { apiFormat: 'gemini_native' } });
+    // 载荷 apiFormat 的透传/覆写通道：任何 Agent 都原样生效。
+    expect(providerModelFetchApiFormat('claude', claudeGeminiNative, 'openai_chat')).toBe('openai_chat');
+    expect(providerModelFetchApiFormat('gemini', { meta: {} }, 'openai_chat')).toBe('openai_chat');
+    // claude 卡片：gemini_native → google-generative-ai（model-fetch.ts claudeModelFetchApiFormat），
+    // 其余格式不映射（沿用默认 Bearer + /v1/models）。
+    expect(providerModelFetchApiFormat('claude', claudeGeminiNative)).toBe('google-generative-ai');
+    expect(providerModelFetchApiFormat('claude', claudeProvider())).toBeUndefined();
+    // gemini 固定 google-generative-ai：Gemini CLI 只说原生协议（v1beta + x-goog-api-key，
+    // cc-switch GeminiFormFields.tsx:99-107 #8546），缺省 Bearer 形态官方 401、网关回 0 条。
+    expect(providerModelFetchApiFormat('gemini', { meta: {} })).toBe('google-generative-ai');
+    // codex 按供应商 meta.apiFormat，缺省 undefined（Responses 原生直连形态）。
+    expect(providerModelFetchApiFormat('codex', { meta: { apiFormat: 'openai_chat' } })).toBe('openai_chat');
+    expect(providerModelFetchApiFormat('codex', { meta: {} })).toBeUndefined();
   });
 });

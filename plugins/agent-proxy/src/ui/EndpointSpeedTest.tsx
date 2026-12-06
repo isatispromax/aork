@@ -2,14 +2,17 @@
  * 多端点测速全屏面板（源：/home/isatis/gh/cc-switch/src/components/providers/forms/
  * EndpointSpeedTest.tsx 移植）：候选列表 + 自定义端点增删 + 一键测速 + 自动选最快。
  * vscodeApi.testApiEndpoints → runtime.command(AGENT_PROXY.commands.speedtestEndpoints)；
- * 编辑模式的端点落库走 saveProvider 的 meta.custom_endpoints（面板内只回传草稿）。
+ * 端点落库：编辑模式按「打开时的自定义端点集合」与当前集合做差量，经 durable 命令
+ * updateCustomEndpoints 落库（cc add/removeCustomEndpoint 语义），保存中禁用按钮；
+ * 新建模式把 isCustom 草稿回传给表单，随供应商创建一起入库。
+ * 面板每次打开（visible false→true）按 initialEndpoints 重建列表（cc 条件挂载语义）。
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { UiRuntime } from '@aork/sdk/client';
 import type { AgentId } from '../contracts.js';
 import { AGENT_PROXY } from '../contracts.js';
 import type { EndpointCandidate } from '../shared/types.js';
-import { FullScreenPanel, joinClasses } from './shared.js';
+import { FullScreenPanel, joinClasses, Spinner, Switch } from './shared.js';
 import styles from './proxy.module.css';
 
 // 端点测速超时配置（秒）；服务端另行钳制 2-30s（speedtest.rs:8-10 语义）
@@ -39,6 +42,9 @@ export interface EndpointSpeedTestProps {
   onAutoSelectChange: (checked: boolean) => void;
   /** 新建模式：当自定义端点列表变化时回传（仅包含 isCustom 的条目）。 */
   onCustomEndpointsChange?: ((urls: string[]) => void) | undefined;
+  /** 编辑模式：差量保存成功后回传增删（表单同步自己的端点基线，避免随后的表单保存
+   * 把面板刚落库的端点覆盖回打开时的旧集合）。 */
+  onCustomEndpointsDiff?: ((added: readonly string[], removed: readonly string[]) => void) | undefined;
 }
 
 interface EndpointEntry extends EndpointCandidate {
@@ -72,18 +78,41 @@ const buildInitialEntries = (candidates: EndpointCandidate[], selected: string):
   return Array.from(map.values());
 };
 
-export function EndpointSpeedTest({ agent, runtime, providerId, value, onChange, initialEndpoints, visible = true, onClose, autoSelect, onAutoSelectChange, onCustomEndpointsChange }: EndpointSpeedTestProps): ReactNode {
+export function EndpointSpeedTest({ agent, runtime, providerId, value, onChange, initialEndpoints, visible = true, onClose, autoSelect, onAutoSelectChange, onCustomEndpointsChange, onCustomEndpointsDiff }: EndpointSpeedTestProps): ReactNode {
   const [entries, setEntries] = useState<EndpointEntry[]>(() => buildInitialEntries(initialEndpoints, value));
   const [customUrl, setCustomUrl] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
   const [isTesting, setIsTesting] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
+
+  // 编辑模式：打开时记录初始自定义端点集合，保存按差量落库（cc initialCustomUrls 同语义）
+  const [initialCustomUrls, setInitialCustomUrls] = useState<ReadonlySet<string>>(new Set());
 
   const normalizedSelected = normalizeEndpointUrl(value);
   const hasEndpoints = entries.length > 0;
   const isEditMode = Boolean(providerId);
 
-  // 新建模式：将自定义端点变化透传给父组件（仅限 isCustom）；编辑模式由保存统一处理
+  // 每次打开（visible false→true）按当时的 initialEndpoints 重建列表并重记基线
+  // （cc `isEndpointModalOpen && <EndpointSpeedTest>` 条件挂载的等价实现）。
+  const everOpenedRef = useRef(false);
+  useEffect(() => {
+    if (!visible) {
+      everOpenedRef.current = false;
+      return;
+    }
+    if (everOpenedRef.current) return;
+    everOpenedRef.current = true;
+    const next = buildInitialEntries(initialEndpoints, value);
+    setEntries(next);
+    setInitialCustomUrls(new Set(next.filter(entry => entry.isCustom).map(entry => entry.url)));
+    setAddError(null);
+    setLastError(null);
+    setCustomUrl('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在打开瞬间按当时 props 重建一次
+  }, [visible]);
+
+  // 新建模式：将自定义端点变化透传给父组件（仅限 isCustom）；编辑模式走保存差量
   useEffect(() => {
     if (!onCustomEndpointsChange || isEditMode) return;
     const customUrls = Array.from(new Set(entries.filter(entry => entry.isCustom).map(entry => (entry.url ? normalizeEndpointUrl(entry.url) : '')).filter(Boolean)));
@@ -173,7 +202,7 @@ export function EndpointSpeedTest({ agent, runtime, providerId, value, onChange,
       setEntries(previous =>
         previous.map(entry => {
           const match = resultMap.get(entry.url);
-          if (!match) return { ...entry, latency: null, status: null, error: '没有返回结果' };
+          if (!match) return { ...entry, latency: null, status: null, error: '未返回结果' };
           return {
             ...entry,
             latency: typeof match.latency === 'number' ? Math.round(match.latency) : null,
@@ -202,32 +231,72 @@ export function EndpointSpeedTest({ agent, runtime, providerId, value, onChange,
     [normalizedSelected, onChange],
   );
 
+  /** 保存（cc EndpointSpeedTest:404-453）：编辑模式按差量落库自定义端点，保存中
+   * 禁用按钮；新建模式没有 providerId 可写，直接关面板（草稿随供应商创建入库）。 */
+  const handleSave = useCallback(async () => {
+    if (isEditMode && providerId) {
+      setIsSaving(true);
+      setLastError(null);
+      try {
+        const currentCustomUrls = new Set(entries.filter(entry => entry.isCustom).map(entry => normalizeEndpointUrl(entry.url)));
+        const toAdd = [...currentCustomUrls].filter(url => !initialCustomUrls.has(url));
+        const toRemove = [...initialCustomUrls].filter(url => !currentCustomUrls.has(url));
+        if (toAdd.length > 0 || toRemove.length > 0) {
+          await runtime.command(
+            AGENT_PROXY.durableCommands.updateCustomEndpoints,
+            { agent, providerId, add: toAdd, remove: toRemove },
+            // 差量每次不同：id 不复用（durable 幂等按「同 id 同 payload」判定）
+            `agentProxy.updateCustomEndpoints:${providerId}:${crypto.randomUUID()}`,
+          );
+        }
+        setInitialCustomUrls(currentCustomUrls);
+        onCustomEndpointsDiff?.(toAdd, toRemove);
+      } catch (error) {
+        setLastError(error instanceof Error ? error.message : '保存失败，请重试');
+        return;
+      } finally {
+        setIsSaving(false);
+      }
+    }
+    onClose();
+  }, [isEditMode, providerId, entries, initialCustomUrls, agent, runtime, onClose, onCustomEndpointsDiff]);
+
   if (!visible) return null;
 
   const footer = (
     <div className={styles.fullScreenActions}>
-      <button type="button" className={joinClasses(styles.buttonPrimary, styles.buttonNeutral)} onClick={event => { event.preventDefault(); onClose(); }}>
+      <button
+        type="button"
+        className={joinClasses(styles.buttonPrimary, styles.buttonNeutral)}
+        disabled={isSaving}
+        onClick={event => {
+          event.preventDefault();
+          onClose();
+        }}
+      >
         取消
       </button>
-      <button type="button" className={styles.buttonPrimary} onClick={onClose}>
-        完成
+      <button type="button" className={styles.buttonPrimary} disabled={isSaving} onClick={() => void handleSave()}>
+        {isSaving && <Spinner size={14} label="保存中" />}
+        {isSaving ? '保存中…' : '保存'}
       </button>
     </div>
   );
 
   return (
-    <FullScreenPanel open={visible} title="请求地址测速" onClose={onClose} footer={footer}>
+    <FullScreenPanel open={visible} title="请求地址管理" onClose={onClose} footer={footer}>
       <div className={styles.speedTestPanel}>
         {/* 测速控制栏 */}
         <div className={styles.speedTestToolbar}>
           <div className={styles.speedTestCount}>{entries.length} 个端点</div>
           <div className={styles.speedTestTools}>
             <label className={styles.speedTestAutoSelect}>
-              <input type="checkbox" checked={autoSelect} onChange={event => onAutoSelectChange(event.target.checked)} className={styles.toggleInput} />
-              测速后自动选最快
+              <Switch checked={autoSelect} onCheckedChange={onAutoSelectChange} ariaLabel="自动选择" />
+              自动选择
             </label>
             <button type="button" onClick={() => void runSpeedTest()} disabled={isTesting || !hasEndpoints} className={joinClasses(styles.buttonPrimary, styles.buttonNeutral)} style={{ minWidth: 96 }}>
-              {isTesting ? '测速中…' : '开始测速'}
+              {isTesting && <Spinner size={14} label="测速中" />}
+              {isTesting ? '测速中…' : '测速'}
             </button>
           </div>
         </div>
@@ -238,7 +307,7 @@ export function EndpointSpeedTest({ agent, runtime, providerId, value, onChange,
             <input
               type="text"
               value={customUrl}
-              placeholder="https://your-api-endpoint.com"
+              placeholder="https://api.example.com"
               onChange={event => setCustomUrl(event.target.value)}
               onKeyDown={event => {
                 if (event.key === 'Enter') {
@@ -306,7 +375,7 @@ export function EndpointSpeedTest({ agent, runtime, providerId, value, onChange,
             })}
           </div>
         ) : (
-          <div className={styles.sectionEmpty}>还没有端点候选。下方输入框添加，或先在表单里填请求地址。</div>
+          <div className={styles.sectionEmpty}>暂无端点</div>
         )}
 
         {/* 错误提示 */}

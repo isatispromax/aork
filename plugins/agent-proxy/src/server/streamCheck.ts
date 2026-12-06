@@ -12,6 +12,10 @@
  * - 固定默认值：timeout 8s、超时类失败最多重试 1 次、降级阈值 6000ms（:53-64）；
  *   降级阈值沿用旧尺度，避免把 1 秒多的正常延迟误判为「较慢」（:53-58）；
  * - 仅超时/abort 类网络抖动值得重试；连接被拒、DNS 失败等立即返回（:117-121, :329-337）；
+ * - 连不上的原因分类（errorKind）对齐 proxy/error.rs:213-262：优先级 dns > blocked >
+ *   refused > timeout > tls > other；blocked = 系统拒绝发起连接（那边 io
+ *   PermissionDenied，Node 侧 EACCES/EPERM，另含 ECONNABORTED），前端据此挑
+ *   「防火墙拦截」提示（useStreamCheck 的 unreachableHint）；
  * - 复用供应商自定义 UA（meta.customUserAgent，部分网关按 UA 白名单放行，:277-282, :359-366）；
  * - 官方供应商 base_url 故意留空，无探测目标：调用方以 supportsConnectivityCheck
  *   （shared/providerCapabilities.ts，前端按钮同款谓词）拦截，此处再兜底报错（:176-183）。
@@ -24,6 +28,7 @@ import type { AgentId } from '../contracts.js';
 import type { Provider } from '../shared/types.js';
 import { extractProviderBaseUrl } from '../shared/codex/toml.js';
 import { supportsConnectivityCheck } from '../shared/providerCapabilities.js';
+import { fetchViaUpstream } from './proxy/upstream.js';
 
 export const STREAM_CHECK_CONFIG = {
   /** 单次探测超时（秒）；探测只读响应头，远小于真实请求检查的旧尺度。 */
@@ -36,8 +41,8 @@ export const STREAM_CHECK_CONFIG = {
 
 export type StreamCheckStatus = 'operational' | 'degraded' | 'failed';
 
-/** 连不上时的原因分类（NetworkErrorKind 的裁剪子集），前端据此挑提示。 */
-export type StreamCheckErrorKind = 'timeout' | 'dns' | 'refused' | 'tls' | 'other';
+/** 连不上时的原因分类（cc-switch proxy/error.rs NetworkErrorKind 的裁剪子集），前端据此挑提示。 */
+export type StreamCheckErrorKind = 'timeout' | 'dns' | 'blocked' | 'refused' | 'tls' | 'other';
 
 export interface StreamCheckResult {
   status: StreamCheckStatus;
@@ -53,16 +58,26 @@ export interface StreamCheckResult {
 export interface ConnectivityCheckOptions {
   baseUrlOverride?: string;
   timeoutSeconds?: number;
+  /** 全局出站代理（global-proxy-scope）；配置时探测经它发出，回环目标直连。 */
+  upstreamProxyUrl?: string;
   signal?: AbortSignal;
 }
 
+/**
+ * 沿错误码/文本判连不上的原因。cc-switch proxy/error.rs:213-262 classify_error_chain 的
+ * Node 侧对应物：那边按 io::ErrorKind::PermissionDenied → blocked（Windows 10013、Unix
+ * EACCES/EPERM），Node 把 PermissionDenied 落成 EACCES/EPERM，另按施工包 target 把连接
+ * 中途被本机软件掐断的 ECONNABORTED 一并归入 blocked。判定优先级照抄那边：
+ * dns > blocked > refused > timeout > tls > other。
+ */
 function classifyCause(code: string | undefined, detail: string, error: unknown): StreamCheckErrorKind {
   const haystack = `${code ?? ''} ${detail}`;
   if (/ENOTFOUND|EAI_AGAIN/.test(haystack)) return 'dns';
+  if (/EACCES|EPERM|ECONNABORTED/.test(haystack)) return 'blocked';
   if (/ECONNREFUSED/.test(haystack)) return 'refused';
-  if (/CERT|TLS|SSL/.test(haystack.toUpperCase())) return 'tls';
   const message = `${error instanceof Error ? error.message : ''} ${detail}`;
   if (/timed?\s*out|timeout|abort/i.test(message)) return 'timeout';
+  if (/CERT|TLS|SSL/.test(haystack.toUpperCase())) return 'tls';
   return 'other';
 }
 
@@ -71,6 +86,7 @@ function describeProbeError(error: unknown): { message: string; kind: StreamChec
   const kind = classifyCause(cause?.code, cause?.message ?? '', error);
   if (kind === 'timeout') return { message: '请求超时', kind };
   if (kind === 'dns') return { message: `连接失败: DNS 解析失败（${cause?.code ?? ''}）`, kind };
+  if (kind === 'blocked') return { message: `连接失败: 被系统拦截（${cause?.code ?? cause?.message ?? 'EACCES'}）`, kind };
   if (kind === 'refused') return { message: `连接失败: ${cause?.code ?? cause?.message ?? 'ECONNREFUSED'}`, kind };
   if (kind === 'tls') return { message: `连接失败: TLS 证书错误（${cause?.code ?? ''}）`, kind };
   return { message: error instanceof Error ? error.message : String(error), kind };
@@ -103,12 +119,12 @@ export function resolveProbeBaseUrl(provider: Provider, baseUrlOverride?: string
   return baseUrl.trim();
 }
 
-async function probeOnce(url: string, timeoutSeconds: number, userAgent: string | undefined, signal?: AbortSignal): Promise<{ httpStatus?: number; failure?: { message: string; kind: StreamCheckErrorKind } }> {
+async function probeOnce(url: string, timeoutSeconds: number, userAgent: string | undefined, upstreamProxyUrl: string | undefined, signal?: AbortSignal): Promise<{ httpStatus?: number; failure?: { message: string; kind: StreamCheckErrorKind } }> {
   const timeout = AbortSignal.timeout(timeoutSeconds * 1000);
   const composite = signal ? AbortSignal.any([timeout, signal]) : timeout;
   try {
     // 不跟随重定向：3xx 已证明可达（#5747）。
-    const response = await fetch(url, {
+    const response = await fetchViaUpstream(upstreamProxyUrl, url, {
       method: 'GET',
       redirect: 'manual',
       headers: {
@@ -145,7 +161,7 @@ export async function checkProviderConnectivity(
   let lastFailure: { message: string; kind: StreamCheckErrorKind } | undefined;
   for (let attempt = 0; attempt <= STREAM_CHECK_CONFIG.maxRetries; attempt += 1) {
     const startedAt = Date.now();
-    const probe = await probeOnce(baseUrl, timeoutSeconds, userAgent, options.signal);
+    const probe = await probeOnce(baseUrl, timeoutSeconds, userAgent, options.upstreamProxyUrl, options.signal);
     const responseTimeMs = Date.now() - startedAt;
     if (probe.httpStatus !== undefined) {
       // 任何 HTTP 状态都算可达；慢响应标「较慢」（determine_status，:291-327）。

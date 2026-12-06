@@ -1,7 +1,8 @@
 /**
  * 供应商卡片（源：/home/isatis/gh/cc-switch/src/components/providers/ProviderCard.tsx 裁剪移植）。
- * 裁掉额度查询 / OAuth 账号行 / 用量脚本段（aork 无此功能）；脚注换成 overview 投影的
- * 「端点延迟 + 今日请求数」。模式色边框与淡底、官方 / 需要路由 / P 序号 / HealthChip、
+ * 裁掉额度查询 / OAuth 账号行 / 用量脚本段与右侧额度列（aork 的 overview 没有按 provider
+ * 的用量/延迟投影，右侧信息列只留卡片动作）。模式色边框与淡底、官方 / 需要路由 / P 序号 /
+ * HealthChip（overview 的 provider_health 经 runtimeOf 投影，队列 + 服务运行时显示）、
  * 拖拽把手、定宽主操作位、⋯菜单照搬。
  */
 import { useMemo } from 'react';
@@ -12,6 +13,7 @@ import { extractProviderBaseUrl } from '../shared/codex/toml.js';
 import { supportsConnectivityCheck, resolveCodexOfficialIdentity } from '../shared/providerCapabilities.js';
 import { ChipBadge, joinClasses, PROXY_UI_TEXT, type CardChip, type CardPresentation } from './shared.js';
 import styles from './proxy.module.css';
+import { BrandIcon, brandIconNeedsLightBacking } from './brandIcons.js';
 import { ProviderCardActions } from './ProviderCardActions.js';
 
 export interface DragHandleProps {
@@ -20,14 +22,15 @@ export interface DragHandleProps {
   isDragging: boolean;
 }
 
-/** 队列健康芯片（HealthChip）：0 失败=健康；仍在半开=降级；熔断打开=故障。 */
+/** 队列健康芯片（HealthChip）：0 失败=正常；仍在半开=降级；熔断打开=熔断
+ * （cc-switch zh.json health.operational/degraded/circuitOpen）。 */
 function HealthChip({ consecutiveFailures, isHealthy }: { consecutiveFailures: number; isHealthy?: boolean }): ReturnType<typeof ChipBadge> {
   const chip: CardChip =
     consecutiveFailures === 0
-      ? { key: 'health', label: '健康', tone: 'success' }
+      ? { key: 'health', label: PROXY_UI_TEXT.health.operational, tone: 'success' }
       : isHealthy !== false
-        ? { key: 'health', label: '降级', tone: 'warning' }
-        : { key: 'health', label: '熔断打开', tone: 'danger', title: '连续失败次数达到阈值，熔断器已打开；恢复后自动放行' };
+        ? { key: 'health', label: PROXY_UI_TEXT.health.degraded, tone: 'warning' }
+        : { key: 'health', label: PROXY_UI_TEXT.health.circuitOpen, tone: 'danger', title: '连续失败次数达到阈值，熔断器已打开；恢复后自动放行' };
   return <ChipBadge chip={chip} />;
 }
 
@@ -59,7 +62,9 @@ export function ProviderCard({ provider, agent, presentation, onEdit, onDelete, 
   const isCodexNativeLogin = codexIdentity === 'native_login';
 
   const health = presentation.showHealth ? presentation.runtime?.health : undefined;
-  const footer = presentation.runtime;
+  // 图标适配后仍带近黑笔画的（多色图标里的深色细节），深色主题下垫白底免得看不见
+  // （cc-switch ProviderIconBox needsLightBacking 同语义）。
+  const iconNeedsBacking = brandIconNeedsLightBacking(provider.icon);
 
   return (
     <div
@@ -93,8 +98,12 @@ export function ProviderCard({ provider, agent, presentation, onEdit, onDelete, 
           <span className={styles.dragPlaceholder} />
         )}
 
-        <span className={joinClasses(styles.providerIcon, presentation.dim && styles.providerIconDim)} style={provider.iconColor ? { color: provider.iconColor } : undefined} aria-hidden="true">
-          {provider.name.slice(0, 1).toUpperCase()}
+        <span
+          className={joinClasses(styles.providerIcon, presentation.dim && styles.providerIconDim, iconNeedsBacking && styles.providerIconBacking)}
+          style={provider.iconColor ? { color: provider.iconColor } : undefined}
+          aria-hidden="true"
+        >
+          <BrandIcon name={provider.icon} fallbackName={provider.name} size={16} />
         </span>
 
         <div className={styles.cardMain}>
@@ -122,21 +131,6 @@ export function ProviderCard({ provider, agent, presentation, onEdit, onDelete, 
         </div>
 
         <div className={styles.cardSide}>
-          <div className={styles.cardFooter}>
-            {footer?.latencyMs !== undefined && (
-              <span
-                className={joinClasses(styles.footerLatency, footer.latencyMs < 300 && styles.footerLatencyGood, footer.latencyMs >= 800 && styles.footerLatencyBad)}
-                title="最近一次测速延迟"
-              >
-                {footer.latencyMs}ms
-              </span>
-            )}
-            {footer?.requestsToday !== undefined && (
-              <span className={styles.footerRequests} title="今日经本地路由的请求数">
-                今日 {footer.requestsToday} 次
-              </span>
-            )}
-          </div>
           <ProviderCardActions
             providerName={provider.name}
             presentation={presentation}

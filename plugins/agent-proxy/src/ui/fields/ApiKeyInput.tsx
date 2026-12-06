@@ -3,7 +3,7 @@
  * 移植）：显示/隐藏切换、复制（剪贴板 API，无 Tauri）；toast 提示；required 只标给读屏。
  */
 import { useState, type ReactNode } from 'react';
-import { joinClasses, toast, FieldLabel } from '../shared.js';
+import { joinClasses, toast, FieldLabel, PROXY_UI_TEXT } from '../shared.js';
 import styles from '../proxy.module.css';
 
 export interface ApiKeyInputProps {
@@ -44,9 +44,9 @@ export const ApiKeyInput = ({
   const handleCopy = async () => {
     try {
       await copyText(trimmedValue);
-      toast.success('已复制到剪贴板');
+      toast.success(PROXY_UI_TEXT.apiKey.copied);
     } catch {
-      toast.error('复制失败');
+      toast.error(PROXY_UI_TEXT.apiKey.copyFailed);
     }
   };
 
@@ -56,11 +56,12 @@ export const ApiKeyInput = ({
         <FieldLabel htmlFor={id} required={required}>
           {label}
         </FieldLabel>
-        {/* 复制在前、获取链接在后：Key 为空时复制按钮消失，链接不跳位 */}
+        {/* 复制在前、获取链接在后：Key 为空时复制按钮消失，链接不跳位。
+            复制是灰色动作钮（cc ApiKeyInput text-fg-2），不是行内链接的蓝色档。 */}
         <div className={styles.fieldAside}>
           {!disabled && trimmedValue && (
-            <button type="button" onClick={() => void handleCopy()} className={styles.linkButton}>
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            <button type="button" onClick={() => void handleCopy()} className={styles.copyButton}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
                 <rect x="9" y="9" width="11" height="11" rx="2" />
                 <path d="M5 15V5a2 2 0 0 1 2-2h10" />
               </svg>
@@ -96,12 +97,12 @@ export const ApiKeyInput = ({
             aria-label={showKey ? '隐藏 API Key' : '显示 API Key'}
           >
             {showKey ? (
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
                 <path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8" />
                 <path d="M6.7 6.9C4.9 8.1 3.4 9.9 2.5 12c1.7 3.9 5.5 6.5 9.5 6.5 1.6 0 3.2-.4 4.6-1.1M14 5.7A9.8 9.8 0 0 0 12 5.5c-1 0-2 .2-2.9.4" />
               </svg>
             ) : (
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
                 <path d="M2.5 12c1.7-3.9 5.5-6.5 9.5-6.5s7.8 2.6 9.5 6.5c-1.7 3.9-5.5 6.5-9.5 6.5S4.2 15.9 2.5 12z" />
                 <circle cx="12" cy="12" r="2.5" />
               </svg>

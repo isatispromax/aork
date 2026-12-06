@@ -10,13 +10,24 @@
  * `<target>` is one key of the workbench's URL fragment (workspace, session, file, directory,
  * artifact) and `<id>` is its value; the query parameters carry the remaining fragment keys of the
  * same navigation. The order of the fragment keys is fixed, so a link always resolves to the same
- * fragment. */
+ * fragment.
+ *
+ * The provider-import target is the one navigation that carries a payload instead of naming a
+ * place: `<id>` is the whole import query of the link (the parameter shape shared with the
+ * cc-switch provider links — `resource=provider&app=claude&name=…`), percent-encoded as the id.
+ * The fragment lands on the agent-proxy settings section, where the import confirm dialog reads
+ * the `provider` key out of the URL fragment itself; no server contract, no cross-plugin event
+ * channel. Build these links with `providerDeepLinkImport`. */
 
 /** The protocol the shell answers to. */
 export const DEEP_LINK_SCHEME = 'aork';
 
 /** The targets a deep link may name: each of them is a key of the workbench's URL fragment. */
-export const DEEP_LINK_TARGETS = ['workspace', 'session', 'file', 'directory', 'artifact'] as const;
+export const DEEP_LINK_TARGETS = ['workspace', 'session', 'file', 'directory', 'artifact', 'provider'] as const;
+
+/** The workbench settings section the provider-import fragment lands on: the agent-proxy plugin's
+ * settings extension, in the workbench's qualified `plugin:extension` form. */
+export const PROVIDER_DEEP_LINK_SECTION = 'agent-proxy:agent-proxy';
 
 /** The fragment keys the workbench already understands. A deep link knows only these; any other
  * key fails explicitly instead of being ignored in silence. */
@@ -29,6 +40,8 @@ export const DEEP_LINK_FRAGMENT_KEYS = [
   'line',
   'artifact',
   'artifactVersion',
+  'provider',
+  'settings',
 ] as const;
 
 export type DeepLinkTarget = (typeof DEEP_LINK_TARGETS)[number];
@@ -78,6 +91,19 @@ export function parseDeepLink(link: string): DeepLinkParse {
     return failure('malformed', `深链接的目标 ${target} 缺少标识。`);
   }
   const keys = new Map<DeepLinkFragmentKey, string>([[target, id]]);
+  // The provider-import link keeps its whole payload in the id (one opaque, percent-encoded
+  // value). A query on such a link has no meaning — the payload's own parameters must never be
+  // mistaken for fragment keys, so it fails explicitly instead of being guessed at.
+  if (target === 'provider') {
+    if (query) {
+      return failure('malformed', '供应商导入链接不带查询参数：导入参数整体写在目标标识里（见 providerDeepLinkImport）。');
+    }
+    if (!payloadLooksLikeQuery(id)) {
+      return failure('malformed', '供应商导入链接的目标标识是一段导入参数（如 resource=provider&app=claude&…），需先整体百分号编码。');
+    }
+    // The import dialog lives in the agent-proxy settings section: the link opens it.
+    keys.set('settings', PROVIDER_DEEP_LINK_SECTION);
+  }
   for (const pair of query.split('&')) {
     if (!pair) continue;
     const equal = pair.indexOf('=');
@@ -138,6 +164,28 @@ export function deepLinkIn(argv: readonly string[]): string | undefined {
     if (text.toLowerCase().startsWith(prefix)) return text;
   }
   return undefined;
+}
+
+/** Builds a provider-import deep link. `parameters` carries the import query exactly as it is
+ * shared (the cc-switch provider-link parameter shape: `resource`, `app`, `name`, `endpoint`,
+ * `apiKey`, `model`, `homepage`, `notes`, `icon`, `iconUrl`, `enabled`, `apiFormat`, `config`,
+ * `configFormat`); the whole query is percent-encoded into the target id. */
+export function providerDeepLinkImport(parameters: Readonly<Record<string, string>>): string {
+  const payload = Object.entries(parameters)
+    .filter(([, value]) => value !== '')
+    .map(([key, value]) => `${key}=${value}`)
+    .join('&');
+  return `${DEEP_LINK_SCHEME}://provider/${encodeURIComponent(payload)}`;
+}
+
+/** A decoded provider payload must look like a query (`key=value[&key=value…]`); anything else is
+ * rejected at parse time instead of surfacing later as a silent empty dialog. */
+function payloadLooksLikeQuery(payload: string): boolean {
+  if (!payload || /[\s?#]/.test(payload)) return false;
+  return payload.split('&').every(pair => {
+    const equal = pair.indexOf('=');
+    return equal > 0 && pair.slice(0, equal).length > 0;
+  });
 }
 
 function failure(reason: DeepLinkFailure, detail: string): { ok: false; reason: DeepLinkFailure; detail: string } {

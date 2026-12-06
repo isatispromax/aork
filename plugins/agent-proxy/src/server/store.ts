@@ -33,11 +33,25 @@ import { createBindingService, GLOBAL_WORKSPACE_ID, type BindingService, type Wo
 import { createCredentialResolver, type CredentialResolver } from './credentials.js';
 import { createHealthTracker, type HealthTracker } from './health.js';
 import { createRequestLogStore, requestLogRecordSchema, type RequestLogStore } from './logs.js';
+import { parseUpstreamProxyUrl } from './proxy/upstream.js';
 import { runSpeedtest } from './speedtest.js';
 import { checkProviderConnectivity } from './streamCheck.js';
-import { fetchModels, fetchModelsForProvider } from './modelFetch.js';
+import { fetchModels, fetchModelsDev, fetchModelsForProvider } from './modelFetch.js';
 
 export const agentIdSchema = z.enum(AGENT_IDS);
+
+/** 故障转移九项可调参数（contracts.ProxyTuningParams；tuningByAgent 的每个键是它的 partial）。 */
+export const proxyTuningParamsSchema = z.object({
+  maxRetries: z.number().int(),
+  firstByteTimeoutSeconds: z.number().int(),
+  streamIdleTimeoutSeconds: z.number().int(),
+  nonStreamingTimeoutSeconds: z.number().int(),
+  failureThreshold: z.number().int(),
+  successThreshold: z.number().int(),
+  breakerRecoverySeconds: z.number().int(),
+  errorRatePercent: z.number(),
+  minSamples: z.number().int(),
+}).strict();
 
 // ---------------------------------------------------------------------------
 // payload / result / event schemas（总装的 server.ts 与客户端可按需引用）
@@ -83,6 +97,13 @@ export const switchProviderPayloadSchema = z.object({
   providerId: z.string().min(1).max(200).nullable().optional(),
 }).strict();
 export const setFailoverQueuePayloadSchema = z.object({ agent: agentIdSchema, providerIds: z.array(z.string().min(1).max(200)).max(200) }).strict();
+/** updateCustomEndpoints：测速面板编辑模式的端点增删差量（cc-switch add/removeCustomEndpoint）。 */
+export const updateCustomEndpointsPayloadSchema = z.object({
+  agent: agentIdSchema,
+  providerId: z.string().min(1).max(200),
+  add: z.array(z.string().min(1).max(2048)).max(64),
+  remove: z.array(z.string().min(1).max(2048)).max(64),
+}).strict();
 export const setWorkspaceBindingPayloadSchema = z.object({
   workspaceId: z.uuid().optional(),
   agent: agentIdSchema,
@@ -94,6 +115,18 @@ export const proxySettingsSchema = z.object({
   listenPort: z.number().int().min(0).max(65535),
   loggingEnabled: z.boolean(),
   failoverEnabled: z.boolean(),
+  /** 按 Agent 的故障转移开关（contracts.failoverEnabledFor：缺键回落 failoverEnabled）。 */
+  failoverEnabledByAgent: z.object({
+    claude: z.boolean().optional(),
+    codex: z.boolean().optional(),
+    gemini: z.boolean().optional(),
+  }).strict().optional(),
+  /** 按 Agent 的九项覆盖（contracts.tuningFor：缺键逐项回落全局九项）。 */
+  tuningByAgent: z.object({
+    claude: proxyTuningParamsSchema.partial().optional(),
+    codex: proxyTuningParamsSchema.partial().optional(),
+    gemini: proxyTuningParamsSchema.partial().optional(),
+  }).strict().optional(),
   maxRetries: z.number().int(),
   firstByteTimeoutSeconds: z.number().int(),
   streamIdleTimeoutSeconds: z.number().int(),
@@ -103,6 +136,8 @@ export const proxySettingsSchema = z.object({
   breakerRecoverySeconds: z.number().int(),
   errorRatePercent: z.number(),
   minSamples: z.number().int(),
+  /** 写给客户端的代理主机（proxy-client-host；空串/null = 按监听地址推导）。 */
+  clientHost: z.string().max(253).nullable().optional(),
   upstreamProxyUrl: z.string().max(2048).nullable().optional(),
 }).strict();
 export const proxySettingsPatchSchema = proxySettingsSchema.partial();
@@ -281,6 +316,14 @@ export interface SaveProviderPrepared {
   isUpdate: boolean;
 }
 
+/** updateCustomEndpoints 的预检产物：归一后的端点增删差量与合并结果。 */
+export interface UpdateCustomEndpointsPrepared {
+  agent: AgentId;
+  providerId: string;
+  /** 新的 meta.custom_endpoints 全量（合并 add / 去除 remove 后）。 */
+  customEndpoints: Record<string, CustomEndpoint>;
+}
+
 export interface CopyProviderPrepared {
   agent: AgentId;
   provider: Provider;
@@ -305,6 +348,9 @@ export interface SetFailoverQueuePrepared {
   providerIds: string[];
   /** 移出队列的供应商：级联清除健康行（failover.rs:107-111）。 */
   removedIds: string[];
+  /** 按 providerIds 顺序为队列成员写回的 sortIndex（槽位互不相同，非成员不动；
+   * queue-order-persistence：上移/下移后顺序持久化，引擎候选链与 P 序号随之生效）。 */
+  sortUpdates: Array<{ id: string; sortIndex: number }>;
 }
 
 export interface UpdateProxyConfigPrepared {
@@ -324,6 +370,8 @@ export interface AgentProxyStore {
 
   // ---- 读 ----
   providers(agent?: AgentId, tx?: ReadSnapshot): Provider[];
+  /** providers 行原样读取（不 parse）：overview 投影把解析失败的行分流为 unreadable。 */
+  providersRawByAgent(agent: AgentId, tx?: ReadSnapshot): Array<{ id: string; record: string }>;
   provider(providerId: string, tx?: ReadSnapshot): { agent: AgentId; provider: Provider } | undefined;
   /** 故障转移队列：inFailoverQueue 按 COALESCE(sortIndex,999999),id ASC（failover.rs:35）。 */
   failoverQueue(agent: AgentId, tx?: ReadSnapshot): Provider[];
@@ -340,6 +388,7 @@ export interface AgentProxyStore {
   reorderProvidersInTx(tx: SyncTransaction, prepared: ReorderProvidersPrepared): void;
   setFailoverQueueInTx(tx: SyncTransaction, prepared: SetFailoverQueuePrepared): void;
   updateProxyConfigInTx(tx: SyncTransaction, prepared: UpdateProxyConfigPrepared): void;
+  updateCustomEndpointsInTx(tx: SyncTransaction, prepared: UpdateCustomEndpointsPrepared): Provider;
 
   // ---- prepare（校验 + 预检，无事务） ----
   prepareSaveProvider(agent: AgentId, provider: Provider): SaveProviderPrepared;
@@ -349,6 +398,7 @@ export interface AgentProxyStore {
   prepareReorderProviders(agent: AgentId, order: ReorderOrderInput): ReorderProvidersPrepared;
   prepareSetFailoverQueue(agent: AgentId, providerIds: string[]): SetFailoverQueuePrepared;
   prepareUpdateProxyConfig(patch: ProxySettingsPatch, replace?: boolean): UpdateProxyConfigPrepared;
+  prepareUpdateCustomEndpoints(agent: AgentId, providerId: string, add: readonly string[], remove: readonly string[]): UpdateCustomEndpointsPrepared;
   prepareBinding(input: WorkspaceBindingInput): ReturnType<BindingService['prepareBinding']>;
 
   // ---- 引擎/控制路径的便捷写（自带事务） ----
@@ -417,6 +467,9 @@ export function createAgentProxyStore(context: ServerPluginContext): AgentProxyS
     providers(agent, tx) {
       return agent === undefined ? repository.providers(tx) : repository.providersByAgent(agent, tx);
     },
+    providersRawByAgent(agent, tx) {
+      return repository.providersRawByAgent(agent, tx);
+    },
     provider(providerId, tx) {
       return repository.provider(providerId, tx);
     },
@@ -438,9 +491,14 @@ export function createAgentProxyStore(context: ServerPluginContext): AgentProxyS
       return bindings.resolveEffective(workspaceId, agent, tx);
     },
     bindingReferencesOf(providerId, tx) {
+      // 两枚指针（binding-two-pointers）都算引用：直连那家（directProviderId）与
+      // 路由目标（routeProviderId）被引用的供应商同样不可删除（cc-switch 删除保护：
+      // 「退出路由后会回到这家，所以不能删除」），不能只看生效镜像列。
       return repository.bindings(tx)
         .filter((row): row is RawBindingRow & { agent: AgentId } =>
-          (row.mode === 'provider' || row.mode === 'route') && row.providerId === providerId && isAgentId(row.agent))
+          (row.mode === 'provider' || row.mode === 'route')
+          && (row.providerId === providerId || row.directProviderId === providerId || row.routeProviderId === providerId)
+          && isAgentId(row.agent))
         .map(row => ({ workspaceId: row.workspaceId, agent: row.agent, isGlobal: row.workspaceId === GLOBAL_WORKSPACE_ID }));
     },
 
@@ -489,7 +547,20 @@ export function createAgentProxyStore(context: ServerPluginContext): AgentProxyS
       };
     },
     prepareDeleteProvider(providerId) {
-      const original = requireProvider(providerId);
+      // 损坏行（overview.unreadable）：正常解析抛 RECORD_CORRUPT 时降级用行身份宽松预检，
+      // 仍允许删除（cc UnreadableEntriesNotice 同语义：读不出的条目也要能删）；生效中的行照旧拒绝。
+      let original: { agent: AgentId; provider: Provider };
+      try {
+        original = requireProvider(providerId);
+      } catch (failure) {
+        const row = repository.providerRowById(providerId);
+        if (!row) throw failure;
+        const references = store.bindingReferencesOf(providerId);
+        if (references.length > 0) {
+          throw new AorkError('PROVIDER_IN_USE', `供应商「${providerId}」仍在生效中（${references.length} 条绑定）。请先切换其它供应商或恢复「继承全局」后再删除`, 409);
+        }
+        return { agent: row.agent, providerId, providerName: providerId };
+      }
       const references = store.bindingReferencesOf(providerId);
       if (references.length > 0) {
         const labels = references.map(reference => reference.isGlobal ? `${reference.agent} 全局默认绑定` : `工作区 ${reference.workspaceId}（${reference.agent}）`);
@@ -530,7 +601,40 @@ export function createAgentProxyStore(context: ServerPluginContext): AgentProxyS
       const removedIds = providers
         .filter(provider => provider.inFailoverQueue === true && !nextSet.has(provider.id))
         .map(provider => provider.id);
-      return { agent, providerIds: [...providerIds], removedIds };
+      // 队列顺序持久化（cc-switch SwitchModePanel.queueMove → updateSortOrder 语义）：
+      // 收集队列成员现占的槽位（sortIndex ?? 999999，去重递增），按新顺序重新分配——
+      // 上移/下移后 sortIndex 真的被写回，P 序号与引擎候选链随之生效；非成员不动。
+      const slots = [...new Set(
+        providerIds.map(id => byId.get(id)?.sortIndex ?? 999999),
+      )].sort((a, b) => a - b);
+      for (let i = 1; i < slots.length; i++) {
+        const current = slots[i]!;
+        const previous = slots[i - 1]!;
+        if (current <= previous) slots[i] = previous + 1;
+      }
+      const sortUpdates = providerIds.map((id, index) => ({ id, sortIndex: slots[index] ?? index }));
+      return { agent, providerIds: [...providerIds], removedIds, sortUpdates };
+    },
+    prepareUpdateCustomEndpoints(agent, providerId, add, remove) {
+      const row = requireProvider(providerId);
+      if (row.agent !== agent) {
+        throw new AorkError('PROVIDER_UNAVAILABLE', '供应商不存在或已被删除', 404);
+      }
+      const provider = row.provider;
+      const normalizeUrl = (raw: string): string => raw.trim().replace(/\/+$/, '');
+      const existing = objectOf(objectOf(provider.meta)['custom_endpoints']) as Record<string, CustomEndpoint>;
+      const merged: Record<string, CustomEndpoint> = { ...existing };
+      const now = Date.now();
+      for (const raw of add) {
+        const url = normalizeUrl(raw);
+        if (!url || !/^https?:\/\//i.test(url) || url in merged) continue;
+        merged[url] = { url, addedAt: now };
+      }
+      for (const raw of remove) {
+        const url = normalizeUrl(raw);
+        if (url in merged) delete merged[url];
+      }
+      return { agent, providerId, customEndpoints: merged };
     },
     prepareUpdateProxyConfig(patch: ProxySettingsPatch, replace = false) {
       const current = store.proxySettings();
@@ -545,11 +649,30 @@ export function createAgentProxyStore(context: ServerPluginContext): AgentProxyS
       }
       const rangeError = proxySettingRangeError(merged);
       if (rangeError) throw new AorkError('PROXY_SETTINGS_INVALID', rangeError, 400);
+      // 上游出站代理在入库前先校验可构建（cc-switch global_proxy.rs:63-64 validate_proxy 语义）：
+      // 空串 = 清除（直连）；非法值当场拒存，而不是等引擎下次启动 new UpstreamDispatcher 才抛。
+      if (merged.upstreamProxyUrl !== undefined) {
+        if (!merged.upstreamProxyUrl.trim()) delete merged.upstreamProxyUrl;
+        else {
+          try {
+            parseUpstreamProxyUrl(merged.upstreamProxyUrl);
+          } catch (failure) {
+            throw new AorkError('PROXY_SETTINGS_INVALID', failure instanceof Error ? failure.message : '上游出站代理 URL 无效', 400);
+          }
+        }
+      }
       if (!/^[0-9a-fA-F.:]{1,45}$/.test(merged.listenAddress)) {
         throw new AorkError('PROXY_SETTINGS_INVALID', '监听地址需为 IPv4 / IPv6 / 主机名（不含协议）', 400);
       }
       if (merged.listenPort !== 0 && (merged.listenPort < 1024 || merged.listenPort > 65535)) {
         throw new AorkError('PROXY_SETTINGS_INVALID', '监听端口需为 0（动态分配）或 1024-65535', 400);
+      }
+      // 连接地址（proxy-client-host）：空串 = 清空（按监听地址推导）；只收主机名/IP 形态。
+      if (merged.clientHost !== undefined) {
+        if (!merged.clientHost.trim()) delete merged.clientHost;
+        else if (!/^[0-9a-zA-Z.:[\]-]{1,253}$/.test(merged.clientHost.trim())) {
+          throw new AorkError('PROXY_SETTINGS_INVALID', '连接地址需为客户端能访问到的 IP 地址或主机名', 400);
+        }
       }
       return { settings: merged, replace };
     },
@@ -585,8 +708,13 @@ export function createAgentProxyStore(context: ServerPluginContext): AgentProxyS
       const nextSet = new Set(prepared.providerIds);
       for (const provider of providers) {
         const queued = nextSet.has(provider.id);
-        if ((provider.inFailoverQueue === true) === queued) continue;
-        const record: Provider = { ...provider, inFailoverQueue: queued };
+        const update = prepared.sortUpdates.find(item => item.id === provider.id);
+        if ((provider.inFailoverQueue === true) === queued && update === undefined) continue;
+        const record: Provider = {
+          ...provider,
+          ...(queued !== (provider.inFailoverQueue === true) ? { inFailoverQueue: queued } : {}),
+          ...(update !== undefined ? { sortIndex: update.sortIndex } : {}),
+        };
         repository.updateProvider(tx, prepared.agent, record);
       }
       // 移出队列的成员不再需要健康监控（failover.rs:100-116）。
@@ -594,6 +722,15 @@ export function createAgentProxyStore(context: ServerPluginContext): AgentProxyS
     },
     updateProxyConfigInTx(tx, prepared) {
       repository.upsertProxyConfig(tx, prepared.settings);
+    },
+    updateCustomEndpointsInTx(tx, prepared) {
+      const row = repository.provider(prepared.providerId, tx);
+      if (!row) throw new AorkError('PROVIDER_UNAVAILABLE', '供应商不存在或已被删除', 404);
+      const meta = { ...objectOf(row.provider.meta), custom_endpoints: prepared.customEndpoints };
+      const record: Provider = { ...row.provider, meta };
+      repository.updateProvider(tx, row.agent, record);
+      syncEndpointsFromMeta(tx, prepared.providerId, record);
+      return record;
     },
 
     saveProxySettings(settings) {
@@ -789,6 +926,24 @@ export function registerAgentProxyStoreCommands(
   });
 
   registerAgentProxyProbeCommands(context, store, probeOptions);
+  registerUpdateCustomEndpointsCommand(context, store);
+}
+
+/** updateCustomEndpoints：测速面板编辑模式的端点差量落库（prepare 合并、execute 原子写）。 */
+function registerUpdateCustomEndpointsCommand(context: ServerPluginContext, store: AgentProxyStore): void {
+  context.durableCommand<z.infer<typeof updateCustomEndpointsPayloadSchema>, UpdateCustomEndpointsPrepared, Provider>(AGENT_PROXY.durableCommands.updateCustomEndpoints, {
+    version: 1,
+    payload: updateCustomEndpointsPayloadSchema,
+    result: providerRecordRuntimeSchema,
+    events: { [AGENT_PROXY.events.providersChanged]: agentProxyEventContracts[AGENT_PROXY.events.providersChanged] },
+    prepare(payload) {
+      return store.prepareUpdateCustomEndpoints(payload.agent, payload.providerId, payload.add, payload.remove);
+    },
+    execute(_payload, prepared, transaction) {
+      const provider = store.updateCustomEndpointsInTx(transaction, prepared);
+      return { result: provider, events: [providersChanged(prepared.agent)] };
+    },
+  });
 }
 
 /** 即时探测命令的装配选项（上游出站代理探测由总装注入，store 不感知 node:net）。 */
@@ -809,7 +964,12 @@ export function registerAgentProxyProbeCommands(context: ServerPluginContext, st
   context.command(AGENT_PROXY.commands.speedtestEndpoints, { access: 'authenticated', async execute(payload) {
     const input = speedtestPayloadSchema.parse(payload);
     const timeoutSeconds = input.timeoutSeconds ?? input.timeoutSecs;
-    return runSpeedtest(input.urls, timeoutSeconds !== undefined ? { timeoutSeconds } : {});
+    // 全局出站代理（global-proxy-scope）：现取现用，保存后下一次命令即生效。
+    const upstreamProxyUrl = store.proxySettings().upstreamProxyUrl;
+    return runSpeedtest(input.urls, {
+      ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
+      ...(upstreamProxyUrl ? { upstreamProxyUrl } : {}),
+    });
   } });
 
   const connectivityPayloadSchema = z.object({
@@ -833,7 +993,11 @@ export function registerAgentProxyProbeCommands(context: ServerPluginContext, st
     }
     const provider = store.provider(input.providerId);
     if (!provider) throw new AorkError('PROVIDER_UNAVAILABLE', '供应商不存在或已被删除', 404);
-    return checkProviderConnectivity(input.agent, provider.provider, input.baseUrlOverride !== undefined ? { baseUrlOverride: input.baseUrlOverride } : {});
+    const upstreamProxyUrl = store.proxySettings().upstreamProxyUrl;
+    return checkProviderConnectivity(input.agent, provider.provider, {
+      ...(input.baseUrlOverride !== undefined ? { baseUrlOverride: input.baseUrlOverride } : {}),
+      ...(upstreamProxyUrl ? { upstreamProxyUrl } : {}),
+    });
   } });
 
   const modelFetchPayloadSchema = z.object({
@@ -854,32 +1018,47 @@ export function registerAgentProxyProbeCommands(context: ServerPluginContext, st
   context.command(AGENT_PROXY.commands.fetchModels, { access: 'authenticated', async execute(payload) {
     const input = modelFetchPayloadSchema.parse(payload);
     const customUserAgent = input.customUserAgent ?? input.userAgent;
+    // Gemini 只说原生协议（v1beta + x-goog-api-key，cc-switch GeminiFormFields.tsx:99-107
+    // #8546）：载荷没带 apiFormat 时固定补 google-generative-ai，缺省的 Bearer +
+    // /v1/models 对官方 401、对网关回 0 条。两个拉模型分支共用这一兜底。
+    const apiFormat = input.apiFormat ?? (input.agent === 'gemini' ? 'google-generative-ai' : undefined);
     if (input.providerId !== undefined) {
       const row = store.provider(input.providerId);
       if (!row) throw new AorkError('PROVIDER_UNAVAILABLE', '供应商不存在或已被删除', 404);
+      const upstreamProxyUrl = store.proxySettings().upstreamProxyUrl;
       const models = await fetchModelsForProvider(input.agent, row.provider, store.credentials, {
         ...(input.baseUrl !== undefined ? { baseUrlOverride: input.baseUrl } : {}),
         ...(input.modelsUrl !== undefined ? { modelsUrl: input.modelsUrl } : {}),
+        ...(apiFormat !== undefined ? { apiFormat } : {}),
         ...(customUserAgent !== undefined ? { customUserAgent } : {}),
         ...(input.requestHeaders !== undefined ? { requestHeaders: input.requestHeaders } : {}),
         ...(input.includeNonChatModels !== undefined ? { includeNonChatModels: input.includeNonChatModels } : {}),
         ...(input.withMetadata !== undefined ? { withMetadata: input.withMetadata } : {}),
+        ...(upstreamProxyUrl ? { upstreamProxyUrl } : {}),
       });
       return models.map(model => ({ id: model.id, ownedBy: model.ownedBy, ...(model.metadata ? { metadata: model.metadata } : {}) }));
     }
     if (input.baseUrl === undefined || !input.baseUrl.trim()) {
       throw new AorkError('MODEL_FETCH_INVALID_INPUT', '请指定供应商或直接给出 Base URL', 400);
     }
+    const upstreamProxyUrl = store.proxySettings().upstreamProxyUrl;
     const models = await fetchModels({
       baseUrl: input.baseUrl,
       ...(input.apiKey !== undefined ? { apiKey: input.apiKey } : {}),
       ...(input.isFullUrl !== undefined ? { isFullUrl: input.isFullUrl } : {}),
       ...(input.modelsUrl !== undefined ? { modelsUrl: input.modelsUrl } : {}),
       ...(customUserAgent !== undefined ? { customUserAgent } : {}),
-      ...(input.apiFormat !== undefined ? { apiFormat: input.apiFormat } : {}),
+      ...(apiFormat !== undefined ? { apiFormat } : {}),
       ...(input.requestHeaders !== undefined ? { requestHeaders: input.requestHeaders } : {}),
       ...(input.includeNonChatModels !== undefined ? { includeNonChatModels: input.includeNonChatModels } : {}),
+      ...(upstreamProxyUrl ? { upstreamProxyUrl } : {}),
     });
     return models.map(model => ({ id: model.id, ownedBy: model.ownedBy }));
+  } });
+
+  // models.dev 全量数据（模型参数自动补全的数据源；服务端 1 小时缓存）。
+  context.command(AGENT_PROXY.commands.modelsDev, { access: 'authenticated', async execute() {
+    const upstreamProxyUrl = store.proxySettings().upstreamProxyUrl;
+    return fetchModelsDev(upstreamProxyUrl);
   } });
 }

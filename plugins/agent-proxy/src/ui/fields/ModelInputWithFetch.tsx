@@ -1,18 +1,20 @@
 /**
  * 模型输入 + 拉取下拉（源：/home/isatis/gh/cc-switch/src/components/providers/forms/shared/
- * ModelInputWithFetch.tsx + FetchedModelPicker.tsx 合并裁剪）：有数据时显示可搜索下拉、
- * 拉取中显示旋转态、其余显示获取按钮。服务端 fetchModels 命令提供数据。
+ * ModelInputWithFetch.tsx + shared/ModelDropdown.tsx 合并裁剪）：有数据时显示可搜索
+ * 分组下拉、拉取中显示旋转态、其余显示获取按钮。服务端 fetchModels 命令提供数据。
+ * 下拉照 cc ModelDropdown：按 ownedBy 分组（缺省 Other，组名排序），搜索同时匹配
+ * 模型 ID 与厂商名，项只显示模型 ID，弹层宽 288px、列表最高 256px、右对齐锚点。
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { joinClasses } from '../shared.js';
 import styles from '../proxy.module.css';
 
-/** 服务端 fetchModels 命令的单行结果（lib/api/model-fetch FetchedModel 裁剪形）。 */
+/** 服务端 fetchModels 命令的单行结果（lib/api/model-fetch FetchedModel 裁剪形：
+ * 服务端只返回 id/ownedBy，name/contextWindow 并无数据源，不显示附注列）。 */
 export interface FetchedModel {
   id: string;
-  name?: string;
-  contextWindow?: number | null;
+  ownedBy?: string | null;
 }
 
 export interface ModelInputWithFetchProps {
@@ -24,9 +26,11 @@ export interface ModelInputWithFetchProps {
   isLoading: boolean;
   /** 传入时显示获取按钮；不传时只在有数据后显示下拉。 */
   onFetch?: (() => void) | undefined;
+  /** 从下拉选中模型时回调（与 onChange 同时触发；模型参数自动补全的挂点）。 */
+  onModelSelect?: ((modelId: string) => void) | undefined;
 }
 
-export function ModelInputWithFetch({ id, value, onChange, placeholder, fetchedModels, isLoading, onFetch }: ModelInputWithFetchProps): ReactNode {
+export function ModelInputWithFetch({ id, value, onChange, placeholder, fetchedModels, isLoading, onFetch, onModelSelect }: ModelInputWithFetchProps): ReactNode {
   // Models available: Input + searchable dropdown
   if (fetchedModels.length > 0) {
     return (
@@ -40,7 +44,13 @@ export function ModelInputWithFetch({ id, value, onChange, placeholder, fetchedM
           autoComplete="off"
           className={joinClasses(styles.textInput, styles.inlineGrow)}
         />
-        <ModelDropdown models={fetchedModels} onSelect={onChange} />
+        <ModelDropdown
+          models={fetchedModels}
+          onSelect={modelId => {
+            onChange(modelId);
+            onModelSelect?.(modelId);
+          }}
+        />
       </div>
     );
   }
@@ -110,20 +120,34 @@ function Spinner(): ReactNode {
 }
 
 /**
- * 可搜索模型下拉（FetchedModelPicker 裁剪）：原生触发按钮 + portal 浮层 + 过滤输入，
- * Esc 关闭、点击外部关闭、选中回填输入框。
+ * 可搜索模型下拉（cc shared/ModelDropdown.tsx 移植）：原生触发按钮 + portal 浮层 +
+ * 过滤输入，Esc 关闭、点击外部关闭、选中回填输入框。按 ownedBy 分组（缺省 Other），
+ * 组名排序；搜索同时匹配模型 ID 与厂商名（厂商名作为关键字）；弹层 w-288、列表
+ * max-h-256、右对齐锚点（对齐 cc 的 w-72 max-h-64 align=end）。
  */
 export function ModelDropdown({ models, onSelect }: { models: FetchedModel[]; onSelect: (modelId: string) => void }): ReactNode {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [rect, setRect] = useState<{ top: number; left: number; width: number } | null>(null);
+  const [rect, setRect] = useState<{ top: number; left: number } | null>(null);
   const anchorRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
-  const filtered = useMemo(() => {
+  // 按 ownedBy 分组；缺省 Other；组名排序（cc ModelDropdown:31-37 同规则）
+  const groups = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return models.slice(0, 200);
-    return models.filter(model => `${model.id} ${model.name ?? ''}`.toLowerCase().includes(needle)).slice(0, 200);
+    const grouped = new Map<string, FetchedModel[]>();
+    for (const model of models) {
+      const vendor = model.ownedBy || 'Other';
+      if (
+        needle &&
+        !model.id.toLowerCase().includes(needle) &&
+        !vendor.toLowerCase().includes(needle)
+      ) {
+        continue;
+      }
+      grouped.set(vendor, [...(grouped.get(vendor) ?? []), model]);
+    }
+    return [...grouped.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   }, [models, query]);
 
   useEffect(() => {
@@ -131,7 +155,8 @@ export function ModelDropdown({ models, onSelect }: { models: FetchedModel[]; on
     const anchor = anchorRef.current;
     if (anchor) {
       const box = anchor.getBoundingClientRect();
-      setRect({ top: box.bottom + 4, left: Math.max(8, box.right - 320), width: Math.min(320, box.width + 160) });
+      const width = 288;
+      setRect({ top: box.bottom + 4, left: Math.max(8, box.right - width) });
     }
     const onDocClick = (event: MouseEvent) => {
       if (panelRef.current && event.target instanceof Node && !panelRef.current.contains(event.target) && anchorRef.current && !anchorRef.current.contains(event.target)) {
@@ -148,6 +173,11 @@ export function ModelDropdown({ models, onSelect }: { models: FetchedModel[]; on
       document.removeEventListener('keydown', onKey);
     };
   }, [open]);
+
+  const select = (modelId: string): void => {
+    onSelect(modelId);
+    setOpen(false);
+  };
 
   return (
     <>
@@ -167,31 +197,29 @@ export function ModelDropdown({ models, onSelect }: { models: FetchedModel[]; on
       {open &&
         rect &&
         createPortal(
-          <div ref={panelRef} role="listbox" aria-label="模型列表" className={styles.modelDropdown} style={{ top: rect.top, left: rect.left, width: rect.width }}>
+          <div ref={panelRef} role="listbox" aria-label="模型列表" className={styles.modelDropdown} style={{ top: rect.top, left: rect.left, width: 288 }}>
             <div className={styles.modelDropdownSearch}>
               <input autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索模型…" className={joinClasses(styles.textInput, styles.modelDropdownInput)} aria-label="搜索模型" />
             </div>
             <div className={styles.modelDropdownList}>
-              {filtered.map(model => {
-                const detail = model.name && model.name !== model.id ? model.name : model.contextWindow ? `上下文 ${model.contextWindow}` : undefined;
-                return (
-                  <button
-                    key={model.id}
-                    type="button"
-                    role="option"
-                    aria-selected={false}
-                    className={styles.modelDropdownItem}
-                    onClick={() => {
-                      onSelect(model.id);
-                      setOpen(false);
-                    }}
-                  >
-                    <span className={styles.modelDropdownId}>{model.id}</span>
-                    {detail && <span className={styles.modelDropdownDetail}>{detail}</span>}
-                  </button>
-                );
-              })}
-              {filtered.length === 0 && <div className={styles.modelDropdownEmpty}>没有匹配的模型</div>}
+              {groups.map(([vendor, vendorModels]) => (
+                <div key={vendor} role="group" aria-label={vendor} className={styles.modelDropdownGroup}>
+                  <div className={styles.modelDropdownGroupHeading}>{vendor}</div>
+                  {vendorModels.map(model => (
+                    <button
+                      key={model.id}
+                      type="button"
+                      role="option"
+                      aria-selected={false}
+                      className={styles.modelDropdownItem}
+                      onClick={() => select(model.id)}
+                    >
+                      <span className={styles.modelDropdownId}>{model.id}</span>
+                    </button>
+                  ))}
+                </div>
+              ))}
+              {groups.length === 0 && <div className={styles.modelDropdownEmpty}>没有匹配的模型</div>}
             </div>
           </div>,
           document.body,

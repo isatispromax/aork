@@ -1,14 +1,18 @@
 /**
- * 设置页 → 本地路由控制段（启停 / 运行状态 / 监听地址端口 / 日志开关 / 路由中绑定 / 全部回到直连）。
+ * 设置页 → 本地路由段：节「服务」（路由服务行/监听地址与端口/连接地址/记录请求用量）+
+ * 节「正在使用路由的应用 · N」+「全部回到直连」（settings-routing-section-layout）。
  *
  * 交互与文案对齐 /home/isatis/gh/cc-switch/src/components/settings/sections/RoutingSection.tsx：
- * - 状态圆点 + 运行时长（:81-87 formatUptime）+ 运行统计 dl（:227-253）
- * - stopBlocked：存在路由绑定禁用「停止」并给出原因（:197-198、:254-264 DisabledReason）
- * - 监听地址校验（:46-59 isValidListenAddress）与端口 1024-65535（本插件放宽 0=动态分配，
- *   显示引擎实际回写端口）、「保存并重启」（:150-169 saveListen / :320-334 saveAndRestart）
- * - 日志开关（:378-387 SettingsSwitchRow）
- * - 「正在路由」绑定列表 + 「前往」（:391-425 usingApps / UsingAppRow）
- * - 「全部回到直连」info 语气确认（:416-424 exitAll + :461-473 ConfirmDialog）
+ * - 节标题 15/600 +「?」说明卡；卡内首行「路由服务」+ serviceHelp（:202-211）；行间 1px 分隔线
+ * - 状态行「● 运行中 · 已运行 {{uptime}}」/「已停止」（:212-225）、统计三项（:227-253）
+ * - 启停皆描边钮、结果 toast（:254-274、useProxyStatus.ts server.started/stopped）
+ * - 停止被阻：aria-disabled + 悬停说明卡（:197-198、:255-264 DisabledReason）
+ * - 监听地址校验（:46-59）与端口 1024-65535、地址框 150px/端口框 96px、「保存并重启服务」
+ *   （:150-174, :277-335；成功 toast「路由配置已保存」；aork 扩展：0=动态分配在提示注明）
+ * - 连接地址行（:62-79, :176-186, :336-377；空 = 按监听地址推导 0.0.0.0→127.0.0.1）
+ * - 「记录请求用量」开关行（:188-195, :378-387；失败 toast proxy.logging.failed）
+ * - 「正在使用路由的应用 · N」跨应用汇总 +「前往 ›」（:124-148, :391-425）
+ * - 「全部回到直连」单后端命令 + info 确认框（:416-424, :461-473、stoppedWithRestore）
  *
  * 因文件边界（ui/ 下无独立 utils/css 文件），本文件同时承载本模块六个文件共享的：
  * 状态视图类型（ProxyStatusView / ProxyOverview / AgentProxyOverviewIndex）、查询规整器
@@ -18,9 +22,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import type { UiRuntime } from '@aork/sdk/client';
-import { AGENT_IDS, AGENT_PROXY, AGENT_LABELS, isAgentId } from '../contracts.js';
+import { AGENT_IDS, AGENT_PROXY, AGENT_LABELS, defaultClientHost, isAgentId, isValidClientHost, isValidListenAddress } from '../contracts.js';
 import type { AgentId, BindingMode, GlobalBinding, ProxyEngineSettings, ProviderHealthRecord, ProxyRoutingEntry, ProxyStatusView, WorkspaceBinding } from '../contracts.js';
 import type { Provider } from '../shared/types.js';
+import { DisabledReason, HelpTip, Spinner, Switch, joinClasses, toast } from './shared.js';
+import { BrandIcon } from './brandIcons.js';
 import styles from './proxy.module.css';
 
 // ---------------------------------------------------------------------------
@@ -28,8 +34,8 @@ import styles from './proxy.module.css';
 // 本模块按既有导入面 re-export（类型只读，零运行时代价）。
 // ---------------------------------------------------------------------------
 
-export type { ProxyRoutingEntry, ProxyStatusView, ProxyAgentOverview, ProxyOverview, AgentProxyOverviewIndex } from '../contracts.js';
-import type { ProxyAgentOverview, ProxyOverview } from '../contracts.js';
+export type { ProxyRoutingEntry, ProxyStatusView, ProxyAgentOverview, ProxyOverview, ProxyUnreadableEntry, AgentProxyOverviewIndex } from '../contracts.js';
+import type { ProxyAgentOverview, ProxyOverview, ProxyUnreadableEntry } from '../contracts.js';
 
 /** agentProxy.proxyControl 即时命令的 action。 */
 export type ProxyControlAction = 'start' | 'stop' | 'restart';
@@ -39,12 +45,20 @@ export type ProxyControlAction = 'start' | 'stop' | 'restart';
 // ---------------------------------------------------------------------------
 
 /** 轮询订阅一个 query；首值到达前为 undefined，失败信息单独保存。
- * 直接基于 runtime.subscribe（agent-profiles/sessions 同款保底通道）。 */
+ * 直接基于 runtime.subscribe（agent-profiles/sessions 同款保底通道）。
+ * intervalMs === 0 表示单发（proxy-service-status-polling：路由服务停止后不再轮询，
+ * 停轮询只靠 proxyStateChanged 事件与手动操作后的重查；已读到的旧值保留不闪）。 */
 export function usePolled<T>(runtime: UiRuntime, name: string, intervalMs?: number) {
   const [value, setValue] = useState<T>();
   const [error, setError] = useState('');
   useEffect(() => {
     let active = true;
+    if (intervalMs === 0) {
+      runtime.query<T>(name, { cache: 'reload' })
+        .then(raw => { if (active) { setValue(raw); setError(''); } })
+        .catch((failure: unknown) => { if (active) setError(failure instanceof Error ? failure.message : String(failure)); });
+      return () => { active = false; };
+    }
     const stop = runtime.subscribe<T>(name, {
       next(raw) { if (active) { setValue(raw); setError(''); } },
       error(failure) { if (active) setError(failure.message); },
@@ -54,7 +68,7 @@ export function usePolled<T>(runtime: UiRuntime, name: string, intervalMs?: numb
   return { value, error };
 }
 
-/** 运行时长中文格式（cc-switch RoutingSection.tsx:81-87）。 */
+/** 运行时长中文格式（cc-switch RoutingSection.tsx:81-87；zh.json uptimeHours/Minutes 原文）。 */
 export function formatUptime(seconds: number): string {
   const total = Math.max(Math.floor(seconds), 0);
   const hours = Math.floor(total / 3600);
@@ -62,20 +76,8 @@ export function formatUptime(seconds: number): string {
   return hours > 0 ? `${hours} 小时 ${minutes} 分钟` : `${minutes} 分钟`;
 }
 
-/** 监听地址校验：localhost / 0.0.0.0 / IPv4 各段 ≤255 / IPv6 字面量（cc-switch :46-59）。 */
-export function isValidListenAddress(address: string): boolean {
-  if (address === 'localhost' || address === '0.0.0.0') return true;
-  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(address)) {
-    return address.split('.').every(part => Number(part) <= 255);
-  }
-  if (!address.includes(':')) return false;
-  try {
-    new URL(`http://[${address}]/`);
-    return true;
-  } catch {
-    return false;
-  }
-}
+/** 监听地址校验：实现在 contracts.ts（服务端/客户端同款）；这里按既有导入面 re-export。 */
+export { isValidListenAddress };
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -102,6 +104,12 @@ export function normalizeStatus(value: unknown): ProxyStatusView | undefined {
       ...(providerName ? { providerName } : {}),
     } satisfies ProxyRoutingEntry];
   }) : [];
+  // 告警字段透传：lastError（「上次启动失败」通知条）、selfTestOk、hotUpdateError
+  // （「配置热更新失败」状态区告警）此前在此被丢弃，消费点（AgentProxySettings 的
+  // lastError 通知与本次新增的热更新失败展示）全部不可达。
+  const lastError = optionalString(value.lastError);
+  const selfTestOk = typeof value.selfTestOk === 'boolean' ? value.selfTestOk : undefined;
+  const hotUpdateError = optionalString(value.hotUpdateError);
   return {
     running: value.running === true,
     listenPort: optionalNumber(value.listenPort) ?? 0,
@@ -110,6 +118,9 @@ export function normalizeStatus(value: unknown): ProxyStatusView | undefined {
     successRate: optionalNumber(value.successRate) ?? 0,
     activeConnections: optionalNumber(value.activeConnections) ?? 0,
     routing,
+    ...(lastError !== undefined ? { lastError } : {}),
+    ...(selfTestOk !== undefined ? { selfTestOk } : {}),
+    ...(hotUpdateError !== undefined ? { hotUpdateError } : {}),
   };
 }
 
@@ -127,10 +138,15 @@ export function normalizeOverview(value: unknown): ProxyOverview | undefined {
     const globalRaw = isPlainObject(raw.globalBinding) ? raw.globalBinding as Record<string, unknown> : {};
     const globalMode: GlobalBinding['mode'] = globalRaw.mode === 'route' ? 'route' : 'provider';
     const globalProviderId = optionalString(globalRaw.providerId);
+    const globalDirectProviderId = optionalString(globalRaw.directProviderId);
+    const globalRouteProviderId = optionalString(globalRaw.routeProviderId);
     const globalBinding: GlobalBinding = {
       agent,
       mode: globalMode,
       ...(globalProviderId ? { providerId: globalProviderId } : {}),
+      // 两枚指针并存（binding-two-pointers）：路由时仍记得直连那家，直连时记得上次路由目标。
+      ...(globalDirectProviderId ? { directProviderId: globalDirectProviderId } : {}),
+      ...(globalRouteProviderId ? { routeProviderId: globalRouteProviderId } : {}),
       updatedAt: optionalNumber(globalRaw.updatedAt) ?? 0,
     };
     const health = Array.isArray(raw.health)
@@ -145,15 +161,30 @@ export function normalizeOverview(value: unknown): ProxyOverview | undefined {
     if (typeof rawWorkspaceId !== 'string' || typeof rawAgent !== 'string' || !isAgentId(rawAgent)) return [];
     const mode: BindingMode = binding.mode === 'provider' || binding.mode === 'route' ? binding.mode : 'inherit';
     const providerId = optionalString(binding.providerId);
+    const directProviderId = optionalString(binding.directProviderId);
+    const routeProviderId = optionalString(binding.routeProviderId);
     return [{
       workspaceId: rawWorkspaceId,
       agent: rawAgent,
       mode,
       ...(providerId ? { providerId } : {}),
+      ...(directProviderId ? { directProviderId } : {}),
+      ...(routeProviderId ? { routeProviderId } : {}),
       updatedAt: optionalNumber(binding.updatedAt) ?? 0,
     } satisfies WorkspaceBinding];
   }) : [];
-  return { config, agents, workspaceBindings };
+  // 解析不出的供应商行（服务端 unreadable 投影）：透传给通知槽，正常列表不含它们。
+  const unreadable = Array.isArray(value.unreadable) ? value.unreadable.filter(isPlainObject).flatMap(entry => {
+    const rawAgent = entry.agent;
+    const rawId = entry.id;
+    if (typeof rawAgent !== 'string' || !isAgentId(rawAgent) || typeof rawId !== 'string' || !rawId) return [];
+    return [{
+      agent: rawAgent,
+      id: rawId,
+      error: optionalString(entry.error) ?? '记录解析失败',
+    } satisfies ProxyUnreadableEntry];
+  }) : [];
+  return { config, agents, workspaceBindings, ...(unreadable.length > 0 ? { unreadable } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -161,60 +192,49 @@ export function normalizeOverview(value: unknown): ProxyOverview | undefined {
 // ---------------------------------------------------------------------------
 
 export const proxyStyles = {
-  button: {
-    padding: '6px 14px', borderRadius: 'var(--aork-radius-sm, 8px)', border: '1px solid var(--aork-border-strong, #d5d8dd)',
-    background: 'var(--aork-surface, #ffffff)', color: 'var(--aork-text, #0f1115)', fontSize: 13, cursor: 'pointer', lineHeight: 1.4,
-  },
-  buttonSolid: {
-    padding: '6px 14px', borderRadius: 'var(--aork-radius-sm, 8px)', border: '1px solid transparent',
-    background: 'var(--aork-primary-fill, #2f6fed)', color: 'var(--aork-on-primary, #ffffff)', fontSize: 13, cursor: 'pointer', lineHeight: 1.4,
-  },
-  buttonDanger: {
-    padding: '6px 14px', borderRadius: 'var(--aork-radius-sm, 8px)', border: '1px solid transparent',
-    background: 'var(--aork-error, #c0392b)', color: 'var(--aork-on-primary, #ffffff)', fontSize: 13, cursor: 'pointer', lineHeight: 1.4,
-  },
-  buttonQuiet: {
-    padding: '4px 10px', borderRadius: 'var(--aork-radius-sm, 8px)', border: 'none',
-    background: 'transparent', color: 'var(--aork-primary, #59759c)', fontSize: 12, cursor: 'pointer',
-  },
+  // 按钮已迁移到 proxy.module.css 的 buttonPrimary/buttonNeutral/buttonDanger/linkButton 类
+  //（内联样式无法表达 :hover / :active / :focus-visible 反馈）；这里只留无交互态的常量。
   input: {
-    padding: '6px 8px', borderRadius: 'var(--aork-radius-sm, 8px)', border: '1px solid var(--aork-border-strong, #d5d8dd)',
-    background: 'var(--aork-surface, #ffffff)', color: 'var(--aork-text, #0f1115)', fontSize: 13, minWidth: 0,
+    padding: '6px 8px', borderRadius: 'var(--ap-radius-control)', border: '1px solid var(--aork-border-strong)',
+    background: 'var(--aork-surface)', color: 'var(--aork-text)', fontSize: 'var(--aork-fs-body)', minWidth: 0,
   },
   select: {
-    padding: '6px 8px', borderRadius: 'var(--aork-radius-sm, 8px)', border: '1px solid var(--aork-border-strong, #d5d8dd)',
-    background: 'var(--aork-surface, #ffffff)', color: 'var(--aork-text, #0f1115)', fontSize: 13, minWidth: 0,
+    padding: '6px 8px', borderRadius: 'var(--ap-radius-control)', border: '1px solid var(--aork-border-strong)',
+    background: 'var(--aork-surface)', color: 'var(--aork-text)', fontSize: 'var(--aork-fs-body)', minWidth: 0,
   },
-  fieldLabel: { display: 'flex', flexDirection: 'column' as const, gap: 4, fontSize: 12, color: 'var(--aork-text-secondary, #4b5159)', minWidth: 0 },
-  hint: { margin: 0, fontSize: 12, color: 'var(--aork-text-tertiary, #7b8088)' },
-  errorText: { margin: 0, fontSize: 12, color: 'var(--aork-error, #c0392b)' },
-  okText: { margin: 0, fontSize: 12, color: 'var(--aork-success, #178a3a)' },
-  warnText: { margin: 0, fontSize: 12, color: 'var(--aork-warning, #a35a00)' },
-  row: { display: 'flex', alignItems: 'center', gap: 12, padding: '10px 0', borderTop: '1px solid var(--aork-border, #e5e7eb)', flexWrap: 'wrap' as const },
+  fieldLabel: { display: 'flex', flexDirection: 'column' as const, gap: 4, fontSize: 'var(--aork-fs-caption)', lineHeight: 'var(--aork-lh-caption)', color: 'var(--aork-text-secondary)', minWidth: 0 },
+  hint: { margin: 0, fontSize: 'var(--aork-fs-caption)', lineHeight: 'var(--aork-lh-caption)', color: 'var(--aork-text-tertiary)' },
+  errorText: { margin: 0, fontSize: 'var(--aork-fs-caption)', lineHeight: 'var(--aork-lh-caption)', color: 'var(--aork-danger-text)' },
+  okText: { margin: 0, fontSize: 'var(--aork-fs-caption)', lineHeight: 'var(--aork-lh-caption)', color: 'var(--aork-success)' },
+  warnText: { margin: 0, fontSize: 'var(--aork-fs-caption)', lineHeight: 'var(--aork-lh-caption)', color: 'var(--aork-warning-text)' },
+  row: { display: 'flex', alignItems: 'center', gap: 12, padding: '10px 0', borderTop: '1px solid var(--aork-border)', flexWrap: 'wrap' as const },
+  // 警告条 = soft 底 + text 字（cc-switch「警告永远是 soft 底 + 图标 + 文字」，删 color-mix 自拼）
   bannerWarn: {
-    border: '1px solid var(--aork-warning, #a35a00)', background: 'color-mix(in srgb, var(--aork-warning, #a35a00) 8%, transparent)',
-    color: 'var(--aork-warning, #a35a00)', borderRadius: 'var(--aork-radius-sm, 8px)', padding: '8px 12px', fontSize: 12, margin: 0,
+    border: '1px solid var(--aork-warning-border)', background: 'var(--aork-warning-soft)',
+    color: 'var(--aork-warning-text)', borderRadius: 'var(--ap-radius-panel)', padding: '8px 12px', fontSize: 'var(--aork-fs-caption)', lineHeight: 'var(--aork-lh-caption)', margin: 0,
   },
+  // 中性提示条 = bg-subtle 底（cc-switch notice neutral）
   bannerInfo: {
-    border: '1px solid var(--aork-border, #e5e7eb)', background: 'var(--aork-code, #f4f5f7)',
-    color: 'var(--aork-text-secondary, #4b5159)', borderRadius: 'var(--aork-radius-sm, 8px)', padding: '8px 12px', fontSize: 12, margin: 0,
+    border: '1px solid var(--aork-border)', background: 'var(--aork-bg-subtle)',
+    color: 'var(--aork-text-secondary)', borderRadius: 'var(--ap-radius-panel)', padding: '8px 12px', fontSize: 'var(--aork-fs-caption)', lineHeight: 'var(--aork-lh-caption)', margin: 0,
   },
   badge: {
-    display: 'inline-block', padding: '1px 8px', borderRadius: 999, fontSize: 11,
-    border: '1px solid var(--aork-border, #e5e7eb)', color: 'var(--aork-text-secondary, #4b5159)', background: 'var(--aork-code, #f4f5f7)',
+    display: 'inline-block', padding: '1px 8px', borderRadius: 'var(--ap-radius-full)', fontSize: 'var(--aork-fs-badge)', lineHeight: 'var(--aork-lh-badge)',
+    border: '1px solid var(--aork-border)', color: 'var(--aork-text-secondary)', background: 'var(--aork-code)',
   },
   badgeAccent: {
-    display: 'inline-block', padding: '1px 8px', borderRadius: 999, fontSize: 11,
-    border: '1px solid transparent', color: 'var(--aork-on-primary, #ffffff)', background: 'var(--aork-primary-fill, #2f6fed)',
+    display: 'inline-block', padding: '1px 8px', borderRadius: 'var(--ap-radius-full)', fontSize: 'var(--aork-fs-badge)', lineHeight: 'var(--aork-lh-badge)',
+    border: '1px solid transparent', color: 'var(--aork-action-on)', background: 'var(--aork-action)',
   },
   dot: (color: string): CSSProperties => ({ width: 8, height: 8, borderRadius: '50%', background: color, display: 'inline-block', flex: 'none' }),
   dialog: {
-    border: '1px solid var(--aork-border, #e5e7eb)', borderRadius: 'var(--aork-radius-md, 12px)', padding: 20,
-    background: 'var(--aork-surface, #ffffff)', color: 'var(--aork-text, #0f1115)', minWidth: 320, maxWidth: 480,
+    border: '1px solid var(--aork-border)', borderRadius: 'var(--ap-radius-dialog)', padding: 20,
+    background: 'var(--aork-surface)', color: 'var(--aork-text)', minWidth: 320, maxWidth: 480,
   },
   dialogActions: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 },
-  statLabel: { margin: 0, fontSize: 12, color: 'var(--aork-text-secondary, #4b5159)' },
-  statValue: { margin: 0, fontSize: 15, fontWeight: 600, fontVariantNumeric: 'tabular-nums', color: 'var(--aork-text, #0f1115)' },
+  statLabel: { margin: 0, fontSize: 'var(--aork-fs-caption)', lineHeight: 'var(--aork-lh-caption)', color: 'var(--aork-text-secondary)' },
+  // 运行统计值（cc-switch RoutingSection 同位置用 text-strong·600 + tabular-nums，不用 metric 大数字档）
+  statValue: { margin: 0, fontSize: 'var(--aork-fs-strong)', lineHeight: 'var(--aork-lh-strong)', fontWeight: 600, fontVariantNumeric: 'tabular-nums', color: 'var(--aork-text)' },
 } satisfies Record<string, CSSProperties | ((color: string) => CSSProperties)>;
 
 // ---------------------------------------------------------------------------
@@ -242,12 +262,13 @@ export function ConfirmDialog({ title, message, confirmLabel, cancelLabel = '取
     return () => { dialog.current?.close(); if (before?.isConnected) before.focus(); };
   }, []);
   return (
-    <dialog ref={dialog} aria-label={title} style={proxyStyles.dialog} onCancel={event => { event.preventDefault(); if (!busy) onCancel(); }}>
-      <h3 style={{ margin: '0 0 8px', fontSize: 15 }}>{title}</h3>
-      <div style={{ fontSize: 13, color: 'var(--aork-text-secondary, #4b5159)', lineHeight: 1.6 }}>{message}</div>
+    // 挂 .dialog 类获得 200ms 进场动画与 light-dark 遮罩；外观（边框/圆角/内边距）仍由内联样式承载
+    <dialog ref={dialog} aria-label={title} className={styles.dialog} style={proxyStyles.dialog} onCancel={event => { event.preventDefault(); if (!busy) onCancel(); }}>
+      <h3 style={{ margin: '0 0 8px', fontSize: 'var(--aork-fs-title)', lineHeight: 'var(--aork-lh-title)' }}>{title}</h3>
+      <div style={{ fontSize: 'var(--aork-fs-body)', color: 'var(--aork-text-secondary)', lineHeight: 'var(--aork-lh-body)' }}>{message}</div>
       <div style={proxyStyles.dialogActions}>
-        <button type="button" style={proxyStyles.button} disabled={busy} onClick={onCancel}>{cancelLabel}</button>
-        <button type="button" style={tone === 'destructive' ? proxyStyles.buttonDanger : proxyStyles.buttonSolid} disabled={busy} onClick={onConfirm}>{busy ? '执行中…' : confirmLabel}</button>
+        <button type="button" className={joinClasses(styles.buttonPrimary, styles.buttonNeutral)} disabled={busy} onClick={onCancel}>{cancelLabel}</button>
+        <button type="button" className={tone === 'destructive' ? joinClasses(styles.buttonPrimary, styles.buttonDanger) : styles.buttonPrimary} disabled={busy} onClick={onConfirm}>{confirmLabel}</button>
       </div>
     </dialog>
   );
@@ -259,17 +280,13 @@ export function ConfirmDialog({ title, message, confirmLabel, cancelLabel = '取
 
 export interface RoutingSectionProps {
   runtime: UiRuntime;
-  /** 当前 Agent 页签：路由中绑定列表按它过滤展示。 */
-  agent: AgentId;
   status: ProxyStatusView | undefined;
   overview: ProxyOverview | undefined;
-  /** 「前往」项目生效范围卡（总成滚动定位）。 */
-  onGoToBindings(): void;
-  /** 「前往」供应商分区（总成滚动定位）。 */
-  onGoToProviders(): void;
+  /** 「前往 ›」（proxy-using-apps-list）：总成切到该 Agent 页签并滚动到供应商分区。 */
+  onGoToAgent(agent: AgentId): void;
   /** 任一写命令成功后回调，总成负责重查 overview/status。 */
   onReload(): Promise<void> | void;
-  /** 保存 proxy_config 局部补丁（监听地址/端口/日志开关），总成统一走 updateProxyConfig。 */
+  /** 保存 proxy_config 局部补丁（监听地址/端口/连接地址/日志开关），总成统一走 updateProxyConfig。 */
   onSaveSettings(patch: Partial<ProxyEngineSettings>): Promise<void>;
 }
 
@@ -281,230 +298,347 @@ export function describeGlobalBinding(binding: GlobalBinding | undefined, provid
   return provider ? `直连供应商「${provider.name}」` : '官方直连';
 }
 
-export function RoutingSection({ runtime, agent, status, overview, onGoToBindings, onGoToProviders, onReload, onSaveSettings }: RoutingSectionProps) {
+/** 节标题行（settings-routing-section-layout；cc SettingsBlock：15/600 标题 +「?」说明卡，
+ * 节内 12px 间距——节与节之间的 28px 由总成页面容器统一给）。 */
+function SettingsSection({ id, title, helpTitle, help, children, labelledBy }: {
+  id?: string | undefined;
+  title: string;
+  helpTitle?: string | undefined;
+  help?: ReactNode | undefined;
+  children: ReactNode;
+  labelledBy?: string | undefined;
+}): ReactNode {
+  return (
+    <section id={id} aria-labelledby={labelledBy} style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 28 }}>
+        <h2 id={labelledBy} style={{ margin: 0, fontSize: 'var(--aork-fs-section)', lineHeight: 'var(--aork-lh-section)', fontWeight: 600, color: 'var(--aork-text)' }}>{title}</h2>
+        {help !== undefined && <HelpTip title={helpTitle ?? title}>{help}</HelpTip>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** 设置卡片（cc SettingsCard：1px 边框、surface 底、行间 1px 分隔线）。 */
+function SettingsCard({ children }: { children: ReactNode }): ReactNode {
+  return <div className={styles.settingsCard}>{children}</div>;
+}
+
+export function RoutingSection({ runtime, status, overview, onGoToAgent, onReload, onSaveSettings }: RoutingSectionProps) {
   const config = overview?.config;
   const running = status?.running ?? false;
   const [address, setAddress] = useState('127.0.0.1');
   const [port, setPort] = useState('0');
   const [addressError, setAddressError] = useState('');
   const [portError, setPortError] = useState('');
+  const [clientHostDraft, setClientHostDraft] = useState('');
+  const [clientHostError, setClientHostError] = useState('');
+  const [savingListen, setSavingListen] = useState(false);
+  const [savingClientHost, setSavingClientHost] = useState(false);
   const [confirmExitAll, setConfirmExitAll] = useState(false);
   const [controlBusy, setControlBusy] = useState(false);
-  const [actionError, setActionError] = useState('');
-  const [actionNotice, setActionNotice] = useState('');
 
-  // 配置到达/变化时同步输入框（cc-switch RoutingSection.tsx:113-118 同款语义）。
+  // 配置到达/变化时同步输入框（cc-switch RoutingSection.tsx:113-122 同款语义）。
   useEffect(() => {
     if (!config) return;
     setAddress(config.listenAddress);
     setPort(String(config.listenPort));
   }, [config]);
+  useEffect(() => {
+    if (config) setClientHostDraft(config.clientHost ?? '');
+  }, [config]);
 
   const listenDirty = Boolean(config) && (address.trim() !== (config?.listenAddress ?? '') || port.trim() !== String(config?.listenPort ?? 0));
+  const clientHostDirty = Boolean(config) && clientHostDraft.trim() !== (config?.clientHost ?? '');
 
-  // —— 路由绑定（stopBlocked 与列表共用一份事实）——
-  const workspaceRouteBindings = overview?.workspaceBindings.filter(binding => binding.mode === 'route') ?? [];
+  // —— 路由绑定（stopBlocked 与「正在使用」列表共用一份事实）——
   const globalRouteAgents = AGENT_IDS.filter(candidate => overview?.agents[candidate].globalBinding.mode === 'route');
-  const stopBlocked = workspaceRouteBindings.length > 0 || globalRouteAgents.length > 0;
-  const stopReason = stopBlocked ? '存在使用本地路由的绑定（全局默认或项目覆盖）：停止后相关项目启动会失败。请先执行「全部回到直连」。' : '';
+  const usingApps = globalRouteAgents.map(agent => {
+    const binding = overview?.agents[agent].globalBinding;
+    const pool = overview?.agents[agent].providers ?? [];
+    const routeName = (binding?.routeProviderId !== undefined ? pool.find(item => item.id === binding.routeProviderId)?.name : undefined) ?? '—';
+    return { agent, routeName };
+  });
+  const usingCount = usingApps.length;
+  const stopBlocked = usingCount > 0 || (overview?.workspaceBindings.some(item => item.mode === 'route') ?? false);
+  const stopReason = stopBlocked ? '还有应用在用路由服务，先让它们回到直连。' : '';
 
-  // 当前列表：当前 Agent 的全局路由行 + 该 Agent 的工作区路由行。
-  const providerPool = overview?.agents[agent].providers ?? [];
-  const routingRows: ProxyRoutingEntry[] = [
-    ...(overview?.agents[agent].globalBinding.mode === 'route' ? [{ source: 'global', workspaceId: '', agent } satisfies ProxyRoutingEntry] : []),
-    ...workspaceRouteBindings.filter(binding => binding.agent === agent).map(binding => ({
-      source: 'workspace',
-      workspaceId: binding.workspaceId,
-      agent: binding.agent,
-      ...(binding.providerId ? { providerId: binding.providerId } : {}),
-    } satisfies ProxyRoutingEntry)),
-  ];
-
-  // 未监听告警态：当前 Agent 有路由诉求但引擎未运行（AGENT_PROXY_UNAVAILABLE 兜底语义）。
-  const routeDemandedButDown = !running && routingRows.length > 0;
-
-  async function control(action: ProxyControlAction) {
-    if (controlBusy) return;
-    setControlBusy(true); setActionError(''); setActionNotice('');
+  async function control(action: ProxyControlAction, options: { silent?: boolean } = {}): Promise<void> {
+    if (controlBusy && options.silent !== true) return;
+    if (options.silent !== true) setControlBusy(true);
     try {
-      await runtime.command(AGENT_PROXY.commands.proxyControl, { action }, crypto.randomUUID());
+      // 命令返回最新 statusView：start toast 的地址/端口取引擎实际回写值（listenPort=0 动态分配）。
+      const view = await runtime.command<ProxyStatusView>(AGENT_PROXY.commands.proxyControl, { action }, crypto.randomUUID());
       await onReload();
-      setActionNotice(action === 'stop' ? '本地路由服务已停止' : action === 'start' ? '本地路由服务已启动' : '本地路由服务已重启');
+      if (options.silent !== true) {
+        // cc-switch useProxyStatus：启停结果一律 toast（server.started/stopped 原文）。
+        if (action === 'stop') toast.success('路由服务已停止');
+        else toast.success(`路由服务已启动 - ${config?.listenAddress ?? '127.0.0.1'}:${view.listenPort > 0 ? view.listenPort : ''}`);
+      }
     } catch (failure) {
-      setActionError(failure instanceof Error ? failure.message : '代理控制命令执行失败');
+      if (options.silent !== true) {
+        const detail = failure instanceof Error ? failure.message : '代理控制命令执行失败';
+        toast.error(`${action === 'stop' ? '停止路由服务失败' : '启动路由服务失败'}：${detail}`);
+      } else if (failure instanceof Error) toast.error(failure.message);
     } finally {
-      setControlBusy(false);
+      if (options.silent !== true) setControlBusy(false);
     }
   }
 
   async function saveListen() {
-    if (!config) return;
+    if (!config || savingListen) return;
     const trimmedAddress = address.trim().replace(/^localhost$/, '127.0.0.1');
     const trimmedPort = port.trim();
     const portValue = /^\d+$/.test(trimmedPort) ? Number(trimmedPort) : NaN;
     const addressOk = isValidListenAddress(trimmedAddress);
+    // cc-switch 口径 1024-65535；aork 扩展：0 = 动态分配（提示里注明）。
     const portOk = Number.isInteger(portValue) && (portValue === 0 || (portValue >= 1024 && portValue <= 65535));
-    setAddressError(addressOk ? '' : '监听地址无效：仅支持 localhost / IPv4 / IPv6 字面量');
-    setPortError(portOk ? '' : '端口需为 0（动态分配）或 1024–65535');
+    setAddressError(addressOk ? '' : '地址无效，请输入 IPv4（如 127.0.0.1）、IPv6（如 ::1）或 localhost');
+    setPortError(portOk ? '' : '端口无效，请输入 1024-65535 之间的数字');
     if (!addressOk || !portOk) return;
+    setSavingListen(true);
     try {
       await onSaveSettings({ listenAddress: trimmedAddress, listenPort: portValue });
-      setActionNotice('监听设置已保存');
-      // cc-switch「保存并重启」语义：运行中改地址/端口需重启引擎生效。
-      if (status?.running) await control('restart');
+      toast.success('路由配置已保存');
+      // cc-switch「保存并重启服务」语义：运行中改地址/端口需重启引擎生效（静默，不叠 toast）。
+      if (running) await control('restart', { silent: true });
     } catch (failure) {
-      setActionError(failure instanceof Error ? failure.message : '监听设置保存失败');
+      const message = failure instanceof Error ? failure.message : '监听设置保存失败';
+      toast.error(`保存失败：${message}`);
+    } finally {
+      setSavingListen(false);
+    }
+  }
+
+  async function saveClientHost() {
+    if (!config || savingClientHost) return;
+    const trimmed = clientHostDraft.trim();
+    const ok = isValidClientHost(trimmed);
+    setClientHostError(ok ? '' : '请输入客户端能访问到的 IP 地址或主机名');
+    if (!ok) return;
+    setSavingClientHost(true);
+    try {
+      // 空串 = 清空（按监听地址推导）；总成 updateSettings 的合并语义把空串视为未配置不落字段。
+      await onSaveSettings({ clientHost: trimmed });
+      toast.success('路由配置已保存');
+    } catch (failure) {
+      const message = failure instanceof Error ? failure.message : '连接地址保存失败';
+      toast.error(`保存失败：${message}`);
+    } finally {
+      setSavingClientHost(false);
     }
   }
 
   async function exitAllToDirect() {
     setConfirmExitAll(false);
-    setActionError(''); setActionNotice('');
     setControlBusy(true);
-    const failures: string[] = [];
     try {
-      for (const binding of workspaceRouteBindings) {
-        const payload = { workspaceId: binding.workspaceId, agent: binding.agent, mode: 'inherit' } as const;
-        try {
-          await runtime.command(AGENT_PROXY.durableCommands.setWorkspaceBinding, payload, commandIdWithRetry('agentProxy.setWorkspaceBinding', payload));
-        } catch (failure) {
-          failures.push(`${binding.workspaceId.slice(0, 8)}…/${AGENT_LABELS[binding.agent]}：${failure instanceof Error ? failure.message : '恢复继承失败'}`);
-        }
-      }
-      for (const candidate of globalRouteAgents) {
-        const payload = { agent: candidate, mode: 'provider', providerId: null } as const;
-        try {
-          await runtime.command(AGENT_PROXY.durableCommands.switchProvider, payload, commandIdWithRetry('agentProxy.switchProvider', payload));
-        } catch (failure) {
-          failures.push(`${AGENT_LABELS[candidate]} 全局默认：${failure instanceof Error ? failure.message : '恢复直连失败'}`);
-        }
-      }
+      await runtime.command(AGENT_PROXY.commands.exitAllToDirect, {}, crypto.randomUUID());
       await onReload();
-      if (failures.length) setActionError(`部分绑定恢复失败：${failures.join('；')}`);
-      else setActionNotice('已全部回到直连');
+      toast.success('路由服务已关闭，所有应用已退回直连');
+    } catch (failure) {
+      const detail = failure instanceof Error ? failure.message : '停止失败';
+      toast.error(`停止失败: ${detail}`);
     } finally {
       setControlBusy(false);
     }
   }
 
   return (
-    <section className={styles.sectionCard} aria-labelledby="agent-proxy-routing-title">
-      <h3 id="agent-proxy-routing-title" className={styles.sectionTitle}>本地路由服务</h3>
-      <p className={styles.muted}>本机回环反向代理：按项目把 Claude Code / Codex / Gemini CLI 的请求转发到指定供应商或故障转移链，协议转换与凭据注入都在本机完成。</p>
-
-      {actionError && <p role="alert" style={{ ...proxyStyles.errorText, margin: '8px 0 0' }}>{actionError}</p>}
-      {actionNotice && !actionError && <p role="status" style={{ ...proxyStyles.okText, margin: '8px 0 0' }}>{actionNotice}</p>}
-
-      {/* 服务状态行 */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap', padding: '12px 0 4px' }}>
-        <div style={{ minWidth: 0, flex: 1 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, color: 'var(--aork-text, #0f1115)' }}>
-            <span aria-hidden="true" style={proxyStyles.dot(running ? 'var(--aork-success, #178a3a)' : 'var(--aork-text-caption, #a0a5ad)')} />
-            Agent 本地路由
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--aork-text-secondary, #4b5159)', marginTop: 2 }}>
-            {running
-              ? <>已运行 {formatUptime(status?.uptimeSeconds ?? 0)}{status && status.listenPort > 0 ? ` · 监听 ${config?.listenAddress ?? '127.0.0.1'}:${status.listenPort}` : ''}</>
-              : '未运行'}
-          </div>
-        </div>
-        {running && (
-          <dl style={{ display: 'flex', gap: 24, textAlign: 'right', margin: 0 }}>
-            <div><dt style={proxyStyles.statLabel}>总请求</dt><dd style={proxyStyles.statValue}>{(status?.totalRequests ?? 0).toLocaleString('zh-CN')}</dd></div>
-            <div><dt style={proxyStyles.statLabel}>成功率</dt><dd style={proxyStyles.statValue}>{`${(status?.successRate ?? 0).toFixed(1)}%`}</dd></div>
-            <div><dt style={proxyStyles.statLabel}>活跃连接</dt><dd style={proxyStyles.statValue}>{(status?.activeConnections ?? 0).toLocaleString('zh-CN')}</dd></div>
-          </dl>
-        )}
-        {running
-          ? <button type="button" style={proxyStyles.button} disabled={controlBusy || stopBlocked} title={stopReason} onClick={() => void control('stop')}>停止服务</button>
-          : <button type="button" style={proxyStyles.buttonSolid} disabled={controlBusy} onClick={() => void control('start')}>启动服务</button>}
-      </div>
-
-      {routeDemandedButDown && (
-        <p role="alert" style={{ ...proxyStyles.bannerWarn, marginTop: 8 }}>
-          本地路由服务未运行，但当前 Agent 存在 {routingRows.length} 条路由绑定：这些项目的下次启动会收到「本地代理服务未运行」而失败。请启动服务，或把相关项目恢复直连。
-        </p>
-      )}
-
-      {/* 监听地址 / 端口 */}
-      <div style={proxyStyles.row}>
-        <span style={{ fontSize: 13, color: 'var(--aork-text, #0f1115)', minWidth: 84 }}>监听地址</span>
-        <label style={proxyStyles.fieldLabel}>
-          地址
-          <input style={{ ...proxyStyles.input, width: 160 }} value={address} aria-invalid={addressError ? true : undefined}
-            onChange={event => setAddress(event.target.value)} />
-          <span style={addressError ? proxyStyles.errorText : proxyStyles.hint}>{addressError || 'localhost / IPv4 / IPv6'}</span>
-        </label>
-        <label style={proxyStyles.fieldLabel}>
-          端口
-          <input style={{ ...proxyStyles.input, width: 110 }} value={port} inputMode="numeric" aria-invalid={portError ? true : undefined}
-            onChange={event => setPort(event.target.value)} />
-          <span style={portError ? proxyStyles.errorText : proxyStyles.hint}>
-            {portError || (config?.listenPort === 0 && running && status && status.listenPort > 0 ? `0 = 动态分配（实际 ${status.listenPort}）` : '0 = 动态分配；或 1024–65535')}
-          </span>
-        </label>
-        <button type="button" style={proxyStyles.button} disabled={!listenDirty || controlBusy} onClick={() => void saveListen()}>保存并重启</button>
-      </div>
-
-      {/* 日志开关 */}
-      <div style={proxyStyles.row}>
-        <span style={{ fontSize: 13, color: 'var(--aork-text, #0f1115)', minWidth: 84 }}>请求日志</span>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--aork-text, #0f1115)' }}>
-          <input type="checkbox" checked={config?.loggingEnabled ?? false} disabled={!config}
-            onChange={event => { void onSaveSettings({ loggingEnabled: event.target.checked }).catch(failure => setActionError(failure instanceof Error ? failure.message : '日志开关保存失败')); }} />
-          记录请求日志（模型、延迟、Token 用量与错误）
-        </label>
-      </div>
-
-      {/* 路由中绑定列表 */}
-      <div style={{ ...proxyStyles.row, flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
-        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--aork-text, #0f1115)' }}>
-          正在使用路由（{AGENT_LABELS[agent]}）{routingRows.length > 0 ? ` · ${routingRows.length} 条` : ''}
-        </div>
-        {routingRows.length === 0
-          ? <p style={{ ...proxyStyles.hint, margin: 0, border: '1px dashed var(--aork-border, #e5e7eb)', borderRadius: 'var(--aork-radius-sm, 8px)', padding: '8px 12px' }}>
-              {AGENT_LABELS[agent]} 当前没有路由绑定：全局默认直连，也没有项目覆盖到本地路由。
-            </p>
-          : routingRows.map(entry => {
-              const providerName = entry.source === 'global'
-                ? '故障转移链'
-                : (entry.providerId ? providerPool.find(item => item.id === entry.providerId)?.name ?? entry.providerId : '官方直连');
-              return (
-                <div key={`${entry.source}:${entry.workspaceId}:${entry.agent}`} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '6px 0' }}>
-                  <span aria-hidden="true" style={proxyStyles.dot('var(--aork-primary, #59759c)')} />
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--aork-text, #0f1115)' }}>
-                      {entry.source === 'global' ? <>全局默认绑定 <span style={{ color: 'var(--aork-text-tertiary, #7b8088)' }}>·</span> 本地路由</>
-                        : <>工作区 <code style={{ fontSize: 12 }}>{entry.workspaceId.slice(0, 8)}…</code> <span style={{ color: 'var(--aork-text-tertiary, #7b8088)' }}>·</span> 本地路由</>}
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--aork-text-secondary, #4b5159)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      路由目标：{providerName}
-                    </div>
+    <>
+      {/* ── 节「服务」：路由服务行 + 监听地址与端口 + 连接地址 + 记录请求用量 ── */}
+      <SettingsSection id="agent-proxy-routing" labelledBy="agent-proxy-routing-title" title="服务">
+        <SettingsCard>
+          {/* 首行：卡内标题「路由服务」13px/500 +「?」（proxy-service-card-header）、
+              状态行（proxy-service-status-line）、统计（proxy-service-stats）、启停钮 */}
+          <div className={joinClasses(styles.settingsRow, styles.settingsRowLead)}>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 'var(--aork-fs-body)', fontWeight: 500, color: 'var(--aork-text)' }}>
+                路由服务
+                <HelpTip title="路由服务">
+                  路由模式和聚合模式下，请求先经过本机的路由服务再转给供应商。进入这两种模式时会自动启动。
+                </HelpTip>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2, fontSize: 'var(--aork-fs-caption)', lineHeight: 'var(--aork-lh-caption)', color: 'var(--aork-text-secondary)' }}>
+                <span aria-hidden="true" className={styles.serviceDot} data-running={running || undefined} />
+                {running ? `运行中 · 已运行 ${formatUptime(status?.uptimeSeconds ?? 0)}` : '已停止'}
+              </div>
+            </div>
+            {running && (
+              <dl style={{ display: 'flex', gap: 24, textAlign: 'right', margin: 0 }}>
+                {([['总请求数', (status?.totalRequests ?? 0).toLocaleString('zh-CN')], ['成功率', `${(status?.successRate ?? 0).toFixed(1)}%`], ['活跃连接', (status?.activeConnections ?? 0).toLocaleString('zh-CN')]] as const).map(([label, value]) => (
+                  <div key={label}>
+                    <dt style={{ margin: 0, fontSize: 'var(--aork-fs-caption)', lineHeight: 'var(--aork-lh-caption)', color: 'var(--aork-text-secondary)' }}>{label}</dt>
+                    <dd style={{ margin: 0, fontSize: 'var(--aork-fs-body)', lineHeight: 'var(--aork-lh-body)', fontWeight: 600, fontVariantNumeric: 'tabular-nums', color: 'var(--aork-text)' }}>{value}</dd>
                   </div>
-                  <button type="button" style={proxyStyles.buttonQuiet} onClick={entry.source === 'global' ? onGoToProviders : onGoToBindings}>前往</button>
+                ))}
+              </dl>
+            )}
+            {running
+              ? (
+                <DisabledReason reason={stopReason || undefined}>
+                  <button type="button" className={joinClasses(styles.buttonPrimary, styles.buttonNeutral)} disabled={controlBusy} onClick={() => void control('stop')}>停止服务</button>
+                </DisabledReason>
+              )
+              : <button type="button" className={joinClasses(styles.buttonPrimary, styles.buttonNeutral)} disabled={controlBusy} onClick={() => void control('start')}>启动服务</button>}
+          </div>
+
+          {/* 引擎热更新失败告警（status.hotUpdateError；aork 特有，卡内唯一告警行） */}
+          {status?.hotUpdateError && (
+            <p role="alert" style={{ ...proxyStyles.bannerWarn, margin: 0, border: 'none', borderBottom: '1px solid var(--aork-warning-border)', borderRadius: 0 }}>
+              配置热更新失败：{status.hotUpdateError}。服务继续沿用上一次的运行配置；修正设置后重新保存即可。
+            </p>
+          )}
+
+          {/* 监听地址与端口（proxy-listen-address-port） */}
+          <div className={styles.settingsRow}>
+            <div style={{ minWidth: 0, flex: 1, display: 'flex', alignItems: 'flex-start' }}>
+              <span style={{ fontSize: 'var(--aork-fs-body)', fontWeight: 500, color: 'var(--aork-text)' }}>监听地址与端口</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexShrink: 0 }}>
+              <label style={proxyStyles.fieldLabel}>
+                <span style={{ fontWeight: 500 }}>监听地址</span>
+                <input style={{ ...proxyStyles.input, width: 150 }} value={address} aria-invalid={addressError ? true : undefined}
+                  onChange={event => setAddress(event.target.value)} />
+                <span style={addressError ? proxyStyles.errorText : proxyStyles.hint}>{addressError || '推荐 127.0.0.1'}</span>
+              </label>
+              <label style={proxyStyles.fieldLabel}>
+                <span style={{ fontWeight: 500 }}>监听端口</span>
+                <input style={{ ...proxyStyles.input, width: 96 }} value={port} inputMode="numeric" aria-invalid={portError ? true : undefined}
+                  onChange={event => setPort(event.target.value)} />
+                <span style={portError ? proxyStyles.errorText : proxyStyles.hint}>
+                  {portError || (config?.listenPort === 0 && running && status !== undefined && status.listenPort > 0
+                    ? `1024–65535；0 = 动态分配（实际 ${status.listenPort}）`
+                    : `1024–65535${config?.listenPort === 0 ? '；0 = 动态分配' : ''}`)}
+                </span>
+              </label>
+              <button
+                type="button"
+                className={joinClasses(styles.buttonPrimary, styles.buttonNeutral)}
+                style={{ marginTop: 22 }}
+                disabled={!listenDirty || savingListen || controlBusy}
+                onClick={() => void saveListen()}
+              >
+                {savingListen && <Spinner size={14} label="保存中" />}
+                保存并重启服务
+              </button>
+            </div>
+          </div>
+
+          {/* 连接地址（proxy-client-host） */}
+          <div className={styles.settingsRow}>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ fontSize: 'var(--aork-fs-body)', fontWeight: 500, color: 'var(--aork-text)' }}>连接地址</span>
+                <HelpTip title="连接地址">
+                  写进客户端配置的代理主机。留空时按监听地址推导。客户端无法通过本机回环访问时填写，例如 WSL2（NAT 模式）里的 Claude Code 会话：把监听地址设为 0.0.0.0，在这里填 WSL 能访问到的宿主 IP，并在防火墙中放行端口。
+                </HelpTip>
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexShrink: 0 }}>
+              <label style={proxyStyles.fieldLabel}>
+                <input
+                  style={{ ...proxyStyles.input, width: 262 }}
+                  value={clientHostDraft}
+                  placeholder={defaultClientHost(config?.listenAddress ?? '127.0.0.1')}
+                  aria-label="连接地址"
+                  aria-invalid={clientHostError ? true : undefined}
+                  onChange={event => setClientHostDraft(event.target.value)}
+                />
+                <span style={clientHostError ? proxyStyles.errorText : proxyStyles.hint}>{clientHostError || '客户端连路由用的地址；留空按监听地址'}</span>
+              </label>
+              <button
+                type="button"
+                className={joinClasses(styles.buttonPrimary, styles.buttonNeutral)}
+                style={{ marginTop: 0 }}
+                disabled={!config || savingClientHost}
+                onClick={() => void saveClientHost()}
+              >
+                {savingClientHost && <Spinner size={14} label="保存中" />}
+                保存
+              </button>
+            </div>
+          </div>
+
+          {/* 记录请求用量开关行（request-logging-switch-row） */}
+          <div className={styles.settingsRow}>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ fontSize: 'var(--aork-fs-body)', fontWeight: 500, color: 'var(--aork-text)' }}>记录请求用量</span>
+                <HelpTip title="记录请求用量">关闭后，用量统计里没有经路由的请求明细。</HelpTip>
+              </div>
+            </div>
+            <Switch
+              checked={config?.loggingEnabled ?? false}
+              disabled={!config}
+              onCheckedChange={checked => {
+                void onSaveSettings({ loggingEnabled: checked }).catch(failure => {
+                  // 失败 toast（zh.json proxy.logging.failed）并回滚：开关值派生自 config，
+                  // 保存失败时 config 未变，下一帧自动回到原值。
+                  const detail = failure instanceof Error ? failure.message : '保存请求执行失败';
+                  toast.error(`切换日志状态失败：${detail}`);
+                });
+              }}
+              ariaLabel="记录请求用量"
+            />
+          </div>
+        </SettingsCard>
+      </SettingsSection>
+
+      {/* ── 节「正在使用路由的应用 · N」（proxy-using-apps-list；跨三个 Agent 汇总） ── */}
+      <SettingsSection labelledBy="agent-proxy-using-title" title={`正在使用路由的应用 · ${usingCount}`}>
+        {usingCount === 0 ? (
+          <p style={{ ...proxyStyles.hint, margin: 0, border: '1px dashed var(--aork-border)', borderRadius: 'var(--ap-radius-panel)', padding: '12px 16px', color: 'var(--aork-text-tertiary)' }}>
+            没有应用在用路由。在应用页的「路由」页签里进入。
+          </p>
+        ) : (
+          <SettingsCard>
+            {usingApps.map(({ agent, routeName }) => (
+              <div key={agent} className={styles.settingsRow}>
+                <span aria-hidden="true" style={{ flex: 'none', display: 'inline-flex' }}>
+                  <BrandIcon name={agent} fallbackName={AGENT_LABELS[agent]} size={18} />
+                </span>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--aork-fs-body)', fontWeight: 500, color: 'var(--aork-text)' }}>
+                    {AGENT_LABELS[agent]}
+                    <span aria-hidden="true" style={{ color: 'var(--aork-text-tertiary)' }}>·</span>
+                    <span aria-hidden="true" className={joinClasses(styles.modeDot, styles.modeDot_route)} />
+                    <span style={{ fontWeight: 400, color: 'var(--aork-text-secondary)' }}>路由</span>
+                  </div>
+                  <div style={{ fontSize: 'var(--aork-fs-caption)', lineHeight: 'var(--aork-lh-caption)', color: 'var(--aork-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    路由到 {routeName}
+                  </div>
                 </div>
-              );
-            })}
-        {(routingRows.length > 0 || stopBlocked) && (
+                <button type="button" className={joinClasses(styles.buttonPrimary, styles.buttonQuiet, styles.buttonCompact)} onClick={() => onGoToAgent(agent)}>
+                  前往
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m9 18 6-6-6-6" />
+                  </svg>
+                </button>
+              </div>
+            ))}
+          </SettingsCard>
+        )}
+        {usingCount > 0 && (
           <div>
-            <button type="button" style={proxyStyles.button} disabled={controlBusy} onClick={() => setConfirmExitAll(true)}>全部回到直连</button>
-            <span style={{ ...proxyStyles.hint, marginLeft: 8 }}>把所有项目路由覆盖恢复为「继承全局」，并把全局默认切回直连。</span>
+            <button type="button" className={joinClasses(styles.buttonPrimary, styles.buttonNeutral)} disabled={controlBusy} onClick={() => setConfirmExitAll(true)}>全部回到直连</button>
           </div>
         )}
-      </div>
+      </SettingsSection>
 
+      {/* 可恢复的操作（路由目标、队列都保留），不用红色（cc ConfirmDialog variant=info） */}
       {confirmExitAll && (
         <ConfirmDialog
-          title="全部回到直连"
+          title="让所有应用回到直连？"
           tone="info"
-          confirmLabel="恢复直连"
+          confirmLabel="全部回到直连"
           busy={controlBusy}
-          message={`即将把 ${workspaceRouteBindings.length} 个项目路由覆盖恢复为「继承全局」${globalRouteAgents.length > 0 ? `，并把 ${globalRouteAgents.map(item => AGENT_LABELS[item]).join('、')} 的全局默认绑定切回直连` : ''}。路由目标与故障转移队列会保留，之后可随时重新启用本地路由。`}
+          message="在路由模式下的应用都会写回直连配置，然后停止路由服务。路由目标和队列会保留。"
           onConfirm={() => void exitAllToDirect()}
           onCancel={() => setConfirmExitAll(false)}
         />
       )}
-    </section>
+    </>
   );
 }
 
