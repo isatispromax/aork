@@ -6,18 +6,22 @@ import { pickEnvironment, resolveLoginShellEnvironment } from '@aork/sdk/server'
 import type { ServerPluginContext } from '@aork/sdk/server';
 import { AGENT_PROVIDER_REGISTRY, HOST_LAUNCH_ENVIRONMENT_NAMES } from '@aork/contracts/agent';
 import type { AgentLaunchDescription, AgentParameters, AgentProvider, AgentProviderRegistry, AuthenticationMethod, ProviderLaunchEnvironmentPlan } from '@aork/contracts/agent';
+import { AGENT_APPS } from '@aork/contracts/agent-apps';
 import { CATALOG, custom, customArgumentsLength, customCommandLength, definitionVersion, isNpm } from './catalog.js';
 import type { AdapterId, AdapterSpec, EntriesLogin, FilesLogin, NpmServer, StatusLogin } from './catalog.js';
 import { findOnPath, installDirectories, isExecutableFile, isRegularFile, searchDirectories, splitCommandLine } from './environment.js';
 import type { FileTest } from './environment.js';
 import { managedInstall } from './managed-install.js';
-import type { ManagedInstall } from './managed-install.js';
+import type { ManagedInstall, ManagedRelease } from './managed-install.js';
+import { applications } from './applications.js';
 import { loginTimeoutMilliseconds, probe, versionOf } from './probe.js';
 
 type Environment = Readonly<Record<string, string>>;
 type LoginObservation = 'observed' | 'absent' | 'unknown';
 /** One Adapter program found on the execution host. */
 type Resolved = { readonly kind: 'npm'; readonly entry: string; readonly arguments: readonly string[] } | { readonly kind: 'command'; readonly executable: string; readonly arguments: readonly string[] };
+type Candidate = { readonly path: string; readonly resolved: Resolved } &
+  ({ readonly source: 'configured' | 'external' } | { readonly source: 'managed'; readonly release: ManagedRelease });
 /** A program named by the Plugin configuration or by a Profile, with the arguments typed after it. */
 interface Override { readonly program: string; readonly arguments: readonly string[] }
 /** What the maintainer configured: the Adapters' explicit commands, and whether the common
@@ -112,38 +116,44 @@ async function locate(program: string, environment: Environment, extra: readonly
   return findOnPath(program, environment.PATH, extra, accept);
 }
 
-/** Finds one Agent type's ACP adapter on the execution host. Order: the explicit command, then
- * the managed install, then PATH and the account's install directories. An explicit command
- * that resolves to nothing is ignored and the search continues. */
-async function resolveAdapter(spec: AdapterSpec, discovery: Discovery, installer: ManagedInstall, environment: Environment): Promise<Resolved> {
+function managedProgram(spec: AdapterSpec, path: string): Resolved {
+  if (isNpm(spec)) return { kind: 'npm', entry: path, arguments: [] };
+  // The host's own Node is available even when a packaged desktop host starts with no Node on PATH.
+  return scriptPattern.test(path)
+    ? { kind: 'npm', entry: path, arguments: spec.server.arguments }
+    : { kind: 'command', executable: path, arguments: spec.server.arguments };
+}
+
+/** Search order also selects the active installation listed in Applications. A launch stops at the first match. */
+async function* discoverAdapters(spec: AdapterSpec, discovery: Discovery, installer: ManagedInstall, environment: Environment): AsyncGenerator<Candidate> {
   const override = discovery.overrides[spec.id];
-  const missing = (): never => { throw new AorkError('ADAPTER_MISSING', spec.missingMessage, 409); };
-  if (isNpm(spec)) {
-    // 1. The explicit command: the Adapter's own entry when it belongs to the pinned package,
-    //    otherwise whatever script the maintainer pointed at.
-    if (override) {
-      const found = await locate(override.program, environment, await extraDirectories(discovery, environment));
-      const entry = found ? ((await packageEntry(spec.server, found)) ?? (scriptPattern.test(found) ? found : undefined)) : undefined;
-      if (entry) return { kind: 'npm', entry, arguments: override.arguments };
-    }
-    // 2. The managed install.
-    const managed = await installer.entry(spec);
-    if (managed) return { kind: 'npm', entry: managed, arguments: [] };
-    // 3. PATH and the install directories, by bin name.
-    const directories = searchDirectories(environment.PATH, await extraDirectories(discovery, environment));
-    for (const directory of directories) {
-      const entry = await packageEntry(spec.server, join(directory, spec.server.bin));
-      if (entry) return { kind: 'npm', entry, arguments: [] };
-    }
-    return missing();
-  }
   if (override) {
-    const found = await locate(override.program, environment, await extraDirectories(discovery, environment), isExecutableFile);
-    if (found) return { kind: 'command', executable: found, arguments: [...override.arguments, ...spec.server.arguments] };
+    const found = await locate(override.program, environment, await extraDirectories(discovery, environment), isNpm(spec) ? isRegularFile : isExecutableFile);
+    if (isNpm(spec)) {
+      const entry = found ? ((await packageEntry(spec.server, found)) ?? (scriptPattern.test(found) ? found : undefined)) : undefined;
+      if (entry) yield { path: entry, source: 'configured', resolved: { kind: 'npm', entry, arguments: override.arguments } };
+    } else if (found) {
+      yield { path: found, source: 'configured', resolved: { kind: 'command', executable: found, arguments: [...override.arguments, ...spec.server.arguments] } };
+    }
   }
-  const found = await findOnPath(spec.server.command, environment.PATH, await extraDirectories(discovery, environment), isExecutableFile);
-  if (found) return { kind: 'command', executable: found, arguments: [...spec.server.arguments] };
-  return missing();
+  const release = await installer.current(spec);
+  if (release) yield { path: release.path, source: 'managed', release, resolved: managedProgram(spec, release.path) };
+  const program = spec.server.kind === 'npm' ? spec.server.bin : spec.server.command;
+  for (const directory of new Set(searchDirectories(environment.PATH, await extraDirectories(discovery, environment)))) {
+    const path = join(directory, program);
+    if (isNpm(spec)) {
+      const entry = await packageEntry(spec.server, path);
+      if (entry) yield { path, source: 'external', resolved: { kind: 'npm', entry, arguments: [] } };
+    } else if (await isExecutableFile(path)) {
+      const executable = await realpath(path).catch(() => undefined);
+      if (executable) yield { path, source: 'external', resolved: { kind: 'command', executable, arguments: spec.server.arguments } };
+    }
+  }
+}
+
+async function resolveAdapter(spec: AdapterSpec, discovery: Discovery, installer: ManagedInstall, environment: Environment): Promise<Resolved> {
+  for await (const candidate of discoverAdapters(spec, discovery, installer, environment)) return candidate.resolved;
+  throw new AorkError('ADAPTER_MISSING', spec.missingMessage, 409);
 }
 
 async function observeStatus(resolved: Resolved, status: StatusLogin, environment: Environment): Promise<LoginObservation> {
@@ -189,6 +199,7 @@ function observeNames(state: FilesLogin | EntriesLogin, root: string | undefined
 function adapterProvider(spec: AdapterSpec, discovery: Discovery, installer: ManagedInstall): AgentProvider {
   const fetchable = isNpm(spec);
   const loginState = spec.loginState;
+  const commandName = spec.server.kind === 'command' ? spec.server.command : undefined;
   const relocation = spec.launchEnvironment['native-oauth'];
   const plans: Partial<Record<AuthenticationMethod, ProviderLaunchEnvironmentPlan>> = {};
   for (const [method, plan] of Object.entries(spec.launchEnvironment) as [AuthenticationMethod, ProviderLaunchEnvironmentPlan][]) plans[method] = structuredClone(plan);
@@ -215,6 +226,23 @@ function adapterProvider(spec: AdapterSpec, discovery: Discovery, installer: Man
     parameters: [], description: spec.description,
     install: { ...spec.install },
     login: spec.login.map(entry => ({ authentication: entry.authentication, command: [...entry.command] })),
+    ...(commandName && spec.login.length ? {
+      async resolveLoginCommands(options?: { signal: AbortSignal }) {
+        const environment = await hostEnvironment();
+        const first = await discoverAdapters(spec, discovery, installer, environment).next();
+        throwIfAborted(options?.signal);
+        const candidate = first.value;
+        if (first.done || candidate.source !== 'managed') return undefined;
+        const command = candidate.resolved.kind === 'npm' ? [process.execPath, candidate.resolved.entry] : [candidate.resolved.executable];
+        return spec.login.map(entry => {
+          const index = entry.command.indexOf(commandName);
+          return {
+            authentication: entry.authentication,
+            command: index < 0 ? [...entry.command] : [...entry.command.slice(0, index), ...command, ...entry.command.slice(index + 1)],
+          };
+        });
+      },
+    } : {}),
     // Only the plans for the methods this type supports; names and nonsecret values only.
     launchEnvironment: plans,
     parseParameters(value) { if (Object.keys(value).length !== 0) throw new Error(`${spec.label} Profiles take no launch parameters`); return {}; },
@@ -313,10 +341,32 @@ export function activate(context: ServerPluginContext) {
   const discovery = readConfiguration(context.config);
   const installer = managedInstall(context.directories.pluginState);
   const disposers: Array<() => void> = [];
+  const provided = new Set<string>();
   // A Provider the registry refuses stays unregistered; the other Agent types keep working.
   for (const provider of [...CATALOG.map(spec => adapterProvider(spec, discovery, installer)), customProvider()]) {
-    try { disposers.push(registry.register(provider)); }
+    try { disposers.push(registry.register(provider)); provided.add(provider.id); }
     catch (error) { if (!isAorkError(error)) throw error; }
   }
-  context.effect(() => () => { for (const dispose of disposers.reverse()) dispose(); });
+  const apps = applications({
+    installer,
+    environment: hostEnvironment,
+    available: id => provided.has(id),
+    managedLaunch: (spec, path) => launchOf(managedProgram(spec, path)),
+    async *discover(spec, environment) {
+      for await (const candidate of discoverAdapters(spec, discovery, installer, environment)) {
+        const { resolved, ...info } = candidate;
+        yield { ...info, resolvedPath: resolved.kind === 'npm' ? resolved.entry : resolved.executable, launch: launchOf(resolved) };
+      }
+    },
+  });
+  context.provide(AGENT_APPS, apps);
+  context.lifecycleGuard({
+    acquireChange(affected) {
+      return { state: affected.includes(context.pluginId) && apps.busy() ? 'busy' : 'idle', release() {} };
+    },
+  });
+  context.effect(() => () => {
+    for (const dispose of disposers.reverse()) dispose();
+    return apps.close();
+  });
 }

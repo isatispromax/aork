@@ -25,6 +25,13 @@
         "order": 10,
         "label": "Agent 配置",
         "icon": "session"
+      },
+      {
+        "id": "profiles",
+        "target": "aork.agent.settings.sections@1",
+        "order": 10,
+        "label": "运行配置",
+        "icon": "settings"
       }
     ]
   },

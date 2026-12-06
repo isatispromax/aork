@@ -21,9 +21,9 @@
     "extensions": [
       {
         "id": "agent-proxy",
-        "target": "aork.settings.sections@1",
+        "target": "aork.agent.settings.sections@1",
         "order": 20,
-        "label": "Agent 代理",
+        "label": "连接与代理",
         "icon": "settings"
       }
     ]

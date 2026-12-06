@@ -44,7 +44,7 @@ import { resolveModelMetadata } from '../shared/modelMetadata.js';
 import type { ModelsDevResponse } from '../shared/modelsDev.js';
 import { codexPresetModelSources } from '../shared/presets/presetModelMetadata.js';
 import { fillCodexCatalogModel, metadataFilledAnything } from './modelMetadataFill.js';
-import { ConfirmDialog, FieldLabel, FullScreenPanel, HoverTip, ImeSafeInput, PROXY_UI_TEXT, TextField, joinClasses, toast, type ConfirmDialogState, type PresetEntry } from './shared.js';
+import { ChoiceField, ConfirmDialog, FieldLabel, FullScreenPanel, HoverTip, ImeSafeInput, PROXY_UI_TEXT, TextField, joinClasses, toast, type ConfirmDialogState, type PresetEntry } from './shared.js';
 import { PARTNER_PROMOTIONS, presetDisplayName } from './text.js';
 import { ProviderPresetSelector } from './ProviderPresetSelector.js';
 import { BrandIcon } from './brandIcons.js';
@@ -89,6 +89,7 @@ export interface ProviderFormValues extends ProviderFormData {
   category?: ProviderCategory | undefined;
   /** 编辑时的原 id（改名即换 id 的语义由服务端处理）。 */
   originalId?: string | undefined;
+  selectedCredentialRef?: string;
 }
 
 export interface ProviderFormInitialData {
@@ -97,6 +98,7 @@ export interface ProviderFormInitialData {
   websiteUrl?: string;
   notes?: string;
   settingsConfig?: Record<string, unknown>;
+  apiKeyRef?: string;
   category?: ProviderCategory;
   meta?: ProviderMeta;
   icon?: string;
@@ -106,6 +108,7 @@ export interface ProviderFormInitialData {
 export interface ProviderFormProps {
   agent: AgentId;
   runtime: UiRuntime;
+  credentials?: ReadonlyArray<{ id: string; label: string }>;
   /** 编辑时传原行投影；新增不传。 */
   initialData?: ProviderFormInitialData | undefined;
   /** 打开表单时正在看的模式格（页头「添加供应商」带进来；cc formModeView 语义）。
@@ -382,7 +385,7 @@ function presetRequestBaseUrl(agent: AgentId, preset: AnyAgentPreset): string {
 
 // ---------------------------------------------------------------------------
 
-export function ProviderForm({ agent, runtime, initialData, modeView, directModeFormatNotice, formId, onSubmittingChange, onPresetStepChange, backToPickSignal, onSubmit }: ProviderFormProps): ReactNode {
+export function ProviderForm({ agent, runtime, credentials = [], initialData, modeView, directModeFormatNotice, formId, onSubmittingChange, onPresetStepChange, backToPickSignal, onSubmit }: ProviderFormProps): ReactNode {
   void modeView; // 透传位：聚合引擎落地后按它选布局（cc AddProviderDialog modeView 同缝）。
   const isEditMode = Boolean(initialData);
 
@@ -442,7 +445,8 @@ export function ProviderForm({ agent, runtime, initialData, modeView, directMode
   const appTypeOf = agent === 'codex' ? 'codex' : agent === 'gemini' ? 'gemini' : undefined;
   // 编辑时入库 Key 是 PROXY_MANAGED 占位符：框内留空（占位「已保存，留空则保持不变」），
   // 模板值（${...}）不是秘密，原样显示；填了新值才会新建凭据（client.tsx 抽取段）。
-  const [hasSavedApiKey, setHasSavedApiKey] = useState(() => getApiKeyFromConfig(initialConfigText, appTypeOf).trim() === PROXY_AUTH_PLACEHOLDER);
+  const [hasSavedApiKey, setHasSavedApiKey] = useState(() => Boolean(initialData?.apiKeyRef) || getApiKeyFromConfig(initialConfigText, appTypeOf).trim() === PROXY_AUTH_PLACEHOLDER);
+  const [selectedCredentialRef, setSelectedCredentialRef] = useState('');
   const [apiKeyTouched, setApiKeyTouched] = useState(false);
   const [claudeApiKey, setClaudeApiKey] = useState(() => hideManagedApiKey(getApiKeyFromConfig(initialConfigText, appTypeOf)));
   const [geminiApiKey, setGeminiApiKey] = useState(() => hideManagedApiKey(getApiKeyFromConfig(initialConfigText, 'gemini')));
@@ -720,6 +724,17 @@ export function ProviderForm({ agent, runtime, initialData, modeView, directMode
     },
     [updateGeminiEnvField],
   );
+
+  const handleApiKeyChange = agent === 'claude' ? handleClaudeApiKeyChange : agent === 'codex' ? handleCodexApiKeyChange : handleGeminiApiKeyChange;
+  const editApiKey = (value: string) => {
+    setSelectedCredentialRef('');
+    handleApiKeyChange(value);
+  };
+  const selectCredential = (reference: string) => {
+    setSelectedCredentialRef(reference);
+    handleApiKeyChange(reference || hasSavedApiKey ? PROXY_AUTH_PLACEHOLDER : '');
+    setApiKeyTouched(false);
+  };
   const handleGeminiBaseUrlChange = useCallback(
     (value: string) => {
       // state 与 env 同存 trim 去尾斜杠后的值（cc handleGeminiBaseUrlChange 同口径：
@@ -884,14 +899,19 @@ export function ProviderForm({ agent, runtime, initialData, modeView, directMode
   useEffect(() => {
     fetchModelsSeqRef.current += 1;
     setFetchedModels(previous => (previous.length === 0 ? previous : []));
-  }, [currentBaseUrl, meta.isFullUrl, currentApiKey, meta.customUserAgent, meta.localProxyHeadersOverride]);
+    setIsFetchingModels(false);
+  }, [currentBaseUrl, meta.isFullUrl, currentApiKey, selectedCredentialRef, meta.customUserAgent, meta.localProxyHeadersOverride]);
 
   /** 编辑态且 Key 框未改动：走 providerId 路径（服务端按凭据引用解密），用户填了
    * 新 Key 才走明文参数路径（表单里的 PROXY_MANAGED 是占位符，拿去请求必失败）。 */
-  const savedKeyUsable = isEditMode && hasSavedApiKey && !apiKeyTouched && initialData?.id !== undefined;
+  const savedKeyUsable = isEditMode && hasSavedApiKey && !apiKeyTouched && !selectedCredentialRef && initialData?.id !== undefined;
 
   /** 按缺失项弹三种提示之一（cc model-fetch.ts showFetchModelsError 的前端预检段）。 */
   const precheckFetchModels = useCallback((): boolean => {
+    if (selectedCredentialRef) {
+      toast.error('请先保存所选凭据，再拉取模型。');
+      return false;
+    }
     const hasBaseUrl = currentBaseUrl.trim() !== '';
     const hasKey = currentApiKey.trim() !== '' || savedKeyUsable;
     if (!hasBaseUrl && !hasKey) {
@@ -907,7 +927,7 @@ export function ProviderForm({ agent, runtime, initialData, modeView, directMode
       return false;
     }
     return true;
-  }, [currentBaseUrl, currentApiKey, savedKeyUsable]);
+  }, [currentBaseUrl, currentApiKey, selectedCredentialRef, savedKeyUsable]);
 
   /** 拉取模型的接口格式（cc claudeModelFetchApiFormat + Gemini 固定原生协议 #8546：
    * 只有 Gemini Native / Gemini 走 google-generative-ai，其余保持 Bearer）。 */
@@ -1004,7 +1024,9 @@ export function ProviderForm({ agent, runtime, initialData, modeView, directMode
         console.warn('[ModelFetch] Failed:', error);
         showFetchModelsError(error);
       })
-      .finally(() => setIsFetchingModels(false));
+      .finally(() => {
+        if (fetchSeq === fetchModelsSeqRef.current) setIsFetchingModels(false);
+      });
   }, [agent, runtime, currentBaseUrl, currentApiKey, savedKeyUsable, initialData, precheckFetchModels, matchedPresetModelsUrl, fetchApiFormat, showFetchModelsError]);
 
   // ── 模型参数自动补全（cc useModelMetadataFill：同地址预设 → models.dev 同厂商 → 原厂；
@@ -1093,6 +1115,7 @@ export function ProviderForm({ agent, runtime, initialData, modeView, directMode
       setSelectedPresetId(value);
       setDraftCustomEndpoints([]);
       setApiKeyTouched(false);
+      setSelectedCredentialRef('');
       if (value === 'custom') {
         setActivePreset(null);
         setCategory(undefined);
@@ -1309,7 +1332,7 @@ export function ProviderForm({ agent, runtime, initialData, modeView, directMode
     const missingTemplate = agent === 'claude' && templateValueEntries.length > 0 ? validateTemplateValues() : null;
     if (missingTemplate) issues.push(`请填写 ${missingTemplate.label}`);
     // 编辑态已托管 Key 且框未改动：框内是留空（回显隐藏），不算「未填」
-    const savedKeyCounts = isEditMode && hasSavedApiKey && !apiKeyTouched;
+    const savedKeyCounts = Boolean(selectedCredentialRef) || (isEditMode && hasSavedApiKey && !apiKeyTouched);
     const submitted = readSubmitTimeCredentials();
     if (!name.trim()) issues.push('请填写供应商名称');
     if (category !== 'official' && category !== 'cloud_provider') {
@@ -1322,7 +1345,7 @@ export function ProviderForm({ agent, runtime, initialData, modeView, directMode
       if (agent === 'gemini' && !geminiApiKey.trim() && !savedKeyCounts) issues.push('非官方供应商请填写 API Key');
     }
     return issues;
-  }, [agent, name, category, readSubmitTimeCredentials, codexBaseUrl, codexApiKey, geminiBaseUrl, geminiApiKey, isEditMode, hasSavedApiKey, apiKeyTouched, templateValueEntries, validateTemplateValues]);
+  }, [agent, name, category, readSubmitTimeCredentials, codexBaseUrl, codexApiKey, geminiBaseUrl, geminiApiKey, selectedCredentialRef, isEditMode, hasSavedApiKey, apiKeyTouched, templateValueEntries, validateTemplateValues]);
 
   /** 新增时的 custom_endpoints 登记（cc Add 362-502 二选一）：测速面板已有新增端点时
    * 只存那些；否则登记预设 endpointCandidates ∪ 当前请求地址（去尾斜杠、http 开头、
@@ -1454,10 +1477,11 @@ export function ProviderForm({ agent, runtime, initialData, modeView, directMode
         ...(category !== undefined ? { category } : {}),
         ...(activePreset ? { presetId: activePreset.id, ...(activePreset.category !== undefined ? { presetCategory: activePreset.category } : {}) } : {}),
         ...(initialData?.id !== undefined ? { originalId: initialData.id } : {}),
+        ...(selectedCredentialRef ? { selectedCredentialRef } : {}),
       };
       await onSubmit(payload);
     },
-    [agent, buildSettingsConfig, category, isEditMode, initialData, activePreset, savedCustomEndpoints, seedCustomEndpointsForCreate, onSubmit],
+    [agent, buildSettingsConfig, category, isEditMode, initialData, activePreset, selectedCredentialRef, savedCustomEndpoints, seedCustomEndpointsForCreate, onSubmit],
   );
 
   /** zod 字段级校验（错误归属各字段；settingsConfig 错误紧跟配置编辑器）。 */
@@ -1597,6 +1621,8 @@ export function ProviderForm({ agent, runtime, initialData, modeView, directMode
   }, [selectedPresetId, category, geminiEnv, isEditMode]);
 
   const isOfficial = category === 'official';
+  const keyPlaceholder = selectedCredentialRef ? '使用所选凭据' : isEditMode && hasSavedApiKey ? SAVED_KEY_PLACEHOLDER : undefined;
+  const canChooseCredential = !isOfficial && credentials.length > 0 && (agent === 'claude' ? shouldShowApiKey : agent === 'gemini' ? geminiShouldShowApiKey : true);
 
   // 请求地址与测速入口的显示规则（cc ProviderForm 2408-2409）：官方与云厂商类目都不显示
   const shouldShowSpeedTest = category !== 'official' && category !== 'cloud_provider';
@@ -1708,6 +1734,17 @@ export function ProviderForm({ agent, runtime, initialData, modeView, directMode
 
       <TextField id="provider-website" label="官网链接" value={websiteUrl} onChange={setWebsiteUrl} error={fieldErrors.websiteUrl} placeholder="https://example.com（可选）" />
 
+      {canChooseCredential && <ChoiceField
+        id="agent-proxy-credential"
+        label="复用服务器凭据"
+        value={selectedCredentialRef}
+        options={[
+          { value: '', label: hasSavedApiKey ? '保留当前凭据或填写新 API Key' : '填写新 API Key' },
+          ...credentials.map(credential => ({ value: credential.id, label: credential.label })),
+        ]}
+        onChange={selectCredential}
+      />}
+
       {/* 图标选择器（cc BasicFormFields 的 FullScreenPanel + IconPicker 同构）：点选即选好并关面板 */}
       <FullScreenPanel open={iconPickerOpen} title={PROXY_UI_TEXT.iconPicker.selectTitle} onClose={() => setIconPickerOpen(false)}>
         <IconPicker
@@ -1723,9 +1760,9 @@ export function ProviderForm({ agent, runtime, initialData, modeView, directMode
         <ClaudeFormFields
           category={category}
           apiKey={claudeApiKey}
-          onApiKeyChange={handleClaudeApiKeyChange}
+          onApiKeyChange={editApiKey}
           shouldShowApiKey={shouldShowApiKey}
-          apiKeyPlaceholder={isEditMode && hasSavedApiKey ? SAVED_KEY_PLACEHOLDER : undefined}
+          apiKeyPlaceholder={keyPlaceholder}
           apiKeyField={(meta.apiKeyField ?? 'ANTHROPIC_AUTH_TOKEN') as ClaudeApiKeyField}
           onApiKeyFieldChange={handleApiKeyFieldChange}
           apiKeyUrl={apiKeyLinkUrl}
@@ -1774,8 +1811,8 @@ export function ProviderForm({ agent, runtime, initialData, modeView, directMode
         <CodexFormFields
           category={category}
           codexApiKey={codexApiKey}
-          onApiKeyChange={handleCodexApiKeyChange}
-          apiKeyPlaceholder={isEditMode && hasSavedApiKey ? SAVED_KEY_PLACEHOLDER : undefined}
+          onApiKeyChange={editApiKey}
+          apiKeyPlaceholder={keyPlaceholder}
           apiKeyUrl={apiKeyLinkUrl}
           partnerPromotion={activePartnerPromotion}
           apiFormat={(meta.apiFormat as CodexApiFormat | undefined) ?? 'openai_responses'}
@@ -1830,8 +1867,8 @@ export function ProviderForm({ agent, runtime, initialData, modeView, directMode
           category={category}
           shouldShowApiKey={geminiShouldShowApiKey}
           apiKey={geminiApiKey}
-          onApiKeyChange={handleGeminiApiKeyChange}
-          apiKeyPlaceholder={isEditMode && hasSavedApiKey ? SAVED_KEY_PLACEHOLDER : undefined}
+          onApiKeyChange={editApiKey}
+          apiKeyPlaceholder={keyPlaceholder}
           apiKeyUrl={apiKeyLinkUrl}
           partnerPromotion={activePartnerPromotion}
           partnerPromotionKey={geminiPartnerPromotionKey}

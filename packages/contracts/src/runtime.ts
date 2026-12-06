@@ -52,7 +52,9 @@ export interface AcpRuntime {
   readonly inputFacts?:FactSource<z.infer<typeof structuredInputFactSchema>>;
   readonly versions:RuntimeRun['runtime'];
   readonly environmentNames:readonly string[];
-  withAdmission<T>(usedPluginIds:readonly string[],operation:()=>Promise<T>):Promise<T>;
+  withAdmission<T>(usedPluginIds:readonly string[],operation:()=>Promise<T>,providerId?:string):Promise<T>;
+  /** Excludes Run admission and upgrades or removal of the same Agent program. */
+  withProgramMaintenance?<T>(providerId:string,programPath:string,operation:()=>Promise<T>):Promise<T>;
   acceptStart(transaction:SyncTransaction,launch:RunLaunch,recovery?:NativeRecoveryPreparation):void;
   acceptStop(transaction:SyncTransaction,owner:OwnerDescriptor,runId:string,generation:number):void;
   acceptPrompt(transaction:SyncTransaction,owner:OwnerDescriptor,input:{turnId:string;runId:string;generation:number;text:string;content:PromptContent[];configurationRevision?:number|undefined;configuration?:NegotiatedInput|undefined}):void;

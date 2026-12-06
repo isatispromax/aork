@@ -1,10 +1,8 @@
 /**
  * agent-proxy 设置界面总装入口（骨架的最终重写）。
  *
- * manifest ui.extensions 声明 `{ id: 'agent-proxy', target: 'aork.settings.sections@1' }`；
- * 宿主把扩展 id 限定为 `plugin:extension`（packages/ui/src/index.tsx:97 注册键、
- * workbench 设置层以限定 id 作左栏 entry 与 URL hash 精确匹配），因此本文件按裸 id
- * `agent-proxy` 注册，直达地址是 #settings=agent-proxy:agent-proxy。
+ * 由 Agent 配置入口通过 aork.agent.settings.sections@1 挂载。限定扩展 ID
+ * agent-proxy:agent-proxy 同时保留为连接视图的直达地址。
  *
  * 接线内容：
  * - registerExtension('agent-proxy', …) → <AgentProxySettings providersSection={…}/>，
@@ -221,6 +219,7 @@ function ProvidersSection(slot: ProvidersSlotContext): ReactNode {
             key={form.session}
             agent={form.agent}
             runtime={runtime}
+            credentials={slot.credentials}
             initialData={form.provider !== undefined ? initialDataOf(form.provider) : undefined}
             modeView={form.modeView}
             directModeFormatNotice={directModeFormatNotice}
@@ -320,7 +319,10 @@ async function buildProviderRecord(runtime: UiRuntime, agent: AgentId, values: P
   let apiKeyRef = original?.apiKeyRef;
   const locations = secretLocations(agent, settingsConfig);
   const plaintext = locations.map(location => location.read()).find(isPlaintextSecret);
-  if (plaintext !== undefined) {
+  if (values.selectedCredentialRef !== undefined) {
+    if (plaintext !== undefined) throw new Error('选择已有凭据时，请清空配置编辑器中的 API Key。');
+    apiKeyRef = values.selectedCredentialRef;
+  } else if (plaintext !== undefined) {
     // 凭据托管（agent-profiles durable command；payload 契约 = storeCredentialSchema）。
     // 写入托管前同样 trim（cc 三个 hooks 的写入前 trim 语义，#7593 与表单口径一致）。
     const credential = await runtime.command<{ id: string }>('agents.storeCredential', {
@@ -385,6 +387,7 @@ function initialDataOf(provider: Provider): ProviderFormInitialData {
     id: provider.id,
     name: provider.name,
     settingsConfig: provider.settingsConfig,
+    ...(provider.apiKeyRef !== undefined ? { apiKeyRef: provider.apiKeyRef } : {}),
     ...(provider.websiteUrl !== undefined ? { websiteUrl: provider.websiteUrl } : {}),
     ...(provider.notes !== undefined ? { notes: provider.notes } : {}),
     ...(provider.category !== undefined ? { category: provider.category } : {}),

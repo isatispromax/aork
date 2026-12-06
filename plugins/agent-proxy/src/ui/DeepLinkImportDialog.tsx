@@ -42,7 +42,7 @@ import styles from './proxy.module.css';
 
 const DEEPLINK_TEXT = {
   title: '确认导入供应商配置',
-  description: '以下配置将导入到 Agent 代理',
+  description: '以下配置将添加到对应 Agent 的供应商列表',
   parseError: '深链接解析失败',
   unsupportedResource: '只支持导入供应商类型的深链接',
   unsupportedApp: (app: string) => `不支持的 Agent 类型「${app}」：aork 目前只支持 Claude Code、Codex、Gemini CLI。`,

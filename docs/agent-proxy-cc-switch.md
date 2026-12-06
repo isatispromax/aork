@@ -5,6 +5,22 @@
 - 参考版本：cc-switch 本地克隆 `/home/isatis/gh/cc-switch`，`main` @ `55f5db0`（上游 `farion1231/cc-switch`）。
 - 最后核对：2026-12-05，aork `main` @ `1b700dc`（含当时的未提交改动）。
 
+## 0. Agent 配置工作区
+
+从「设置 → Agent 配置」进入。侧栏的「应用」负责执行宿主上的程序，Agent 页面负责其连接方式和供应商。「运行配置」管理会话选用的 Agent Profile，包括版本要求、启动参数、登录方式和凭据引用。供应商页面可以直接打开该 Agent 的运行配置。使用旧设置链接或桌面端供应商导入链接时，工作台仍会定位到对应页面。
+
+| 操作 | 生效规则 |
+| --- | --- |
+| 安装、升级、卸载 | 以宿主实际启动的程序为准。Claude Code 和 Codex 显示 ACP 适配器版本。自动操作按已验证的安装来源执行，卸载确认显示目标路径和命令。 |
+| 服务器账号登录、隔离登录、无需认证 | 运行使用 Profile 指定的登录态或认证方式。 |
+| API Key，官方直连 | 使用 Profile 选择的凭据和 Agent 默认端点。 |
+| API Key，指定供应商直连 | 使用绑定的供应商端点，以及该供应商配置的凭据。工作区覆盖优先于全局默认。 |
+| API Key，本地路由 | Agent 连接宿主代理，由代理选择上游并读取上游凭据。工作区覆盖优先于全局默认。 |
+
+Claude Code、Codex 和 Gemini CLI 的 API Key Profile 支持供应商绑定。运行配置与供应商引用同一个加密凭据库，凭据按 Agent 隔离。查看或切换引用时，界面只读凭据名称和状态。即使为工作区指定了供应商，API Key Profile 仍需要有效的基础凭据，供继承或切换到官方直连时使用。
+
+应用页参考 cc-switch 的已安装与未安装分组、检查更新、全部升级、重复路径和卸载确认。连接页继续使用 Aork 的主题与设置层。Aork 托管程序和已验证的 npm 全局安装支持自动管理，其他来源按原安装方式处理。 [cc-switch 应用页源码](https://github.com/farion1231/cc-switch/blob/193fd5017104bb692a495a16c5cbed7bca65a7a1/src/components/apps/AppsPage.tsx)
+
 ## 1. 两个代码库怎么对照
 
 | 内容 | cc-switch | aork |

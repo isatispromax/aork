@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {createPortal}from'react-dom';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent, ReactNode } from 'react';
 import type { ClientPluginContext, UiExtension, UiRuntime, ViewProps } from '@aork/sdk/client';
+import { AGENT_SETTINGS_SECTIONS } from '@aork/sdk/client';
 import { defaultPreferences, defaultSettingsNav, preferencesSchema, readPreferences, unreadPageSchema, WORKBENCH_INSPECTOR, WORKBENCH_INSPECTOR_TABS, type WorkbenchPreferences, type SettingsNavPreferences, type UnreadPage, type ReadTrackerContext, type WorkbenchLayoutContext, type InspectorTabContext } from '@aork/contracts/workbench';
 import { pendingIndexSchema, type PendingIndex } from '@aork/contracts/interaction';
 import { SESSION_CREATE, sessionReferencesSchema } from '@aork/contracts/session';
@@ -701,7 +702,10 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
     const needle = query.trim().toLowerCase();
     const searching = needle !== '';
     const visible = needle ? ordered.filter(entry => entry.label.toLowerCase().includes(needle)) : ordered;
-    const current = ordered.find(entry => entry.key === active) ?? visible[0] ?? ordered[0]!;
+    const agentSection = runtime.listExtensions(AGENT_SETTINGS_SECTIONS).find(extension => extension.id === active);
+    const current = ordered.find(entry => entry.key === active)
+        ?? (agentSection && ordered.find(entry => entry.key === 'agent-profiles:agents'))
+        ?? visible[0] ?? ordered[0]!;
     const groups: { title: string; items: SettingsEntry[] }[] = [
         { title: '基础', items: visible.filter(entry => !entry.extensionId) },
         { title: '扩展', items: visible.filter(entry => entry.extensionId) },
@@ -836,7 +840,9 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
                 {/* A section root carrying data-settings-layout="wide" opts out of the centred column (workbench.module.css). */}
                 <div className={styles.settingsColumn}>
                     {current?.key === 'appearance' && <AppearanceSection layout={layout} />}
-                    {current?.extensionId && runtime.renderExtension('aork.settings.sections@1', current.extensionId)}
+                    {current?.extensionId && <Fragment key={agentSection?.id ?? current.extensionId}>
+                        {runtime.renderExtension('aork.settings.sections@1', current.extensionId, agentSection?.id)}
+                    </Fragment>}
                 </div>
             </main>
         </section>

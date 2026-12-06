@@ -20,7 +20,7 @@ import { CircuitBreaker, type CircuitBreakerSettings, CIRCUIT_BREAKER_DEFAULTS, 
 /** 故障转移关闭时未配置当前供应商。 */
 export class NoProvidersConfiguredError extends Error {
   constructor() {
-    super('没有可用的供应商：请先在「Agent 代理」设置里添加供应商或配置绑定');
+    super('没有可用的供应商。请先在「设置 → Agent 配置」中添加供应商或配置绑定。');
     this.name = 'NoProvidersConfiguredError';
   }
 }

@@ -29,7 +29,7 @@ const INPUT_FILES = ['package.json', 'pnpm-lock.yaml', 'scripts/build.mjs', 'scr
 const FORCE = process.argv.includes('--force') || process.env.AORK_FORCE_BUILD === '1';
 const IF_NEEDED = process.argv.includes('--if-needed');
 
-const PLUGINS = ['auth-single-user', 'workbench', 'workspace', 'plugin-diagnostics', 'plugin-management', 'agent-profiles', 'runner-local', 'runtime-acp', 'providers-acp', 'interactions', 'tools', 'workspace-tools', 'sessions', 'artifacts', 'browser', 'preview', 'terminal', 'agent-proxy'];
+const PLUGINS = ['auth-single-user', 'workbench', 'workspace', 'plugin-diagnostics', 'plugin-management', 'agent-profiles', 'runner-local', 'runtime-acp', 'providers-acp', 'interactions', 'tools', 'workspace-tools', 'sessions', 'artifacts', 'browser', 'preview', 'terminal', 'agent-proxy', 'agent-applications'];
 
 // A `pnpm dev` loop, a `pnpm test` and a manual build can all fire at once; they must not assemble
 // or swap dist.next concurrently, or one builder's `rm(dist.next)` deletes another's half-written
@@ -232,7 +232,11 @@ await withBuildLock(async () => {
   const dependencyVersions = {};
   const DEPENDENCIES = [['@deepseek-ai/cordis', 'packages/kernel'], ['fastify', 'packages/transport-http'], ['react', 'apps/web'], ['react-dom', 'apps/web'], ['better-sqlite3', 'packages/storage'], ['drizzle-orm', 'packages/storage'], ['fs-ext', 'packages/storage'], ['zod', 'packages/sdk'], ['typescript', '.'], ['vite', '.'], ['vitest', '.'], ['@playwright/test', '.'], ['@agentclientprotocol/sdk', 'plugins/runtime-acp'], ['@modelcontextprotocol/server', 'plugins/tools'], ['acorn', 'packages/kernel']];
   await Promise.all(DEPENDENCIES.map(async ([name, workspace]) => { dependencyVersions[name] = await installedVersion(name, workspace); }));
-  await writeFile(resolve(out, 'compatibility.json'), JSON.stringify({ node: process.versions.node, nodeAbi: process.versions.modules, platform: process.platform, architecture: process.arch, osRelease: osRelease(), sdk: '0.1.0', api: 1, dependencies: dependencyVersions, plugins: ['auth-single-user@0.1.0', 'workbench@0.1.0', 'workspace@0.1.0', 'plugin-diagnostics@0.1.0', 'plugin-management@0.1.0', 'agent-profiles@0.1.0', 'sessions@0.1.0', 'runner-local@0.1.0', 'runtime-acp@0.1.0', 'providers-acp@0.1.0', 'interactions@0.1.0', 'tools@0.1.0', 'workspace-tools@0.1.0', 'artifacts@0.1.0', 'browser@0.1.0', 'preview@0.1.0', 'terminal@0.1.0', 'agent-proxy@0.1.0'], shared, lockfileSha256: createHash('sha256').update(await readFile(resolve(root, 'pnpm-lock.yaml'))).digest('hex') }, null, 2));
+  const pluginVersions = await Promise.all(PLUGINS.map(async id => {
+    const manifest = JSON.parse(await readFile(resolve(root, 'plugins', id, 'aork.plugin.json'), 'utf8'));
+    return `${id}@${manifest.version}`;
+  }));
+  await writeFile(resolve(out, 'compatibility.json'), JSON.stringify({ node: process.versions.node, nodeAbi: process.versions.modules, platform: process.platform, architecture: process.arch, osRelease: osRelease(), sdk: '0.1.0', api: 1, dependencies: dependencyVersions, plugins: pluginVersions, shared, lockfileSha256: createHash('sha256').update(await readFile(resolve(root, 'pnpm-lock.yaml'))).digest('hex') }, null, 2));
   const outputs = await outputManifest(out);
   await writeFile(resolve(out, '.build-fingerprint'), JSON.stringify({ version: FINGERPRINT_VERSION, input: inputHash, outputs }));
   // The final swap keeps dist continuously present as far as possible: move the old dist aside

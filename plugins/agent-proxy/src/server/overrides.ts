@@ -71,7 +71,7 @@ function resolveDirectApiKey(credentials: CredentialBroker, agent: AgentId, prov
   } catch {
     throw new LaunchOverrideError(
       'CREDENTIAL_UNREADABLE',
-      `供应商「${provider.name}」的凭据无法解析；请在「Agent 代理」设置重新保存凭据`,
+      `供应商「${provider.name}」的凭据无法解析。请在「设置 → Agent 配置」中重新保存凭据。`,
       503,
     );
   }
@@ -106,7 +106,7 @@ export function createOverrides(dependencies: OverridesDependencies): LaunchEnvi
           if (isAorkError(error)) throw error;
           throw new LaunchOverrideError(
             'LAUNCH_OVERRIDE_INVALID',
-            '项目绑定损坏，无法解析生效供应商；请在「Agent 代理」设置重新保存绑定',
+            '项目绑定损坏，无法解析生效供应商。请在「设置 → Agent 配置」中重新保存绑定。',
           );
         }
 

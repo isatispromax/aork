@@ -8,13 +8,15 @@ import { AorkError } from '@aork/sdk';
 import type { Bootstrap } from '@aork/sdk';
 import { resolveLoginShellEnvironment } from '@aork/sdk/server';
 import type { Disposer, ServerPluginContext } from '@aork/sdk/server';
-import { AGENT_PROVIDER_REGISTRY, PROVIDER_LAUNCH_ENVIRONMENT_NAMES, detectionSchema, providerLaunchEnvironmentPlanSchema, providerMetadataSchema } from '@aork/contracts/agent';
+import { AGENT_PROVIDER_REGISTRY, PROVIDER_LAUNCH_ENVIRONMENT_NAMES, detectionSchema, formatAgentLoginCommand, providerLaunchEnvironmentPlanSchema, providerMetadataSchema } from '@aork/contracts/agent';
 import type { AgentParameters, AgentProvider, AgentProviderRegistry } from '@aork/contracts/agent';
+import type { AgentAppPlan, AgentAppProgramGuard } from '@aork/contracts/agent-apps';
 import { waitUntil } from './fixtures/wait-until.js';
 import { CATALOG, isNpm } from '../plugins/providers-acp/src/catalog.js';
 import type { AdapterSpec, CommandAdapterSpec, NpmAdapterSpec } from '../plugins/providers-acp/src/catalog.js';
 import { findOnPath, installDirectories, isExecutableFile, splitCommandLine } from '../plugins/providers-acp/src/environment.js';
 import { managedInstall, redactedTail } from '../plugins/providers-acp/src/managed-install.js';
+import { applications } from '../plugins/providers-acp/src/applications.js';
 import { activate } from '../plugins/providers-acp/src/server.js';
 
 /** macOS adds this name to every process; no other name outside the documented ones may appear. */
@@ -71,7 +73,7 @@ for await (const line of lines) { const request = JSON.parse(line); let result;
 
 /** A stand-in for the npm CLI. The mode file in HOME decides what it leaves behind. */
 function fakeNpm(): string {
-  return `import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+  return `import { appendFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 const argv = process.argv.slice(2); const prefix = argv[argv.indexOf('--prefix') + 1]; const spec = argv.at(-1);
 const mode = readFileSync(process.env.HOME + '/npm-mode', 'utf8').trim();
 appendFileSync(process.env.HOME + '/npm-calls.jsonl', JSON.stringify({ argv, path: process.env.PATH, home: process.env.HOME, names: Object.keys(process.env).sort(), pid: process.pid }) + '\\n');
@@ -79,11 +81,21 @@ if (mode === 'fail') { console.error('npm ERR! code E404'); console.error('npm E
 if (mode === 'hang') { process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); }
 else {
   if (mode === 'slow') await new Promise(resolve => setTimeout(resolve, 400));
+  const binName = name => ({ '@google/gemini-cli': 'gemini', '@moonshot-ai/kimi-code': 'kimi' })[name] ?? name.split('/').at(-1);
+  if (argv[0] === 'uninstall') {
+    rmSync(prefix + '/lib/node_modules/' + spec, { recursive: true, force: true });
+    rmSync(prefix + '/bin/' + binName(spec), { force: true });
+    process.exit(0);
+  }
   const at = spec.lastIndexOf('@'); const name = spec.slice(0, at); const version = spec.slice(at + 1);
   const root = prefix + '/lib/node_modules/' + name; mkdirSync(root + '/dist', { recursive: true });
   const installed = mode === 'wrong' ? '0.0.1' : version;
-  writeFileSync(root + '/package.json', JSON.stringify({ name, version: installed }));
-  writeFileSync(root + '/dist/index.js', "if (process.argv.includes('--version')) { console.log(" + JSON.stringify(installed) + "); process.exit(0); }\\n");
+  writeFileSync(root + '/package.json', JSON.stringify({ name, version: installed, bin: { [binName(name)]: 'dist/index.js' } }));
+  const versionLine = name === '@agentclientprotocol/codex-acp' ? name + ' ' + installed : installed;
+  writeFileSync(root + '/dist/index.js', "#!/usr/bin/env node\\nif (process.argv.includes('--version')) { console.log(" + JSON.stringify(versionLine) + "); process.exit(0); }\\n", { mode: 0o755 });
+  mkdirSync(prefix + '/bin', { recursive: true });
+  rmSync(prefix + '/bin/' + binName(name), { force: true });
+  symlinkSync(root + '/dist/index.js', prefix + '/bin/' + binName(name));
   process.exit(0);
 }`;
 }
@@ -139,6 +151,8 @@ function context(pluginState: string, options: { config?: Record<string, unknown
     pluginId: 'providers-acp', config: Object.freeze(structuredClone(options.config ?? {})),
     directories: Object.freeze({ managedWorkspaces: join(pluginState, 'workspaces'), pluginState }),
     service(id: string) { if (id !== AGENT_PROVIDER_REGISTRY) throw new Error(`undeclared service ${id}`); return registry; },
+    provide() {},
+    lifecycleGuard() {},
     effect(setup: () => Disposer) { const dispose = setup(); if (typeof dispose !== 'function') throw new Error('effect must return a cleanup'); disposers.push(dispose); },
   } as unknown as ServerPluginContext;
   return { context: pluginContext, providers, dispose() { for (const dispose of disposers.splice(0).reverse()) dispose(); } };
@@ -266,6 +280,132 @@ describe('unit: the pieces of discovery and of the managed install', () => {
     expect(await rejection(managedInstall(pluginState, { npmClient: join(root, 'absent-npm.mjs') }).install(npmSpec('codex')))).toMatchObject({ code: 'ADAPTER_INSTALL_FAILED', status: 503 });
     expect(redactedTail(`\u001b[31mnpm ERR!\u001b[0m ${home}/.npm x`, home)).toBe('npm ERR! ~/.npm x');
   }, 30_000);
+
+  test('selects a verified upgrade for future Agent launches and removes its older managed releases on uninstall', async () => {
+    const adapter = npmSpec('claude');
+    const installer = managedInstall(pluginState, { npmClient });
+    await writeFile(join(home, 'npm-mode'), 'ok');
+    await installer.install(adapter);
+    const old = await installer.current(adapter);
+    expect(old?.version).toBe('0.113.0');
+    const candidate = provider(activated({ searchInstallDirectories: false }), adapter.id);
+    await installer.installVersion(adapter, '0.114.0', async () => true);
+    const upgraded = (await installer.current(adapter))!;
+    expect(upgraded.version).toBe('0.114.0');
+    expect(await candidate.detect()).toEqual({ status: 'available', version: '0.114.0' });
+    expect(await exists(old!.path)).toBe(true);
+
+    await expect(installer.installVersion(adapter, '0.115.0', async () => false)).rejects.toMatchObject({ code: 'ADAPTER_INSTALL_FAILED' });
+    expect(await installer.current(adapter)).toEqual(upgraded);
+    await expect(installer.uninstall(adapter, old!)).rejects.toMatchObject({ code: 'AGENT_APP_CHANGED' });
+    await installer.uninstall(adapter, upgraded);
+    expect(await installer.current(adapter)).toBeUndefined();
+    expect(await exists(old!.path)).toBe(false);
+    expect(await candidate.detect()).toEqual({ status: 'unavailable', reason: 'adapter-missing', installable: true });
+    await installer.install(adapter);
+    expect((await installer.current(adapter))?.version).toBe('0.113.0');
+  });
+
+  test('only mutates the selected, verified npm installation and requires its current identity', async () => {
+    const installer = managedInstall(pluginState, { npmClient });
+    const gemini = spec('gemini');
+    const prefix = join(home, 'npm');
+    await mkdir(prefix);
+    await writeFile(join(home, 'npm-mode'), 'ok');
+    await installer.changeGlobal(gemini, prefix, '1.0.0');
+    const external = join(bin, 'gemini');
+    await writeFile(external, geminiDouble(state), { mode: 0o755 });
+    const npm = join(prefix, 'bin', 'gemini');
+    const managedLaunch = (_spec: AdapterSpec, path: string) => ({ executable: process.execPath, arguments: [path], protocol: 'acp-stdio' as const });
+    const latestVersion = vi.fn(async () => '1.1.0');
+    const service = applications({
+      installer, environment: async () => controlled(), available: id => id === 'gemini', latestVersion, managedLaunch,
+      async *discover() {
+        yield { source: 'external', path: external, resolvedPath: await realpath(external),
+          launch: { executable: external, arguments: ['--experimental-acp'], protocol: 'acp-stdio' } };
+        if (await exists(npm)) {
+          const resolvedPath = await realpath(npm);
+          yield { source: 'external', path: npm, resolvedPath, launch: managedLaunch(gemini, resolvedPath) };
+        }
+      },
+    });
+    expect((await service.list())[0]?.latestVersion).toBeUndefined();
+    expect(latestVersion).not.toHaveBeenCalled();
+    const app = (await service.list({ refresh: true }))[0]!;
+    const [active, inactive] = app.installations;
+    expect(active).toMatchObject({ source: 'external', active: true, canUninstall: false, canUpgrade: false });
+    expect(app.canUpgrade).toBe(false);
+    expect(app.manualCommands).toEqual({});
+    expect(inactive).toMatchObject({ source: 'npm', active: false, canUninstall: true, canUpgrade: true, version: '1.0.0' });
+    expect(inactive?.manualCommands?.upgrade).toContain(`--prefix '${await realpath(prefix)}'`);
+    const perform = (plan: AgentAppPlan, guard?: AgentAppProgramGuard) => service.execute({
+      id: plan.id, action: plan.action,
+      ...(plan.installationId ? { installationId: plan.installationId } : {}),
+      ...(plan.targetVersion ? { targetVersion: plan.targetVersion } : {}),
+    }, undefined, guard);
+    const upgrade = await service.plan({ id: 'gemini', action: 'upgrade', installationId: inactive!.id });
+    expect(upgrade).toMatchObject({ installationId: inactive!.id, targetVersion: '1.1.0', path: npm });
+    await expect(perform(upgrade, async path => {
+      expect(path).toBe(await realpath(npm));
+      throw new AorkError('RUN_ACTIVE', 'An active run has the installation open', 409);
+    })).rejects.toMatchObject({ code: 'RUN_ACTIVE' });
+    expect((await service.list())[0]?.installations[1]?.version).toBe('1.0.0');
+    const result = await perform(upgrade);
+    expect(result.installations[1]).toMatchObject({ version: '1.1.0', canUpgrade: false });
+    await expect(perform(upgrade)).rejects.toMatchObject({ code: 'AGENT_APP_CHANGED' });
+    await writeFile(await realpath(npm), 'process.exit(1);');
+    const broken = (await service.list())[0]?.installations[1];
+    expect(broken).toMatchObject({ version: '1.1.0', probeFailed: true });
+    const removal = await service.plan({ id: 'gemini', action: 'uninstall', installationId: broken!.id });
+    expect((await perform(removal)).installations).toMatchObject([{ path: external, active: true }]);
+    await expect(service.plan({ id: 'gemini', action: 'uninstall', installationId: active!.id })).rejects.toMatchObject({ code: 'AGENT_APP_UNSUPPORTED' });
+  });
+
+  test('uses the private executable and safely expands a Profile directory in managed CLI login commands', async () => {
+    const quotedState = join(pluginState, "data 'directory'");
+    const registry = context(quotedState, { config: { searchInstallDirectories: false } });
+    activate(registry.context);
+    const gemini = provider(registry.providers, 'gemini');
+    const kimi = provider(registry.providers, 'kimi');
+    expect(await gemini.resolveLoginCommands!()).toBeUndefined();
+    const installer = managedInstall(quotedState, { npmClient });
+    const kimiSpec = CATALOG.find(item => item.id === 'kimi')!;
+    await writeFile(join(home, 'npm-mode'), 'ok');
+    await installer.installVersion(spec('gemini'), '1.0.0', async () => true);
+    await installer.installVersion(kimiSpec, '2.0.0', async () => true);
+    const geminiEntry = (await installer.current(spec('gemini')))!.path;
+    const kimiEntry = (await installer.current(kimiSpec))!.path;
+    expect(await gemini.detect()).toEqual({ status: 'available', version: '1.0.0' });
+    expect(await gemini.resolveLoginCommands!()).toEqual([{ authentication: 'host-login', command: [process.execPath, geminiEntry] }]);
+    const profileDirectory = join(quotedState, 'profile $with spaces');
+    const kimiLogin = await kimi.resolveLoginCommands!();
+    expect(formatAgentLoginCommand(kimiLogin, 'native-oauth')).toBeUndefined();
+    const command = formatAgentLoginCommand(kimiLogin, 'native-oauth', profileDirectory)!;
+    expect(splitCommandLine(command)).toEqual(['env', `KIMI_CODE_HOME=${profileDirectory}`, process.execPath, kimiEntry, 'login']);
+  });
+
+  test('serializes global npm changes across different Agent types at the same prefix', async () => {
+    const prefix = join(home, 'npm');
+    await mkdir(prefix);
+    await writeFile(join(home, 'npm-mode'), 'slow');
+    const installer = managedInstall(pluginState, { npmClient });
+    const results = await Promise.allSettled([
+      installer.changeGlobal(spec('gemini'), prefix, '1.0.0'),
+      installer.changeGlobal(npmSpec('claude'), prefix, '1.0.0'),
+    ]);
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter(result => result.status === 'rejected')).toMatchObject([{ reason: { code: 'AGENT_APP_BUSY' } }]);
+  });
+
+  test('refuses to mutate a managed application directory redirected outside plugin state', async () => {
+    const target = join(root, 'outside-managed');
+    await mkdir(target);
+    await mkdir(join(pluginState, 'adapters'));
+    await symlink(target, join(pluginState, 'adapters', 'codex'));
+    const installer = managedInstall(pluginState, { npmClient });
+    await expect(installer.install(npmSpec('codex'))).rejects.toMatchObject({ code: 'ADAPTER_INSTALL_FAILED' });
+    expect(await readdir(target)).toEqual([]);
+  });
 
   test('without any adapter every built-in type reports adapter-missing and only the npm kinds are installable', async () => {
     const providers = activated({ searchInstallDirectories: false });

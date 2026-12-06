@@ -162,7 +162,7 @@ test('an unsigned host-login Profile names the Provider login command on the typ
 test('an unsigned native-oauth Profile names the command with its own state directory', () => {
   const one = profile('隔离', 'codex', { authentication: 'native-oauth' });
   const entries = agentTypeEntries(overview([provider('codex', { label: 'Codex', authentication: ['native-oauth'], login: [{ authentication: 'native-oauth', command: ['env', 'CODEX_HOME={stateDirectory}', 'codex', 'login'] }] })], [reading(one, 'unavailable', 'native-authentication-required', 'native-directory-only')]));
-  expect(entries[0]!.signIn).toBe(`在服务器上运行：env CODEX_HOME=${one.stateDirectory} codex login`);
+  expect(entries[0]!.signIn).toBe(`在服务器上运行：env 'CODEX_HOME=${one.stateDirectory}' codex login`);
 });
 
 test('a drilled multi-Profile type carries each unsigned Profile sign-in on its own row', () => {
@@ -174,7 +174,7 @@ test('a drilled multi-Profile type carries each unsigned Profile sign-in on its 
   ]));
   expect(entries[0]!.children?.map(item => item.signIn)).toEqual([
     '在服务器上运行：claude auth login',
-    `在服务器上运行：env CLAUDE_CONFIG_DIR=${isolated.stateDirectory} claude auth login`,
+    `在服务器上运行：env 'CLAUDE_CONFIG_DIR=${isolated.stateDirectory}' claude auth login`,
   ]);
 });
 

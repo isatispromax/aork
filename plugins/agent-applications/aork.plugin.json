@@ -1,0 +1,23 @@
+{
+  "manifestVersion": 1,
+  "id": "agent-applications",
+  "version": "0.1.0",
+  "sdkRange": "^0.1.0",
+  "server": "server.js",
+  "client": "client.js",
+  "assets": ["client.css"],
+  "requires": ["aork.agent.apps@1"],
+  "optionalRequires": ["aork.runtime.acp@1"],
+  "provides": [],
+  "capabilities": [],
+  "ui": {
+    "providers": [],
+    "extensions": [{
+      "id": "applications",
+      "target": "aork.agent.settings.sections@1",
+      "order": 5,
+      "label": "应用管理",
+      "icon": "plugins"
+    }]
+  }
+}

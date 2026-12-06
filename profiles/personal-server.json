@@ -111,6 +111,11 @@
       "id": "agent-proxy",
       "version": "0.1.0",
       "enabled": true
+    },
+    {
+      "id": "agent-applications",
+      "version": "0.1.0",
+      "enabled": true
     }
   ],
   "ui": {

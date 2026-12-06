@@ -93,18 +93,16 @@ describe('resolveLaunchOverridesForBinding (shared/launchOverrides.ts)', () => {
     }
   });
 
-  it('route mode points the base URL at the loopback proxy and placeholders every credential name', async () => {
+  it('route mode points at the loopback proxy and sends only the managed Claude token', async () => {
     const workspaceId = '11111111-1111-4111-8111-111111111111';
     const bindingId = await bindingIdFor(workspaceId, 'claude');
     const overrides = resolveLaunchOverridesForBinding({ agent: 'claude', authentication: 'api-key', binding: { mode: 'route', provider: claudeProvider() }, bindingId, listenPort: 41234 });
     expect(overrides.ANTHROPIC_BASE_URL).toBe(proxyRouteUrl(41234, bindingId, 'claude'));
     expect(overrides.ANTHROPIC_BASE_URL).toBe(`http://127.0.0.1:41234${proxyRoutePrefix(bindingId, 'claude')}`);
     expect(overrides.ANTHROPIC_AUTH_TOKEN).toBe('PROXY_MANAGED');
-    // 占位符只落 AUTH_TOKEN、绝不落 ANTHROPIC_API_KEY（cc-switch claude.rs:1107-1129
-    // route_mode_always_places_the_placeholder_in_auth_token）：落在 API_KEY 上会被
-    // Claude Code 当成用户自定义 API key 弹确认框（#8104），两键同值还会触发
-    // 「Both ... set」警告（#4919）。端到端测试以同一断言作回归闸门。
-    expect(overrides.ANTHROPIC_API_KEY).toBeUndefined();
+    const merged = mergeLaunchOverrides({ ANTHROPIC_API_KEY: 'sk-profile-key' }, overrides);
+    expect(merged).not.toHaveProperty('ANTHROPIC_API_KEY');
+    expect(merged.ANTHROPIC_AUTH_TOKEN).toBe('PROXY_MANAGED');
     expect(overrides.ANTHROPIC_MODEL).toBe('glm-5.3');
     expect(Object.keys(overrides).every(name => (PROVIDER_LAUNCH_ENVIRONMENT_NAMES as readonly string[]).includes(name))).toBe(true);
   });
@@ -124,7 +122,7 @@ describe('resolveLaunchOverridesForBinding (shared/launchOverrides.ts)', () => {
     const overrides = resolveLaunchOverridesForBinding({ agent: 'claude', authentication: 'api-key', binding: { mode: 'provider', provider: claudeProvider({ meta: { apiFormat: 'anthropic', apiKeyField: 'ANTHROPIC_API_KEY' } }) }, bindingId: 'abc', listenPort: 41234, apiKey: 'sk-live-123' });
     expect(overrides.ANTHROPIC_BASE_URL).toBe('https://api.acme.dev');
     expect(overrides.ANTHROPIC_API_KEY).toBe('sk-live-123');
-    expect(overrides.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+    expect(mergeLaunchOverrides({ ANTHROPIC_AUTH_TOKEN: 'profile-token' }, overrides)).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN');
     expect(overrides.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe('glm-5.3');
   });
 

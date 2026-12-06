@@ -41,7 +41,9 @@ export function probe(executable: string, arguments_: readonly string[], environ
 export async function versionOf(spec: AdapterSpec, launch: AgentLaunchDescription, environment: Readonly<Record<string, string>>, signal?: AbortSignal): Promise<string | undefined> {
   // A command-kind Adapter's launch arguments never join the probe: they start the ACP server
   // instead of answering. An npm Adapter's arguments locate its entry and always lead.
-  const arguments_ = spec.server.kind === 'npm' ? [...launch.arguments, ...spec.version.arguments] : [...spec.version.arguments];
+  const commandScript = spec.server.kind === 'command' && launch.executable === process.execPath && /\.(?:[cm]?js)$/.test(launch.arguments[0] ?? '');
+  const versionPrefix = spec.server.kind === 'npm' ? launch.arguments : commandScript ? launch.arguments.slice(0, 1) : [];
+  const arguments_ = [...versionPrefix, ...spec.version.arguments];
   const result = await probe(launch.executable, arguments_, environment, versionTimeoutMilliseconds, signal);
   if (result.exitCode !== 0) return undefined;
   // stdout is read first; a CLI that announces its version on stderr is answered all the same.

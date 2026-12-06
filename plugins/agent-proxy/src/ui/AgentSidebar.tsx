@@ -2,8 +2,8 @@
  * agent-proxy 设置页左栏（cc-switch 主导航裁剪移植；源：
  * /home/isatis/gh/cc-switch/src/components/shell/Sidebar.tsx 的 MainDirectory）。
  *
- * 结构：顶条 44（品牌字 + 展开 / 收起钮）→ Agent 分组 → 分隔线 → 全局入口三项
- * （本地路由 / 出站代理 / 请求日志）。中间内容区由 AgentProxySettings 按 page 切换。
+ * 结构：顶条 44（品牌字 + 展开 / 收起钮）→ 运行配置与 Agent 分组 → 分隔线 → 全局入口
+ * （应用 / 本地路由 / 出站代理 / 请求日志）。中间内容区由 AgentProxySettings 按 page 切换。
  * - Agent 行（cc AppNavItem）：16px 品牌图标 + 名称；行尾是「路由」模式药丸（modeTag，
  *   未选中时才画——选中的应用，页头下面的模式行已经写明）或「需要处理」红点
  *   （useSidebarStatus：有路由绑定但路由服务没在运行，红点压过药丸）。选中行铺
@@ -23,9 +23,10 @@ import styles from './proxy.module.css';
 
 /** 左栏可达的全局页（三个 Agent 页之外的目的地）。 */
 export type GlobalPageKey = 'routing' | 'proxy' | 'logs';
+export type AgentSettingsPageKey = 'apps' | 'profiles';
 
 /** 设置页当前所在：某个 Agent 的配置页，或某个全局页。 */
-export type AgentProxyPageKey = AgentId | GlobalPageKey;
+export type AgentProxyPageKey = AgentId | GlobalPageKey | AgentSettingsPageKey;
 
 /** 左栏全局行的顺序。 */
 export const GLOBAL_PAGE_KEYS: readonly GlobalPageKey[] = ['routing', 'proxy', 'logs'];
@@ -68,6 +69,27 @@ function LogsGlyph({ size = 18 }: PageGlyphProps): ReactNode {
     </svg>
   );
 }
+
+function AppsGlyph({ size = 18 }: PageGlyphProps): ReactNode {
+  return <svg width={size} height={size} viewBox="0 0 24 24" strokeWidth={1.5} aria-hidden="true" {...STROKE}>
+    <rect x="3.5" y="3.5" width="6" height="6" rx="1" />
+    <rect x="14.5" y="3.5" width="6" height="6" rx="1" />
+    <rect x="3.5" y="14.5" width="6" height="6" rx="1" />
+    <rect x="14.5" y="14.5" width="6" height="6" rx="1" />
+  </svg>;
+}
+
+function ProfilesGlyph({ size = 18 }: PageGlyphProps): ReactNode {
+  return <svg width={size} height={size} viewBox="0 0 24 24" strokeWidth={1.5} aria-hidden="true" {...STROKE}>
+    <rect x="3" y="5" width="18" height="14" rx="2" />
+    <path d="m7 9 3 3-3 3m6 0h4" />
+  </svg>;
+}
+
+const SETTINGS_PAGE_META = {
+  apps: { label: '应用', Glyph: AppsGlyph },
+  profiles: { label: '运行配置', Glyph: ProfilesGlyph },
+};
 
 function ChevronsLeftGlyph(): ReactNode {
   return (
@@ -130,20 +152,41 @@ export interface AgentNavItem {
 export interface AgentSidebarProps {
   page: AgentProxyPageKey;
   agents: readonly AgentNavItem[];
+  settingsPages: readonly AgentSettingsPageKey[];
   collapsed: boolean;
   onToggle(): void;
   onSelectAgent(id: AgentId): void;
-  onSelectPage(page: GlobalPageKey): void;
+  onSelectPage(page: GlobalPageKey | AgentSettingsPageKey): void;
 }
 
-export function AgentSidebar({ page, agents, collapsed, onToggle, onSelectAgent, onSelectPage }: AgentSidebarProps): ReactNode {
+export function AgentSidebar({ page, agents, settingsPages, collapsed, onToggle, onSelectAgent, onSelectPage }: AgentSidebarProps): ReactNode {
   const toggleLabel = collapsed ? '展开侧栏' : '收起侧栏';
+  const navRow = (key: GlobalPageKey | AgentSettingsPageKey) => {
+    const meta = key === 'apps' || key === 'profiles' ? SETTINGS_PAGE_META[key] : GLOBAL_PAGE_META[key];
+    const selected = page === key;
+    return (
+      <button
+        key={key}
+        type="button"
+        aria-label={collapsed ? meta.label : undefined}
+        aria-current={selected ? 'page' : undefined}
+        title={collapsed ? meta.label : undefined}
+        className={joinClasses(collapsed ? styles.sideNavRailItem : styles.sideNavItem, selected && styles.sideNavItemSelected)}
+        onClick={() => onSelectPage(key)}
+      >
+        <span className={collapsed ? styles.sideNavRailGlyph : styles.sideNavItemGlyph} aria-hidden="true">
+          <meta.Glyph size={collapsed ? 20 : 18} />
+        </span>
+        {!collapsed && <span className={styles.sideNavItemLabel}>{meta.label}</span>}
+      </button>
+    );
+  };
   return (
-    <nav className={joinClasses(styles.sideNav, collapsed && styles.sideNavCollapsed)} aria-label="Agent 代理导航">
+    <nav className={joinClasses(styles.sideNav, collapsed && styles.sideNavCollapsed)} aria-label="Agent 配置导航">
       <div className={styles.sideNavSticky}>
         {/* 顶条（cc SidebarTopBar）：品牌字在左、收起钮在右；收起后只剩居中的展开钮 */}
         <div className={styles.sideNavTopBar}>
-          {!collapsed && <span className={styles.sideNavBrand}>Agent 代理</span>}
+          {!collapsed && <span className={styles.sideNavBrand}>Agent</span>}
           <HoverTip content={toggleLabel}>
             <button
               type="button"
@@ -157,6 +200,12 @@ export function AgentSidebar({ page, agents, collapsed, onToggle, onSelectAgent,
           </HoverTip>
         </div>
 
+        {settingsPages.includes('profiles') && (
+          <div role="group" aria-label="Agent 管理" className={styles.sideNavGroup}>
+            {navRow('profiles')}
+          </div>
+        )}
+
         <div role="group" aria-label="Agent 类型" className={styles.sideNavGroup}>
           {agents.map(agent => (
             <AgentNavRow key={agent.id} agent={agent} collapsed={collapsed} onSelect={onSelectAgent} />
@@ -166,29 +215,8 @@ export function AgentSidebar({ page, agents, collapsed, onToggle, onSelectAgent,
         <div role="separator" className={styles.sideNavDivider} />
 
         <div role="group" aria-label="全局设置" className={styles.sideNavGroup}>
-          {GLOBAL_PAGE_KEYS.map(key => {
-            const meta = GLOBAL_PAGE_META[key];
-            const selected = page === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                aria-label={collapsed ? meta.label : undefined}
-                aria-current={selected ? 'page' : undefined}
-                // 收起后名字不可见，由原生提示从图标上报（展开时文字可见，不挂提示）
-                title={collapsed ? meta.label : undefined}
-                className={collapsed
-                  ? joinClasses(styles.sideNavRailItem, selected && styles.sideNavItemSelected)
-                  : joinClasses(styles.sideNavItem, selected && styles.sideNavItemSelected)}
-                onClick={() => onSelectPage(key)}
-              >
-                <span className={collapsed ? styles.sideNavRailGlyph : styles.sideNavItemGlyph} aria-hidden="true">
-                  <meta.Glyph size={collapsed ? 20 : 18} />
-                </span>
-                {!collapsed && <span className={styles.sideNavItemLabel}>{meta.label}</span>}
-              </button>
-            );
-          })}
+          {settingsPages.includes('apps') && navRow('apps')}
+          {GLOBAL_PAGE_KEYS.map(navRow)}
         </div>
       </div>
     </nav>

@@ -7,7 +7,9 @@
   "requires": [
     "aork.agent.providers@1"
   ],
-  "provides": [],
+  "provides": [
+    "aork.agent.apps@1"
+  ],
   "capabilities": [],
   "ui": {
     "providers": [],

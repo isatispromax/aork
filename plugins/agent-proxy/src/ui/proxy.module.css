@@ -604,6 +604,27 @@
   margin-bottom: -4px;
 }
 
+.connectionScope {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--ap-space-2);
+  color: var(--aork-text-secondary);
+  font-size: var(--aork-fs-caption);
+}
+
+.connectionScope p {
+  margin: 0;
+  flex: 1 1 180px;
+}
+
+.childPage {
+  padding-block-start: var(--ap-space-5);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 /* 读不出条目通知的逐条行 */
 .unreadableList {
   display: flex;

@@ -58,8 +58,7 @@ export async function sessionHost(replacement: boolean | 'turns' | 'recovery' | 
   // The built-in ACP catalogue is off here: this Host owns the Provider list with its controlled
   // Providers, and the real catalogue would detect whatever the machine has installed (and could
   // launch a real account's agent). A test that needs it re-enables the entry in `augment`.
-  const catalogue = profile.plugins.find((plugin: { id: string }) => plugin.id === 'providers-acp');
-  if (catalogue) catalogue.enabled = false;
+  for (const plugin of profile.plugins) if (['providers-acp', 'agent-applications'].includes(plugin.id)) plugin.enabled = false;
   if (replacement) {
     const pluginId = replacement === 'recovery' ? 'independent-recovery-view' : replacement === 'turns' ? 'independent-turn-view' : replacement === 'artifacts' ? 'independent-artifacts-view' : 'independent-session-view';
     profile.plugins.push({ id: pluginId, version: '0.1.0', enabled: true });

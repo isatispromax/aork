@@ -60,6 +60,100 @@ test('ready Run is stopped on Host close, durable facts project once after resta
   const again=await(await fetch(`${f.host.url}/api/events?after=0&limit=100`,{headers:{Cookie:f.cookie}})).json();expect(again.events).toEqual(events.events);
 });
 
+test('Agent program maintenance excludes live runs and new starts of the same Agent', async () => {
+  const f = await sessionHost(false, async ({ directory: fixtureDirectory, distributionDir, profile }) => {
+    const directory = join(distributionDir, 'plugins/controlled-applications/0.1.0');
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'aork.plugin.json'), JSON.stringify({
+      manifestVersion: 1, id: 'controlled-applications', version: '0.1.0', sdkRange: '^0.1.0',
+      server: 'server.js', requires: ['aork.agent.providers@1'], provides: ['aork.agent.apps@1'], ui: { providers: [] },
+    }));
+    await writeFile(join(directory, 'server.js'), `export function activate(context) {
+      let finish;
+      let finishAliasProbe;
+      const path = ${JSON.stringify(join(fixtureDirectory, 'controlled-agent.mjs'))};
+      const current = [{ id: 'session.test', installedVersion: '1.2.3', installations: [], canUpgrade: true }];
+      const unregister = context.service('aork.agent.providers@1').register({
+        id: 'alternate-agent', label: 'Alias Agent', version: '1.0.0', authentication: ['none'], parameters: [],
+        launch: { executable: process.execPath, arguments: [path], protocol: 'acp-stdio' },
+        parseParameters() { return {}; },
+        async detect({ signal }) {
+          await new Promise(resolve => {
+            signal.addEventListener('abort', resolve, { once: true });
+            finishAliasProbe = resolve;
+          });
+          finishAliasProbe = undefined;
+          return { status: 'available', version: '1.2.3' };
+        },
+      });
+      context.effect(() => unregister);
+      context.provide('aork.agent.apps@1', {
+        async list() { return current; },
+        async execute(input, _signal, guard) {
+          return guard(path, async () => {
+            await new Promise(resolve => {
+              const timeout = setTimeout(resolve, 3000);
+              finish = () => { clearTimeout(timeout); resolve(); };
+            });
+            finish = undefined;
+            return { ...current[0], installedVersion: input.targetVersion };
+          });
+        },
+      });
+      context.query('test.programMaintenance', { access: 'authenticated', execute: () => ({ pending: Boolean(finish), aliasProbing: Boolean(finishAliasProbe) }) });
+      context.command('test.finishProgramMaintenance', { access: 'authenticated', execute() { finish?.(); return {}; } });
+      context.command('test.finishAliasProbe', { access: 'authenticated', execute() { finishAliasProbe?.(); return {}; } });
+    }`);
+    profile.plugins.push({ id: 'controlled-applications', version: '0.1.0', enabled: true });
+    profile.plugins.find(plugin => plugin.id === 'agent-applications')!.enabled = true;
+  });
+  cleanup.push(() => f.close());
+  await writeFile(join(f.directory, 'controlled-agent.mjs'), agent);
+
+  expect((await fetch(`${f.host.url}/api/queries/agentApplications.overview`)).status).toBe(401);
+  const first = await f.query('agentApplications.overview');
+  expect(await first.json()).toMatchObject({ checkedAt: null, applications: [{ id: 'session.test' }] });
+  const checked = await f.command('agentApplications.check', {});
+  expect(checked.status).toBe(200);
+  expect(Date.parse((await checked.json()).checkedAt)).toBeGreaterThan(0);
+
+  const env = await sessionEnvironment(f);
+  const session = (await (await f.command('sessions.create', env.input)).json()).result;
+  const start = () => f.command('sessions.startRun', { sessionId: session.id });
+  const current = (await (await start()).json()).result;
+  await ready(f, 'ready');
+  const action = { id: 'session.test', action: 'upgrade', targetVersion: '1.3.0', installationId: 'a'.repeat(64) };
+  expect((await f.command('agentApplications.apply', { ...action, command: 'unauthorized' })).status).toBe(400);
+  const blocked = await f.command('agentApplications.apply', action);
+  expect(blocked.status).toBe(409);
+  expect(await blocked.json()).toMatchObject({ error: { code: 'AGENT_PROGRAM_IN_USE' } });
+  const alias = await f.command('agentApplications.apply', { ...action, id: 'alternate-agent' });
+  expect(alias.status).toBe(409);
+  expect(await alias.json()).toMatchObject({ error: { code: 'AGENT_PROGRAM_IN_USE' } });
+  expect((await f.command('sessions.endRun', { runId: current.runId })).status).toBe(200);
+  await ready(f, 'stopped');
+
+  const maintenance = f.command('agentApplications.apply', action);
+  await waitUntil(async () => await (await f.query('test.programMaintenance')).json(), state => state.pending);
+  const blockedStart = await start();
+  expect(blockedStart.status).toBe(409);
+  expect(await blockedStart.json()).toMatchObject({ error: { code: 'AGENT_PROGRAM_MAINTENANCE' } });
+
+  const aliasProfile = (await (await f.command('agents.createProfile', {
+    name: 'Alias', providerId: 'alternate-agent', authentication: 'none', versionRequirement: '*',
+  })).json()).result;
+  const aliasSession = (await (await f.command('sessions.create', { ...env.input, profileId: aliasProfile.id })).json()).result;
+  const aliasStart = f.command('sessions.startRun', { sessionId: aliasSession.id });
+  await waitUntil(async () => await (await f.query('test.programMaintenance')).json(), state => state.aliasProbing);
+  await f.command('test.finishProgramMaintenance', {});
+  expect(await (await maintenance).json()).toMatchObject({ installedVersion: '1.3.0' });
+  await f.command('test.finishAliasProbe', {});
+  const blockedAlias = await aliasStart;
+  expect(blockedAlias.status).toBe(409);
+  expect(await blockedAlias.json()).toMatchObject({ error: { code: 'AGENT_PROGRAM_MAINTENANCE' } });
+  expect((await start()).status).toBe(200);
+});
+
 test('Host close aborts a hanging initialize and confirms process stop before releasing its Workspace after restart',async()=>{
   const f=await sessionHost();cleanup.push(()=>f.close());
   await writeFile(join(f.directory,'controlled-agent.mjs'),agent.replace("if (request.method === 'initialize') result", "if (request.method === 'initialize') {writeFileSync('initialize-attempted','yes');await new Promise(()=>{});} if (request.method === 'initialize') result"));

@@ -6,6 +6,7 @@ import type {OwnerDescriptor} from '@aork/sdk/server';
 import type{NativeHistoryEntry}from'@aork/contracts/recovery';
 import {nativeRecovery} from './recovery.js';
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { release } from 'node:os';
 import { Readable, Writable } from 'node:stream';
 import * as acp from '@agentclientprotocol/sdk';
@@ -18,7 +19,7 @@ import type { LocalRunner, ManagedProcess, RecordedProcessInspection } from '@ao
 import { WORKSPACE_SERVICE } from '@aork/contracts/workspace';
 import type { WorkspaceService } from '@aork/contracts/workspace';
 import { AGENT_PROFILES_SERVICE, HOST_LAUNCH_ENVIRONMENT_NAMES, LAUNCH_ENVIRONMENT, LAUNCH_OVERRIDES, mergeLaunchOverrides } from '@aork/contracts/agent';
-import type { AgentProfilesService, LaunchEnvironmentGrant, LaunchEnvironmentOverrides, LaunchEnvironmentService } from '@aork/contracts/agent';
+import type { AgentLaunchDescription, AgentProfilesService, LaunchEnvironmentGrant, LaunchEnvironmentOverrides, LaunchEnvironmentService } from '@aork/contracts/agent';
 import { ACP_RUNTIME, runtimeFactSchema, runSchema } from '@aork/contracts/runtime';
 import type { AcpRuntime, RuntimeRun } from '@aork/contracts/runtime';
 import { boundedIngress } from './ingress.js';
@@ -30,6 +31,10 @@ import { configurationEngine } from './configuration.js';
 import { EXECUTION_WRITERS, executionWriterSnapshotSchema, type ExecutionWriters } from '@aork/contracts/reconciliation';
 import { provideReconciliation } from './reconciliation.js';
 export { persistence } from './persistence/repository.js';
+
+function usesProgram(launch: AgentLaunchDescription, path: string): boolean {
+  return launch.executable === path || (launch.executable === process.execPath && launch.arguments.includes(path));
+}
 
 /** The sign-in a terminal method names, as the Agent advertised it. Only what the Agent itself
  * published is shown: its own command hint, or the arguments it asks to be appended. The adapter's
@@ -67,7 +72,11 @@ export function activate(context:ServerPluginContext){
   const profiles=context.service<AgentProfilesService>(AGENT_PROFILES_SERVICE);
   const runner=context.service<LocalRunner>(RUNNER_SERVICE);
   const facts=context.factStream('runs',runtimeFactSchema);
-  let closing=false; let admissionClosed=0; let admissions=0;
+  let closing=false; let admissionClosed=0;
+  interface ProgramAdmission { providerId: string | undefined; invalidatedPaths: Set<string> }
+  const admissionScope = new AsyncLocalStorage<ProgramAdmission>();
+  const admissions = new Set<ProgramAdmission>();
+  const programMaintenance = new Map<string, string>();
   const live=new Map<string,{process?:ManagedProcess;tools?:RunToolHandle;close?:()=>void;task:Promise<void>;stopping:boolean;stopTask?:Promise<void>;outcome?:{confirmed:boolean;reason?:string}}>();
   // One-use in-memory launch environment grants from the Profiles owner. Never
   // persisted, replayed after restart, or exposed in facts, receipts or errors.
@@ -148,7 +157,7 @@ export function activate(context:ServerPluginContext){
       // home, proxies and locale, limited to the fixed host allowlist. A Provider plan overrides
       // any of these names; nothing else of the Host environment is inherited.
       const host=pickEnvironment(await resolveLoginShellEnvironment(),HOST_LAUNCH_ENVIRONMENT_NAMES);
-      const environment:Record<string,string>={PATH:host.PATH??'/usr/bin:/bin:/usr/sbin:/sbin',LANG:host.LANG||host.LC_ALL||'C.UTF-8',...host};
+      let environment:Record<string,string>={PATH:host.PATH??'/usr/bin:/bin:/usr/sbin:/sbin',LANG:host.LANG||host.LC_ALL||'C.UTF-8',...host};
       let environmentNames:string[]|undefined;
       const spawned:{process?:ManagedProcess}={};
       // The grant is consumed synchronously at the last moment before the spawn;
@@ -161,7 +170,7 @@ export function activate(context:ServerPluginContext){
         // validated against the provider whitelist; a missing facade (owner disabled) skips, a
         // resolution throw fails the Run closed through the Profiles owner's consume boundary.
         const overrides=currentLaunchOverrides();
-        if(overrides)for(const[name,value]of Object.entries(mergeLaunchOverrides(environment,overrides.resolveOverrides({workspaceId:op.launch.workspace.id,providerId:op.launch.agent.profile.providerId,profileId:op.launch.agent.profile.id,authentication:op.launch.agent.profile.authentication}))))environment[name]=value;
+        if(overrides)environment=mergeLaunchOverrides(environment,overrides.resolveOverrides({workspaceId:op.launch.workspace.id,providerId:op.launch.agent.profile.providerId,profileId:op.launch.agent.profile.id,authentication:op.launch.agent.profile.authentication}));
         environmentNames=[...Object.keys(environment).sort(),...(process.platform==='darwin'?['__CF_USER_TEXT_ENCODING']:[])].sort();
         spawned.process=runner.spawn(context.owner,{executable:op.launch.agent.launch.executable,arguments:op.launch.agent.launch.arguments,cwd:op.launch.workspace.directory,environment},{changed(state){context.transactions.run(tx=>{const current=repository.get(op.launch.run.runId,tx);if(!current?.writers)throw new AorkError('RUN_WRITER_COVERAGE_MISSING','Managed work requires durable writer coverage',409);repository.update(tx,{...current,writers:{...current.writers,registeredWork:state}});});}});
       });
@@ -259,8 +268,36 @@ onFailure:()=>{if(!owned.stopping&&!repository.get(op.launch.run.runId)?.stopReq
   }
   let shutdownTask:Promise<void>|undefined;
   const service:AcpRuntime={recovery:recovery.public,facts:facts.source,turnFacts:turns.facts,permissionFacts:turns.permissions,inputFacts:turns.inputs,inputDiagnosticFacts:turns.diagnostics,versions:Object.freeze({nodeVersion:process.versions.node,acpSdkVersion:'2.7.0',platform:process.platform,osRelease:release()}),environmentNames:Object.freeze(process.platform==='darwin'?['PATH','LANG','__CF_USER_TEXT_ENCODING']:['PATH','LANG']),
-    async withAdmission(ids,operation){if(closing||admissionClosed)throw new AorkError('RUN_ADMISSION_CLOSED','Run admission is closed for a Plugin change',409);admissions++;try{return await operation();}finally{admissions--;}},
-acceptStart(tx,launch,recoveryToken){runSchema.parse(launch.run);if(launch.run.state!=='starting'||launch.run.hostEpoch!==launch.owner.hostEpoch||launch.run.profileRevision!==launch.agent.profile.revision)throw new AorkError('RUN_CONTEXT_INVALID','Run needs a current starting generation and its captured Profile',409);context.verifyOwner(launch.owner);workspaces.verifyClaim(tx,launch.claim,launch.owner,launch.run.runId,launch.workspace.id);profiles.validateLaunch(launch.agent,tx);const registered=workspaces.requireWorkspace(launch.workspace.id,tx);if(registered.directory!==launch.workspace.directory||launch.run.directory!==registered.directory||launch.run.pluginGraphHash!==context.owner.pluginGraphHash)throw new AorkError('RUN_CONTEXT_INVALID','Run launch no longer matches its current Workspace and Host graph',409);if(launch.owner.serviceOwners['aork.sessions@1']?.pluginId!==launch.owner.pluginId)throw new AorkError('RUN_OWNER_INVALID','Only the selected Session lifecycle owner can admit a Run',409);if(closing||admissionClosed||!admissions||launch.run.hostEpoch!==context.owner.hostEpoch)throw new AorkError('RUN_ADMISSION_CLOSED','Run admission is closed',409);if(launch.toolSnapshot)tools.assertCaptured(tx,launch.toolSnapshot);
+    async withAdmission(_ids, operation, providerId) {
+      if (closing || admissionClosed) throw new AorkError('RUN_ADMISSION_CLOSED', 'Run admission is closed for a Plugin change', 409);
+      if (providerId && providerId !== 'custom' ? programMaintenance.has(providerId) : programMaintenance.size > 0) {
+        throw new AorkError('AGENT_PROGRAM_MAINTENANCE', 'Agent 程序正在升级或卸载，请稍后启动会话', 409);
+      }
+      const admission = { providerId, invalidatedPaths: new Set(programMaintenance.values()) };
+      admissions.add(admission);
+      try { return await admissionScope.run(admission, operation); }
+      finally { admissions.delete(admission); }
+    },
+    async withProgramMaintenance(providerId, programPath, operation) {
+      if (closing || admissionClosed || programMaintenance.has(providerId) || [...programMaintenance.values()].includes(programPath)) {
+        throw new AorkError('AGENT_PROGRAM_MAINTENANCE', 'Agent 程序正在维护，请稍后重试', 409);
+      }
+      const inUse = repository.list().some(item => item.state !== 'stopped' && (
+        item.launch.agent.profile.providerId === providerId || item.launch.agent.profile.providerId === 'custom' || usesProgram(item.launch.agent.launch, programPath)
+      ));
+      const preparing = [...admissions].some(admission => !admission.providerId || admission.providerId === providerId || admission.providerId === 'custom');
+      if (preparing || inUse) {
+        throw new AorkError('AGENT_PROGRAM_IN_USE', '请先结束使用此 Agent 的运行，再升级或卸载', 409);
+      }
+      programMaintenance.set(providerId, programPath);
+      for (const admission of admissions) admission.invalidatedPaths.add(programPath);
+      try { return await operation(); }
+      finally { programMaintenance.delete(providerId); }
+    },
+acceptStart(tx,launch,recoveryToken){runSchema.parse(launch.run);if(launch.run.state!=='starting'||launch.run.hostEpoch!==launch.owner.hostEpoch||launch.run.profileRevision!==launch.agent.profile.revision)throw new AorkError('RUN_CONTEXT_INVALID','Run needs a current starting generation and its captured Profile',409);context.verifyOwner(launch.owner);workspaces.verifyClaim(tx,launch.claim,launch.owner,launch.run.runId,launch.workspace.id);profiles.validateLaunch(launch.agent,tx);const registered=workspaces.requireWorkspace(launch.workspace.id,tx);if(registered.directory!==launch.workspace.directory||launch.run.directory!==registered.directory||launch.run.pluginGraphHash!==context.owner.pluginGraphHash)throw new AorkError('RUN_CONTEXT_INVALID','Run launch no longer matches its current Workspace and Host graph',409);if(launch.owner.serviceOwners['aork.sessions@1']?.pluginId!==launch.owner.pluginId)throw new AorkError('RUN_OWNER_INVALID','Only the selected Session lifecycle owner can admit a Run',409);const admission=admissionScope.getStore();if(closing||admissionClosed||!admission||!admissions.has(admission)||launch.run.hostEpoch!==context.owner.hostEpoch)throw new AorkError('RUN_ADMISSION_CLOSED','Run admission is closed',409);if(launch.toolSnapshot)tools.assertCaptured(tx,launch.toolSnapshot);
+      if ([...admission.invalidatedPaths].some(path => usesProgram(launch.agent.launch, path))) {
+        throw new AorkError('AGENT_PROGRAM_MAINTENANCE', 'Agent 程序正在升级或卸载，请稍后启动会话', 409);
+      }
       const authority=runFiles.bindRunAuthority(tx,launch.claim,launch.owner,launch.run,launch.workspace.id);authorities.set(launch.run.runId,authority);
       const {claim:_permit,...snapshot}=launch;const selectedWriter=context.owner.serviceOwners[EXECUTION_WRITERS];const participant=selectedWriter?executionWriterSnapshotSchema.parse(context.service<ExecutionWriters>(EXECUTION_WRITERS).capture(tx,launch.run)):undefined;if(participant&&!launch.run.usedPluginIds.includes(participant.owner.pluginId))throw new AorkError('RUN_WRITER_GRAPH_INVALID','Run must capture its selected writer participant',409);if(participant&&(participant.owner.pluginId!==selectedWriter?.pluginId||participant.owner.version!==selectedWriter.version))throw new AorkError('RUN_WRITER_OWNER_INVALID','Writer coverage must belong to the selected participant',409);const grant=currentLaunchEnvironment().bind(launch.agent,{runId:launch.run.runId,generation:launch.run.generation,hostEpoch:launch.run.hostEpoch});grants.set(launch.run.runId,{grant,generation:launch.run.generation,hostEpoch:launch.run.hostEpoch});repository.insert(tx,{...(recoveryToken?{recovery:recovery.accept(tx,launch,recoveryToken)}:{}),launch:snapshot,state:'pending',stopRequested:false,writers:{version:1,policy:'posix-group',runner:{...context.owner.serviceOwners[RUNNER_SERVICE]!},registeredWork:'none',participantRequired:Boolean(selectedWriter||context.owner.serviceOwners['aork.tools@1']),...(participant?{participant}:{})}});},
     acceptPrompt:(tx,owner,input)=>turns.accept(tx,owner,input),
@@ -277,10 +314,15 @@ if(!shutdownTask){closing=true;shutdownTask=(async()=>{clearInterval(timer);gran
       return shutdownTask.then(async()=>{try{await flushTerminalOutcomes();}catch(error){if(!isAorkError(error)||error.code!=='PLUGIN_STOPPED')throw error;}});
     },
   };
-  context.lifecycleGuard({acquireChange(affected){admissionClosed++;const relevant=repository.list().filter(op=>!terminal(op)||op.state==='unknown').filter(op=>op.launch.run.usedPluginIds.some(id=>affected.includes(id)));return{state:relevant.some(op=>op.state==='unknown')?'unknown':admissions||relevant.length?'busy':'idle',release(){admissionClosed--;}};}});
+  context.lifecycleGuard({acquireChange(affected){admissionClosed++;const relevant=repository.list().filter(op=>!terminal(op)||op.state==='unknown').filter(op=>op.launch.run.usedPluginIds.some(id=>affected.includes(id)));return{state:relevant.some(op=>op.state==='unknown')?'unknown':admissions.size||relevant.length?'busy':'idle',release(){admissionClosed--;}};}});
   provideReconciliation(context,repository,()=>context.service<RecordedProcessInspection>(RUNNER_INSPECTION),runId=>live.get(runId)?.process);
   context.provideScoped<AcpRuntime>(ACP_RUNTIME,consumer=>({...service,recovery:{historyFacts:recovery.public.historyFacts,prepareRecovery(sourceRunId,principal,agent){selectedSessions(consumer,consumer);return recovery.public.prepareRecovery(sourceRunId,principal,agent);}},
-    withAdmission(ids,operation){selectedSessions(consumer,consumer);return service.withAdmission(ids,operation);},
+    withAdmission(ids,operation,providerId){selectedSessions(consumer,consumer);return service.withAdmission(ids,operation,providerId);},
+    withProgramMaintenance(providerId, programPath, operation) {
+      context.verifyOwner(consumer);
+      if (consumer.pluginId !== 'agent-applications') throw new AorkError('AGENT_PROGRAM_MAINTENANCE_OWNER', 'Only the Agent application manager can maintain programs', 403);
+      return service.withProgramMaintenance!(providerId, programPath, operation);
+    },
     acceptStart(tx,launch,token){selectedSessions(consumer,launch.owner);service.acceptStart(tx,launch,token);},
     acceptStop(tx,owner,id,generation){selectedSessions(consumer,owner);service.acceptStop(tx,owner,id,generation);},
     acceptPrompt(tx,owner,input){selectedSessions(consumer,owner);service.acceptPrompt(tx,owner,input);},

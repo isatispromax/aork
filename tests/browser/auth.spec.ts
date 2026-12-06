@@ -14,7 +14,7 @@ async function launch(mutate?: (directory: string) => Promise<void>) {
   // login-shell capture and adapter version probes on the workbench overview poll; a SIGTERM that
   // lands on such an in-flight read-only query waits it out and misses the shutdown step's budget.
   const profilePath = join(distribution, 'profiles/personal-server.json'); const profile = JSON.parse(await readFile(profilePath, 'utf8'));
-  profile.plugins = profile.plugins.filter((plugin: { id: string }) => plugin.id !== 'providers-acp'); await writeFile(profilePath, JSON.stringify(profile));
+  profile.plugins = profile.plugins.filter((plugin: { id: string }) => !['providers-acp', 'agent-applications'].includes(plugin.id)); await writeFile(profilePath, JSON.stringify(profile));
   if (mutate) await mutate(distribution);
   const child = spawn(process.execPath, ['dist/server/main.mjs', '--data-dir', join(directory, 'data'), '--distribution-dir', distribution, '--port', '0', '--insecure-loopback']);
   const exited = once(child, 'exit');

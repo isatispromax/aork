@@ -26,6 +26,24 @@ const environmentName = z.string().regex(/^[A-Z][A-Z0-9_]*$/).max(64);
  * `native-oauth` keeps the Agent's login inside a Profile-owned state directory. */
 export const authenticationSchema = z.enum(['none', 'api-key', 'native-oauth', 'host-login']);
 export type AuthenticationMethod = z.infer<typeof authenticationSchema>;
+/** Login commands are argv templates. Resolve and quote each argument before showing a command line. */
+export const providerLoginSchema = z.array(z.object({
+  authentication: authenticationSchema,
+  command: z.array(z.string().min(1).max(4096).refine(part => !part.includes('\0'), 'Must not contain NUL')).max(16),
+}).strict()).max(8);
+export type AgentLoginCommands = z.infer<typeof providerLoginSchema>;
+
+export function formatAgentLoginCommand(login: AgentLoginCommands | undefined, authentication: AuthenticationMethod, stateDirectory?: string): string | undefined {
+  const command = login?.find(entry => entry.authentication === authentication)?.command;
+  if (!command?.length) return;
+  const stateToken = /^(?:[A-Za-z_][A-Za-z0-9_]*=)?\{stateDirectory\}(?:\/|$)/;
+  if (stateDirectory === undefined && command.some(part => stateToken.test(part))) return;
+  return command.map(part => {
+    const value = stateDirectory !== undefined && stateToken.test(part) ? part.replace('{stateDirectory}', () => stateDirectory) : part;
+    return /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
+  }).join(' ');
+}
+
 /** Secret-free assembly plan for a Provider's launch environment. Fixed names and
  * value sources only; secret material is resolved by the credential owner at
  * consumption time and never appears in this plan or its projections. */
@@ -54,7 +72,7 @@ export const providerMetadataSchema = z.object({
   description: z.string().trim().min(1).max(300).optional(),
   install: providerInstallSchema.optional(),
   /** Sign-in commands shown to the maintainer, per authentication method. `{stateDirectory}` names the Profile's own directory. */
-  login: z.array(z.object({ authentication: authenticationSchema, command: z.array(z.string().trim().min(1).max(400)).max(16) }).strict()).max(8).optional(),
+  login: providerLoginSchema.optional(),
   /** Provider-level observation of the server account's own login; given only for types that
    * can auto-create their default Profile (no parameters) whose default authentication is the
    * account's own login, and only while no host-login Profile of the type is saved yet. */
@@ -102,6 +120,8 @@ export interface AgentProvider extends ProviderMetadata {
   /** Fetches the Provider's program into the server's managed directory. Only called by an
    * explicit maintainer action; named apart from the `install` metadata above it. */
   installProgram?(options?: { signal: AbortSignal }): void | Promise<void>;
+  /** Runtime-resolved login argv for the current host install. Static login metadata is the fallback. */
+  resolveLoginCommands?(options?: { signal: AbortSignal }): AgentLoginCommands | undefined | Promise<AgentLoginCommands | undefined>;
   /** Provider-owned read-only native state inspection; absent means recovery unsupported. */
   inspectNativeSession?(input:{nativeSessionId:string;stateDirectory:string;detectedVersion:string;signal:AbortSignal}):{available:boolean}|Promise<{available:boolean}>;
   /** Read-only, metadata-only observation of local login state inside the Profile's
@@ -156,17 +176,18 @@ export interface LaunchEnvironmentService {
  * must fail closed on their own unavailability. */
 export const LAUNCH_OVERRIDES = 'aork.agent.launch-overrides@1';
 export interface LaunchEnvironmentOverrides {
-  resolveOverrides(input: { readonly workspaceId: string; readonly providerId: string; readonly profileId: string; readonly authentication: AuthenticationMethod }): Readonly<Record<string, string>>;
+  resolveOverrides(input: { readonly workspaceId: string; readonly providerId: string; readonly profileId: string; readonly authentication: AuthenticationMethod }): Readonly<Record<string, string | null>>;
 }
 /** Merges launch-environment overrides on top of an assembled environment, last-writer-wins
- * (overrides > Provider plan > host). A name outside PROVIDER_LAUNCH_ENVIRONMENT_NAMES throws:
+ * (overrides > Provider plan > host). A null override removes the name. A name outside PROVIDER_LAUNCH_ENVIRONMENT_NAMES throws:
  * overrides owners are trusted Plugin code, so a foreign name is a defect, never silently
  * dropped. Host-reserved Runtime base names stay unreachable because they are not on the list. */
-export function mergeLaunchOverrides(base: Readonly<Record<string, string>>, overrides: Readonly<Record<string, string>>): Record<string, string> {
+export function mergeLaunchOverrides(base: Readonly<Record<string, string>>, overrides: Readonly<Record<string, string | null>>): Record<string, string> {
   const merged: Record<string, string> = { ...base };
   for (const [name, value] of Object.entries(overrides)) {
     if (!(PROVIDER_LAUNCH_ENVIRONMENT_NAMES as readonly string[]).includes(name)) throw new Error(`Launch override name ${name} is outside the provider whitelist`);
-    merged[name] = value;
+    if (value === null) delete merged[name];
+    else merged[name] = value;
   }
   return merged;
 }

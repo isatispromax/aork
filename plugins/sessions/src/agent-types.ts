@@ -1,4 +1,4 @@
-import { overviewSchema } from '@aork/contracts/agent';
+import { formatAgentLoginCommand, overviewSchema } from '@aork/contracts/agent';
 import type { AgentProfile, AgentsOverview } from '@aork/contracts/agent';
 import type { UiRuntime } from '@aork/sdk/client';
 import type { AgentChoice } from './first-send.js';
@@ -18,15 +18,10 @@ export function providerStatus(provider: AgentsOverview['providers'][number]): s
 export interface AgentProfileEntry { id: string; providerId: string; profileId: string; label: string; description: string; usable: boolean; signIn?: string }
 export interface AgentTypeEntry { id: string; providerId: string; label: string; description: string; usable: boolean; installable: boolean; /** The one Profile a single-Profile type's row itself names. */ profileId?: string; signIn?: string; /** A type with several saved Profiles drills into these rows instead of choosing. */ children?: AgentProfileEntry[] }
 
-/** The sign-in command a Provider names for one authentication method, with the Profile's own directory filled in. */
-function signInCommand(provider: AgentsOverview['providers'][number], authentication: AgentProfile['authentication'], stateDirectory?: string): string | undefined {
-  const command = provider.login?.find(entry => entry.authentication === authentication)?.command.join(' ');
-  return command?.replaceAll('{stateDirectory}', stateDirectory ?? '');
-}
 /** The sign-in line an unauthenticated Profile shows; a login the Provider does not name falls back to a fixed ask. */
 function signInHint(provider: AgentsOverview['providers'][number], profile: AgentProfile, availability: AgentsOverview['profiles'][number]['availability'], reason: AgentsOverview['profiles'][number]['reason']): string | undefined {
   if (availability !== 'unavailable' || reason !== 'native-authentication-required') return undefined;
-  const command = signInCommand(provider, profile.authentication, profile.stateDirectory);
+  const command = formatAgentLoginCommand(provider.login, profile.authentication, profile.stateDirectory);
   return command ? `在服务器上运行：${command}` : `请先在服务器上完成 ${provider.label} 登录`;
 }
 
@@ -56,7 +51,7 @@ export function agentTypeEntries(overview: AgentsOverview | undefined): AgentTyp
       // A type that auto-creates its default Profile with the account's own login names the
       // sign-in command while the Provider-level observation reports no login yet.
       if (provider.defaultAuthentication === 'host-login' && provider.hostLogin === 'absent') {
-        const command = signInCommand(provider, 'host-login');
+        const command = formatAgentLoginCommand(provider.login, 'host-login');
         const signIn = command ? `在服务器上运行：${command}` : `请先在服务器上完成 ${provider.label} 登录`;
         return { id: `provider:${provider.id}`, providerId: provider.id, label: provider.label, description: `需要先登录 · ${signIn}`, usable: false, installable, signIn };
       }

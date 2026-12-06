@@ -18,7 +18,12 @@ function Page({ runtime }: ViewProps) {
   // A Workbench page of its own — pending requests, unread replies — is not the home and is left alone.
   const paged = new URLSearchParams(hash.replace(/^#/, '')).has('page');
   // The address says which surface is shown, so that cancelling, reloading and linking mean the same thing.
-  useEffect(() => { if (!paged && !chosen.sessionId && !chosen.creatingSession) location.hash = withWorkbenchSelection(location.hash, { creatingSession: true }); }, [paged, chosen.sessionId, chosen.creatingSession]);
+  useEffect(() => {
+    if (paged || chosen.sessionId || chosen.creatingSession) return;
+    const current = location.hash;
+    // This automatic home fallback sits underneath an explicitly requested settings panel.
+    location.hash = withWorkbenchSelection(current, { creatingSession: true, settings: readWorkbenchSelection(current).settings });
+  }, [paged, chosen.sessionId, chosen.creatingSession]);
   // A replacement creation provider may open a dialog over the current page instead.
   const inline = chosen.creatingSession && runtime.bootstrap.ui.providers[SESSION_CREATE] === 'sessions:create';
   return <>

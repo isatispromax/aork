@@ -418,7 +418,7 @@ describe('LAUNCH_OVERRIDES 项目级代理绑定端到端', () => {
     expect(result.ANTHROPIC_BASE_URL).toBe(`http://127.0.0.1:41234${proxyRoutePrefix(bindingId, 'claude')}`);
     expect(result.ANTHROPIC_AUTH_TOKEN).toBe(PROXY_AUTH_PLACEHOLDER);
     // 占位符只落 AUTH_TOKEN、绝不落 ANTHROPIC_API_KEY（cc-switch claude.rs:1107-1129）。
-    expect(result.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(result.ANTHROPIC_API_KEY).toBeNull();
     expect(result.ANTHROPIC_MODEL).toBe('glm-5.3');
     // 同步派生与 contracts 异步派生逐字节一致（路由反解与注入共用同一 id）。
     expect(bindingId).toBe(await bindingIdFor(WORKSPACE_ID, 'claude'));
@@ -445,7 +445,7 @@ describe('LAUNCH_OVERRIDES 项目级代理绑定端到端', () => {
     expect(harness.brokerCalls.some(call => call.agentId === 'p1')).toBe(false);
     expect(harness.brokerCalls.at(-1)).toEqual({ reference: 'ref-live', agentId: 'claude' });
     expect(Object.values(result).some(value => value === PROXY_AUTH_PLACEHOLDER)).toBe(false);
-    expect(result.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(result.ANTHROPIC_API_KEY).toBeNull();
   });
 
   it('未配置绑定的项目与非 api-key 档案零注入', () => {

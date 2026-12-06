@@ -121,7 +121,7 @@ export interface LaunchOverridesInput {
  */
 export function resolveLaunchOverridesForBinding(
   input: LaunchOverridesInput,
-): Record<string, string> {
+): Record<string, string | null> {
   const { agent, authentication, binding, listenPort, bindingId, clientHost } = input;
   // 非 api-key 档案：自身登录态，任何绑定都不生效。
   if (authentication !== "api-key") return {};
@@ -130,17 +130,17 @@ export function resolveLaunchOverridesForBinding(
     if (listenPort === undefined) {
       throw new LaunchOverrideError(
         "AGENT_PROXY_UNAVAILABLE",
-        "本地代理服务未运行：请在「Agent 代理」设置启动，或将该项目恢复直连",
+        "本地代理服务未运行：请在「设置 → Agent 配置」启动路由，或将该工作区恢复直连",
         503,
       );
     }
-    const overrides: Record<string, string> = {};
+    const overrides: Record<string, string | null> = {};
     if (agent === "claude") {
       overrides.ANTHROPIC_BASE_URL = proxyRouteUrl(listenPort, bindingId, "claude", clientHost);
-      // 占位符只落 AUTH_TOKEN（claude.rs:1107-1129）：绝不写 ANTHROPIC_API_KEY——
-      // Claude Code 把该键视为用户自定义 API key（弹确认框/警告）。上游跳用哪种
-      // 认证头由引擎按行内凭据注入，与占位符键名无关。
+      // cc-switch claude.rs:1107-1129：用 AUTH_TOKEN 承载占位符，并清除 Profile 的 API Key，
+      // 让 Claude 只发送一种认证头。上游凭据由代理引擎注入。
       overrides.ANTHROPIC_AUTH_TOKEN = PROXY_AUTH_PLACEHOLDER;
+      overrides.ANTHROPIC_API_KEY = null;
     } else if (agent === "codex") {
       overrides.OPENAI_BASE_URL = proxyRouteUrl(listenPort, bindingId, "codex", clientHost);
       overrides.OPENAI_API_KEY = PROXY_AUTH_PLACEHOLDER;
@@ -161,7 +161,7 @@ export function resolveLaunchOverridesForBinding(
       "供应商绑定缺少供应商记录；请重新保存该绑定",
     );
   }
-  const overrides = providerModelEnvironment(agent, provider);
+  const overrides: Record<string, string | null> = providerModelEnvironment(agent, provider);
   const baseUrl = providerBaseUrl(agent, provider);
   if (baseUrl) {
     if (agent === "claude") overrides.ANTHROPIC_BASE_URL = baseUrl;
@@ -172,6 +172,7 @@ export function resolveLaunchOverridesForBinding(
     if (agent === "claude") {
       const field: ClaudeApiKeyField = provider.meta?.apiKeyField ?? "ANTHROPIC_AUTH_TOKEN";
       overrides[field] = input.apiKey;
+      overrides[field === "ANTHROPIC_AUTH_TOKEN" ? "ANTHROPIC_API_KEY" : "ANTHROPIC_AUTH_TOKEN"] = null;
     } else if (agent === "codex") {
       overrides.OPENAI_API_KEY = input.apiKey;
     } else {
@@ -181,7 +182,7 @@ export function resolveLaunchOverridesForBinding(
     // 既没有凭据也没有官方默认端点：这份直连绑定无法成立。
     throw new LaunchOverrideError(
       "CREDENTIAL_UNREADABLE",
-      "供应商凭据无法解析或未配置；请在「Agent 代理」设置重新保存凭据",
+      "供应商凭据无法解析或未配置，请在「设置 → Agent 配置」重新选择凭据",
       503,
     );
   }

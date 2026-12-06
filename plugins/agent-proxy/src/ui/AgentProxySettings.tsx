@@ -1,7 +1,6 @@
 /**
- * agent-proxy 设置页总成（manifest ui.extensions `agent-proxy:agent-proxy`，直达地址
- * #settings=agent-proxy:agent-proxy；内容由 workbench runtime.renderExtension 渲染，
- * 本组件仅接收 ViewProps）。
+ * Agent 设置工作区。agent-profiles 的设置入口挂载本插件提供的连接视图和共享侧栏，
+ * 兼容 #settings=agent-proxy:agent-proxy。
  *
  * 页面骨架（cc-switch App.tsx 的 Sidebar + main 两栏，page-shell 条目）：左栏导航常驻，
  * 中间是所选目的地的内容。宿主设置面板整页滚动，左栏行组与页头 / 模式行都随滚动固定
@@ -44,6 +43,7 @@
  */
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode, RefObject } from 'react';
+import { AGENT_SETTINGS_SECTIONS } from '@aork/sdk/client';
 import type { UiRuntime, ViewProps } from '@aork/sdk/client';
 import { overviewSchema } from '@aork/contracts/agent';
 import type { AgentsOverview, AuthenticationMethod } from '@aork/contracts/agent';
@@ -57,7 +57,7 @@ import { commandIdWithRetry, clearCommandRetry, normalizeOverview, normalizeStat
 import type { AgentProxyOverviewIndex, ProxyOverview, ProxyStatusView } from './RoutingSection.js';
 import { RoutingSection } from './RoutingSection.js';
 import { AgentSidebar, GLOBAL_PAGE_META } from './AgentSidebar.js';
-import type { AgentNavItem, AgentProxyPageKey, GlobalPageKey } from './AgentSidebar.js';
+import type { AgentNavItem, AgentProxyPageKey, AgentSettingsPageKey, GlobalPageKey } from './AgentSidebar.js';
 import { blockedFromRouting, ConfirmDialog, DropdownMenu, FullScreenPanel, HelpTip, HoverTip, ModeTabs, Notice, PROXY_UI_TEXT, Sheet, Spinner, Switch, confirmUnsavedLeave, joinClasses, queueMoveSortUpdates, toast } from './shared.js';
 import type { SwitchModeProps } from './ProviderList.js';
 import { ModeConfirmDialog } from './SwitchModePanel.js';
@@ -79,6 +79,7 @@ import styles from './proxy.module.css';
 export interface ProvidersSlotContext {
   runtime: UiRuntime;
   agent: AgentId;
+  credentials: ReadonlyArray<Pick<AgentsOverview['credentials'][number], 'id' | 'label'>>;
   /** 当前 Agent 供应商池（sortIndex 升序）。 */
   providers: readonly Provider[];
   /** 当前 Agent 全局默认绑定。 */
@@ -127,6 +128,10 @@ type AgentAvailability = 'ready' | 'unavailable' | 'missing' | 'unknown';
 /** 页签记忆（cc 换页保持上次查看的应用；回落顺序：记忆值仍是注册 Agent → 否则 claude，
  * agents.overview 就绪后再跳到第一个可用 Agent）。 */
 const ACTIVE_AGENT_MEMORY_KEY = 'aork.agent-proxy.activeAgent';
+const APPS_SECTION = 'agent-applications:applications';
+const CONNECTION_SECTION = 'agent-proxy:agent-proxy';
+const PROFILES_SECTION = 'agent-profiles:profiles';
+const APPLICATION_BRANDS: Record<string, string> = { dsh: 'deepseek', grokbuild: 'grok', mcode: 'minimax' };
 
 /** 故障转移首次开启确认的本地记忆（cc 存服务端 settings.failoverConfirmed；
  * aork 无该设置面，localStorage 等效替代）。 */
@@ -200,7 +205,14 @@ interface PageNotice {
   node: ReactNode;
 }
 
-export function AgentProxySettings({ runtime, providersSection }: AgentProxySettingsProps) {
+export function AgentProxySettings({ runtime, context, providersSection }: AgentProxySettingsProps) {
+  const sections = runtime.listExtensions(AGENT_SETTINGS_SECTIONS);
+  const hasApplications = sections.some(section => section.id === APPS_SECTION);
+  const hasProfiles = sections.some(section => section.id === PROFILES_SECTION);
+  const settingsPages: AgentSettingsPageKey[] = [
+    ...(hasApplications ? ['apps' as const] : []),
+    ...(hasProfiles ? ['profiles' as const] : []),
+  ];
   // 页签记忆回落：localStorage 记住上次查看的 Agent；不再是注册 Agent 就回落 claude。
   const [activeAgent, setActiveAgent] = useState<AgentId>(() => {
     try {
@@ -210,9 +222,12 @@ export function AgentProxySettings({ runtime, providersSection }: AgentProxySett
       return 'claude';
     }
   });
-  // 当前所在页：某个 Agent 的配置页，或某个全局页（本地路由 / 出站代理 / 请求日志）。
-  // 只记 Agent（页签记忆），每次进设置页都落在那个 Agent 的配置页。
-  const [page, setPage] = useState<AgentProxyPageKey>(activeAgent);
+  const [page, setPage] = useState<AgentProxyPageKey>(() => {
+    if (context === CONNECTION_SECTION) return activeAgent;
+    if (context === APPS_SECTION && hasApplications) return 'apps';
+    return hasProfiles ? 'profiles' : activeAgent;
+  });
+  const [profileProviderId, setProfileProviderId] = useState<AgentId>();
   const rootRef = useRef<HTMLDivElement>(null);
   const [sideNavCollapsed, toggleSideNav] = useSideNavCollapsed(rootRef);
   // 查看态（正在看的模式格）；生效态见 activeMode。查看态不持久化。
@@ -244,12 +259,21 @@ export function AgentProxySettings({ runtime, providersSection }: AgentProxySett
   const statusPolled = usePolled<unknown>(runtime, AGENT_PROXY.queries.status, routeRunning ? 2000 : 0);
   const polledStatus = useMemo(() => normalizeStatus(statusPolled.value), [statusPolled.value]);
 
-  // —— agents.overview：Agent 注册/检测状态（页签可用态与档案认证方式），5s。 ——
-  const agentsPolled = usePolled<unknown>(runtime, 'agents.overview', 5000);
-  const agentsOverview = useMemo<AgentsOverview | undefined>(() => {
-    if (agentsPolled.value === undefined) return undefined;
-    try { return overviewSchema.parse(agentsPolled.value); } catch { return undefined; }
-  }, [agentsPolled.value]);
+  // 侧栏可用态、运行配置和供应商凭据选择器复用这份读取。
+  const [agentsReading, setAgentsReading] = useState<{ value: AgentsOverview | undefined; error: string }>({ value: undefined, error: '' });
+  const reloadAgentsOverview = useCallback(async () => {
+    const value = overviewSchema.parse(await runtime.query('agents.overview', { cache: 'reload' }));
+    setAgentsReading({ value, error: '' });
+    return value;
+  }, [runtime]);
+  useEffect(() => {
+    const stop = runtime.subscribe<unknown>('agents.overview', {
+      next(raw) { setAgentsReading({ value: overviewSchema.parse(raw), error: '' }); },
+      error(error) { setAgentsReading(previous => ({ value: previous.value, error: error.message })); },
+    }, { intervalMs: 5000 });
+    return () => { void stop(); };
+  }, [runtime]);
+  const agentsOverview = agentsReading.value;
 
   // 首查：overview + status（快照/轮询通道未就绪时的第一份数据）。
   useEffect(() => {
@@ -294,7 +318,7 @@ export function AgentProxySettings({ runtime, providersSection }: AgentProxySett
   const globalBinding = agentOverview?.globalBinding;
   const providers = useMemo(() => agentOverview?.providers ?? [], [agentOverview]);
   const providerById = useMemo(() => new Map(providers.map(provider => [provider.id, provider])), [providers]);
-  const channelError = firstQueryError || (effectiveStatus === undefined && effectiveOverview === undefined ? statusPolled.error || agentsPolled.error : '');
+  const channelError = firstQueryError || (effectiveStatus === undefined && effectiveOverview === undefined ? statusPolled.error || agentsReading.error : '');
 
   const reload = useCallback(async () => {
     try {
@@ -543,6 +567,7 @@ export function AgentProxySettings({ runtime, providersSection }: AgentProxySett
   const changeAgent = useCallback((id: AgentId) => {
     if (isAgentId(page) && id === activeAgent) return;
     leaveEditorBefore(() => {
+      didAutoSelect.current = true;
       setActiveAgent(id);
       setPage(id);
       setSearchOpen(false);
@@ -553,15 +578,16 @@ export function AgentProxySettings({ runtime, providersSection }: AgentProxySett
     });
   }, [activeAgent, page, leaveEditorBefore]);
 
-  /** 切到全局页（本地路由 / 出站代理 / 请求日志）：同样先过编辑页，再换页、滚回顶部。 */
-  const changePage = useCallback((next: GlobalPageKey) => {
-    if (page === next) return;
+  /** 非供应商页面共用未保存确认。供应商页的入口会带当前 Agent 到运行配置。 */
+  const changePage = useCallback((next: GlobalPageKey | AgentSettingsPageKey, providerId?: AgentId) => {
+    if (page === next && (next !== 'profiles' || profileProviderId === providerId)) return;
     leaveEditorBefore(() => {
       setPage(next);
+      setProfileProviderId(providerId);
       setSearchOpen(false);
       resetPageScroll();
     });
-  }, [page, leaveEditorBefore]);
+  }, [page, profileProviderId, leaveEditorBefore]);
 
   /** 切模式格（查看态）：编辑页开着时先过未保存确认再切；再点当前格不离开。 */
   const changeView = useCallback((mode: 'direct' | 'route') => {
@@ -581,11 +607,11 @@ export function AgentProxySettings({ runtime, providersSection }: AgentProxySett
 
   // 页签数据就绪后：当前页签未注册/不可用则自动跳到第一个可用 Agent（只做一次）。
   useEffect(() => {
-    if (!agentsOverview || didAutoSelect.current) return;
+    if (!agentsOverview || !isAgentId(page) || didAutoSelect.current) return;
     didAutoSelect.current = true;
     if (availability !== 'ready' && readyAgentIds.length > 0) changeAgent(readyAgentIds[0]!);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentsOverview]);
+  }, [agentsOverview, page]);
 
   // 页签记忆持久化（localStorage 不可用时静默）。
   useEffect(() => {
@@ -616,7 +642,7 @@ export function AgentProxySettings({ runtime, providersSection }: AgentProxySett
   useEffect(() => {
     const root = document.querySelector<HTMLElement>(`.${styles.agentProxyPage}`);
     if (!root) return;
-    const editableSelector = 'input, textarea, select, pre, code, .selectable';
+    const editableSelector = `input, textarea, select, pre, code, .selectable, .${styles.childPage}`;
     const onContextMenu = (event: MouseEvent) => {
       const target = event.target;
       if (target instanceof Element && target.closest(editableSelector)) return;
@@ -647,6 +673,7 @@ export function AgentProxySettings({ runtime, providersSection }: AgentProxySett
     const profiles = agentsOverview?.profiles ?? [];
     return [...new Set(profiles.filter(item => item.profile.providerId === activeAgent).map(item => item.profile.authentication))];
   }, [agentsOverview, activeAgent]);
+  const apiKeyProfileCount = agentsOverview?.profiles.filter(({ profile }) => profile.providerId === activeAgent && profile.authentication === 'api-key').length ?? 0;
 
   const workspaceBindings = effectiveOverview?.workspaceBindings ?? [];
   const unreadableEntries = effectiveOverview?.unreadable ?? [];
@@ -684,6 +711,7 @@ export function AgentProxySettings({ runtime, providersSection }: AgentProxySett
   const slotContext: ProvidersSlotContext = {
     runtime,
     agent: activeAgent,
+    credentials: (agentsOverview?.credentials ?? []).filter(credential => credential.providerId === activeAgent && credential.status === 'ready'),
     providers,
     globalBinding,
     health: agentOverview?.health ?? [],
@@ -828,12 +856,13 @@ export function AgentProxySettings({ runtime, providersSection }: AgentProxySett
   const globalPageNotices = notices.filter(notice => notice.scope === 'global');
 
   return (
-    <div ref={rootRef} className={styles.agentProxyPage} data-settings-layout="wide" aria-label="Agent 代理设置">
+    <div ref={rootRef} className={styles.agentProxyPage} data-settings-layout="wide" aria-label="Agent 设置">
       <div className={joinClasses(styles.appShell, sideNavCollapsed && styles.appShellCollapsed)}>
         {/* ① 左栏：Agent 分组 + 全局入口；行组 sticky，收起成图标轨 */}
         <AgentSidebar
           page={page}
           agents={agentNavItems}
+          settingsPages={settingsPages}
           collapsed={sideNavCollapsed}
           onToggle={toggleSideNav}
           onSelectAgent={changeAgent}
@@ -925,6 +954,17 @@ export function AgentProxySettings({ runtime, providersSection }: AgentProxySett
 
               {/* ②c 通知槽（role=status）：Agent 页出全部五条 */}
               {noticeSlot(notices)}
+              {hasProfiles && <div className={styles.connectionScope}>
+                <p>{apiKeyProfileCount > 0
+                  ? `供应商和本地路由适用于 ${apiKeyProfileCount} 个手动 API 凭据配置，工作区连接优先生效。`
+                  : '供应商和本地路由适用于手动 API 凭据配置。'}</p>
+                <button
+                  type="button"
+                  className={styles.linkButton}
+                  aria-label={`配置 ${AGENT_LABELS[activeAgent]} 的启动与认证`}
+                  onClick={() => changePage('profiles', activeAgent)}
+                >运行配置</button>
+              </div>}
 
               {/* ②d 供应商列表区（ui-providers 插槽或占位） */}
               <div id="agent-proxy-providers">
@@ -942,6 +982,22 @@ export function AgentProxySettings({ runtime, providersSection }: AgentProxySett
                   )}
               </div>
             </>
+          ) : page === 'apps' ? (
+            <div className={joinClasses(styles.settingsColumn, styles.childPage)}>
+              {runtime.renderExtension(AGENT_SETTINGS_SECTIONS, APPS_SECTION, {
+                renderApplicationIcon: (id: string, label: string) => <BrandIcon name={APPLICATION_BRANDS[id] ?? id} fallbackName={label} size={16} />,
+              })}
+            </div>
+          ) : page === 'profiles' ? (
+            <div className={joinClasses(styles.settingsColumn, styles.childPage)}>
+              {runtime.renderExtension(AGENT_SETTINGS_SECTIONS, PROFILES_SECTION, {
+                providerId: profileProviderId,
+                overviewState: { ...agentsReading, reload: reloadAgentsOverview },
+                ...(hasApplications ? { openApplications: () => changePage('apps') } : {}),
+                supportsConnection: isAgentId,
+                openConnection: (id: string) => { if (isAgentId(id)) changeAgent(id); },
+              })}
+            </div>
           ) : (
             <>
               {/* ③ 全局页：页头（图标 + 页面标题 +「?」）→ 与 Agent 无关的通知 → 该页正文 */}

@@ -48,7 +48,7 @@ export function createCredentialResolver(context: ServiceLookup): CredentialReso
   return {
     resolveKey(reference, providerId) {
       if (!reference) {
-        throw new AorkError('CREDENTIAL_UNREADABLE', '供应商未配置 API Key；请在「Agent 代理」设置中先保存凭据', 503);
+        throw new AorkError('CREDENTIAL_UNREADABLE', '供应商未配置 API Key。请在「设置 → Agent 配置」中先保存凭据。', 503);
       }
       try {
         return currentBroker().resolveApiKey(reference, providerId);
