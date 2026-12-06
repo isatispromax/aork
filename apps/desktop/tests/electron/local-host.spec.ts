@@ -1,13 +1,15 @@
 import { expect, test } from '@playwright/test';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readShellLog } from '../../src/log.js';
 import { startHost, startShell, quitShell } from './shell.js';
 
 test('the Desktop Shell brings up a Local Host and shows the real workbench', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'aork-desktop-'));
+  // The Host logs the directory it really holds; on macOS the temporary directory is a
+  // symlink, so the two paths only match once the temporary one is resolved.
+  const dataDir = await realpath(await mkdtemp(join(tmpdir(), 'aork-desktop-')));
   const shell = await startShell(dataDir);
   try {
     const page = await shell.firstWindow();
