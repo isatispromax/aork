@@ -12,6 +12,17 @@ export interface SettingsNavDrop { readonly key: string; readonly half: 'before'
 
 /** Chinese by pinyin, Latin case-insensitively, digits in natural order. */
 const labelCollator = new Intl.Collator(['zh-Hans-u-co-pinyin', 'en'], { sensitivity: 'base', numeric: true });
+/** A label that starts with a Han character belongs with the Chinese ones; one that starts with a
+ * Latin letter sorts ahead of them. The collation data alone decides neither: ICU orders the two
+ * scripts differently per locale and build, so the order between the scripts is stated here and the
+ * navigation reads the same on every machine. */
+const HAN_LEADING = /^[\u3400-\u9FFF]/;
+function compareLabels(left: string, right: string): number {
+  const leftHan = HAN_LEADING.test(left.trimStart());
+  const rightHan = HAN_LEADING.test(right.trimStart());
+  if (leftHan !== rightHan) return leftHan ? 1 : -1;
+  return labelCollator.compare(left, right);
+}
 /** An entry no order names: after every entry one does, however long the lists are. */
 const UNRANKED = Number.MAX_SAFE_INTEGER;
 
@@ -27,7 +38,7 @@ export function orderSettingsEntries<T extends SettingsNavEntry>(entries: readon
   const ranks = new Map((nav.sort === 'recent' ? recent : nav.order).map((key, index): [string, number] => [key, index]));
   const rated = entries.map((entry, index) => ({ entry, index, group: groupOf(entry) }));
   rated.sort((a, b) => a.group - b.group
-    || (nav.sort === 'name' ? labelCollator.compare(a.entry.label, b.entry.label) : (ranks.get(a.entry.key) ?? UNRANKED) - (ranks.get(b.entry.key) ?? UNRANKED))
+    || (nav.sort === 'name' ? compareLabels(a.entry.label, b.entry.label) : (ranks.get(a.entry.key) ?? UNRANKED) - (ranks.get(b.entry.key) ?? UNRANKED))
     || a.index - b.index);
   return rated.map(item => item.entry);
 }

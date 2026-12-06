@@ -65,7 +65,7 @@ test('an arrow-key step moves an entry one place inside its group and stops at i
 
 test('a move starts from the order on screen, whatever mode produced it', () => {
   const byName = orderSettingsEntries(entries, { sort: 'name', order: [] }, []);
-  expect(keys(shiftedSettingsOrder(byName, PLUGINS, -1))).toEqual([APPEARANCE, PROXY, PLUGINS, AGENTS, DIAGNOSTICS]);
+  expect(shiftedSettingsOrder(byName, PLUGINS, -1)).toEqual([APPEARANCE, PROXY, PLUGINS, AGENTS, DIAGNOSTICS]);
 });
 
 test('a saved manual order never outgrows the preference that carries it', () => {
