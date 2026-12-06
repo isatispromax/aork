@@ -7,7 +7,7 @@ import { runtimeTurnFactSchema } from '@aork/contracts/runtime';
 import { TOOL_SELECTION, toolRefSchema } from '@aork/contracts/tools';
 import type { ToolRef, ToolSelectionDraftContext } from '@aork/contracts/tools';
 import { structuredInputSchema } from '@aork/contracts/structured-input';
-import { defaultPreferences, preferencesSchema, readPreferences, replySummarySchema, WORKBENCH_CONVERSATION_BAND, WORKBENCH_INSPECTOR, WORKBENCH_INSPECTOR_TABS, WORKBENCH_RAIL_SECTIONS, WORKBENCH_SIDEBAR } from '@aork/contracts/workbench';
+import { defaultPreferences, defaultSettingsNav, preferencesSchema, readPreferences, replySummarySchema, settingsNavSchema, WORKBENCH_CONVERSATION_BAND, WORKBENCH_INSPECTOR, WORKBENCH_INSPECTOR_TABS, WORKBENCH_RAIL_SECTIONS, WORKBENCH_SIDEBAR } from '@aork/contracts/workbench';
 import { UI_CONTRACTS, UI_EXTENSION_TARGETS } from '@aork/sdk/client';
 import { pluginManifestSchema } from '@aork/sdk';
 
@@ -225,4 +225,25 @@ test('layout preferences name the right region rather than Files and read legacy
   expect(readPreferences('nonsense')).toEqual(defaultPreferences);
   expect(readPreferences({ theme: 'neon', sidebarOpen: true, inspectorOpen: 'yes', inspectorWide: null })).toEqual(defaultPreferences);
   expect(readPreferences({ ...current, theme: 'system' })).toEqual({ ...current, theme: 'system' });
+});
+
+test('the settings navigation order is an optional preference: absent is the default, a sound one round-trips, a broken one falls back alone', () => {
+  const base = { theme: 'dark', sidebarOpen: false, inspectorOpen: true, inspectorWide: true };
+  const nav = { sort: 'custom', order: ['plugin-management:section', 'agent-proxy:agent-proxy'] };
+  // Records written before the navigation could be ordered read exactly as they did.
+  expect(preferencesSchema.safeParse(base).success).toBe(true);
+  expect(readPreferences(base)).toEqual(base);
+  expect(readPreferences({ ...base, settingsNav: nav })).toEqual({ ...base, settingsNav: nav });
+  // Every sort the layer offers is a saved shape, with or without a manual order.
+  for (const sort of ['default', 'name', 'recent', 'custom']) expect(settingsNavSchema.safeParse({ sort, order: [] }).success).toBe(true);
+  expect(defaultSettingsNav).toEqual({ sort: 'default', order: [] });
+  // The shape is closed: an unknown sort, a missing order or a stray field is not a preference.
+  expect(settingsNavSchema.safeParse({ sort: 'alphabetical', order: [] }).success).toBe(false);
+  expect(settingsNavSchema.safeParse({ sort: 'custom' }).success).toBe(false);
+  expect(settingsNavSchema.safeParse({ ...nav, pinned: true }).success).toBe(false);
+  // A broken one is dropped alone: the other fields keep their values and the order is the default.
+  expect(readPreferences({ ...base, settingsNav: { sort: 'alphabetical', order: [] } })).toEqual(base);
+  expect(readPreferences({ ...base, settingsNav: { sort: 'custom', order: [7] } })).toEqual(base);
+  // while a sound one survives the recovery of a broken neighbouring field.
+  expect(readPreferences({ ...base, theme: 'neon', settingsNav: nav })).toEqual({ ...base, theme: 'system', settingsNav: nav });
 });

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {createPortal}from'react-dom';
-import type { PointerEvent, ReactNode } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent, ReactNode } from 'react';
 import type { ClientPluginContext, UiExtension, UiRuntime, ViewProps } from '@aork/sdk/client';
-import { defaultPreferences, preferencesSchema, readPreferences, unreadPageSchema, WORKBENCH_INSPECTOR, WORKBENCH_INSPECTOR_TABS, type WorkbenchPreferences, type UnreadPage, type ReadTrackerContext, type WorkbenchLayoutContext, type InspectorTabContext } from '@aork/contracts/workbench';
+import { defaultPreferences, defaultSettingsNav, preferencesSchema, readPreferences, unreadPageSchema, WORKBENCH_INSPECTOR, WORKBENCH_INSPECTOR_TABS, type WorkbenchPreferences, type SettingsNavPreferences, type UnreadPage, type ReadTrackerContext, type WorkbenchLayoutContext, type InspectorTabContext } from '@aork/contracts/workbench';
 import { pendingIndexSchema, type PendingIndex } from '@aork/contracts/interaction';
 import { SESSION_CREATE, sessionReferencesSchema } from '@aork/contracts/session';
 import { readWorkbenchSelection, withWorkbenchSelection } from '@aork/contracts/workspace';
@@ -10,6 +10,7 @@ import { DockGlyph, DockIconButton, DockSurface, dockedPanes, emptyLayout, findT
 import type { DockController, DockOp, DockSettle, DockTabDescriptor, LayoutState, PaneId, TabId, TabRecord } from '@aork/dock';
 import styles from './workbench.module.css';
 import {observeReadableContent,type ReadableContentObserver}from'./read-visibility.js';
+import { movedSettingsOrder, orderSettingsEntries, shiftedSettingsOrder } from './settings-nav.js';
 function useHash() { const [value, setValue] = useState(() => location.hash); useEffect(() => { const changed = () => setValue(location.hash); addEventListener('hashchange', changed); return () => removeEventListener('hashchange', changed); }, []); return value; }
 function useSaved<T>(runtime: UiRuntime, name: string, parse: (value: unknown) => T, parameters: Record<string, string> = {}) {
     const [state, setState] = useState<{ key: string; value: T | undefined; error: string }>();
@@ -98,17 +99,53 @@ function useDrawer(ref: React.RefObject<HTMLElement | null>, open: boolean, clos
 }
 /** The semantic tokens the conversation uses (deepseek-harness's dsw aliases, renamed): text tiers, the
  * hover and selected fills, the business blue, state colours, menu and composer materials and the
- * radius scale. The first eight are the workbench's own; the rest are additive. */
+ * radius scale. The first eight are the workbench's own; the rest are additive.
+ *
+ * Plugin-facing scales (values follow cc-switch's src/index.css so both UIs read alike): the
+ * status families (success / warning / danger / info, each base + -text / -soft / -border), the
+ * mode families (direct blue / route teal / stack purple, fill / text / soft / solid / on /
+ * border), the action orange (solid controls), the inverse pill (tooltips), the focus ring,
+ * motion durations, the type and control-height ladders and the shared shadows / overlay.
+ * Status `-border` and dark `-soft` have no cc-switch counterpart in exactly that shape; they
+ * follow that file's own derivations (mode borders = the fill, dark softs = translucent tints).
+ * Everything here is a variable definition only — no global element rules. */
 const light = {
   '--aork-background': '#f9fafb', '--aork-surface': '#ffffff', '--aork-text': '#0f1115', '--aork-muted': '#60646c', '--aork-border': '#e5e7eb', '--aork-accent': '#59759c', '--aork-user': '#edf3fe', '--aork-composer': '#ffffff',
   '--aork-text-secondary': '#4b5159', '--aork-text-tertiary': '#7b8088', '--aork-text-caption': '#a0a5ad', '--aork-border-strong': '#d5d8dd',
   '--aork-hover': 'color-mix(in srgb, #0f1115 6%, transparent)', '--aork-selected': 'color-mix(in srgb, #0f1115 10%, transparent)',
   '--aork-primary': '#2f6fed', '--aork-primary-fill': '#2f6fed', '--aork-primary-hover': '#245fd6', '--aork-on-primary': '#ffffff',
   '--aork-success': '#178a3a', '--aork-warning': '#a35a00', '--aork-error': '#c0392b', '--aork-code': '#f4f5f7',
+  // 中性面：hover / 分段轨道 / 中性通知（cc-switch --bg-subtle；--aork-surface-muted 留给旧引用）
+  '--aork-bg-subtle': '#efeff2',
+  '--aork-surface-muted': '#efeff2',
   '--aork-menu': 'rgba(255, 255, 255, 0.97)', '--aork-menu-shadow': '0 12px 32px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.08)',
   '--aork-shadow-composer': '0 1px 2px rgba(16, 24, 40, 0.06), 0 0 0 0.5px rgba(16, 24, 40, 0.1)', '--aork-shimmer': 'color-mix(in srgb, #0f1115 30%, transparent)',
   '--aork-radius-sm': '8px', '--aork-radius-md': '12px', '--aork-radius-lg': '16px', '--aork-radius-xl': '20px', '--aork-radius-panel': '28px',
   '--aork-font-code': 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+  // cc-switch 对齐：状态色四族（base 取 cc-switch success/warning/danger；info 由蓝族派生）
+  // 玻璃面材质（cc-switch .glass；测速全屏面板内层）
+  '--aork-glass-bg': 'rgba(255, 255, 255, 0.7)', '--aork-glass-border': 'rgba(0, 0, 0, 0.1)',
+  '--aork-success-text': '#007634', '--aork-success-soft': '#e8f7ee', '--aork-success-border': 'color-mix(in srgb, #16a34a 40%, transparent)',
+  '--aork-warning-text': '#a64a00', '--aork-warning-soft': '#fef3c7', '--aork-warning-border': 'color-mix(in srgb, #d97706 40%, transparent)',
+  '--aork-danger': '#dc2626', '--aork-danger-text': '#b91c1c', '--aork-danger-soft': '#fee2e2', '--aork-danger-border': 'color-mix(in srgb, #dc2626 40%, transparent)',
+  '--aork-info': '#3b82f6', '--aork-info-text': '#1d4ed8', '--aork-info-soft': '#e8f0fe', '--aork-info-border': 'color-mix(in srgb, #3b82f6 40%, transparent)',
+  // 模式色：直连蓝、路由青绿（--*-border = 当前卡片边框，等于各自的 fill）、聚合紫六档
+  '--aork-direct': '#0a84ff', '--aork-direct-text': '#0063c7', '--aork-direct-soft': '#eaf3ff', '--aork-direct-solid': '#0066cc', '--aork-direct-on': '#ffffff', '--aork-direct-border': '#0a84ff',
+  '--aork-route': '#0d9488', '--aork-route-text': '#06726b', '--aork-route-soft': '#e7f6f4', '--aork-route-solid': '#0f766e', '--aork-route-on': '#ffffff', '--aork-route-border': '#0d9488',
+  '--aork-stack': '#7c3aed', '--aork-stack-text': '#6d28d9', '--aork-stack-soft': '#f2ecfe', '--aork-stack-solid': '#6d28d9', '--aork-stack-on': '#ffffff', '--aork-stack-border': '#7c3aed',
+  // 实心操作色（开关的开、勾选框、主按钮：bg / hover 档 / 实心上的白字 / 链接文字档 / soft 底）
+  '--aork-action': '#f97316', '--aork-action-hover': '#ea620a', '--aork-action-on': '#ffffff', '--aork-action-text': '#c2410c', '--aork-action-soft': '#fff1e6',
+  // 反色胶囊（悬停提示 / 深色小标签）
+  '--aork-inverse-bg': '#18181b', '--aork-inverse-fg': '#ffffff', '--aork-inverse-hover': '#2e2e33',
+  // 焦点环、控件关闭色、遮罩与阴影阶梯、动效时长
+  '--aork-focus-ring': '#f97316', '--aork-control-off': '#888890', '--aork-overlay': 'rgba(9, 9, 11, 0.36)',
+  '--aork-shadow-sm': '0 1px 2px rgba(16, 24, 40, 0.06)', '--aork-shadow-md': '0 4px 12px rgba(16, 24, 40, 0.08), 0 1px 3px rgba(16, 24, 40, 0.06)', '--aork-shadow-lg': '0 20px 40px rgba(16, 24, 40, 0.16), 0 4px 12px rgba(16, 24, 40, 0.08)',
+  '--aork-duration-fast': '100ms', '--aork-duration-base': '150ms', '--aork-duration-slow': '200ms', '--aork-ease-out': 'cubic-bezier(0.16, 1, 0.3, 1)',
+  // 字号与行高阶梯、控件高度阶梯（紧凑档为默认；metric 为大数字仪表档，cc-switch 24/32·600）
+  '--aork-fs-badge': '11px', '--aork-lh-badge': '16px', '--aork-fs-caption': '12px', '--aork-lh-caption': '18px', '--aork-fs-body': '13px', '--aork-lh-body': '20px',
+  '--aork-fs-strong': '14px', '--aork-lh-strong': '20px', '--aork-fs-section': '15px', '--aork-lh-section': '22px', '--aork-fs-title': '16px', '--aork-lh-title': '24px', '--aork-fs-page': '18px', '--aork-lh-page': '26px',
+  '--aork-fs-metric': '24px', '--aork-lh-metric': '32px',
+  '--aork-height-control': '32px', '--aork-height-control-sm': '28px', '--aork-height-nav-row': '28px',
 };
 const dark = {
   '--aork-background': '#202020', '--aork-surface': '#181818', '--aork-text': '#e9e9e9', '--aork-muted': '#acacac', '--aork-border': '#343434', '--aork-accent': '#8cbaff', '--aork-user': '#1c467f', '--aork-composer': '#303030',
@@ -116,10 +153,37 @@ const dark = {
   '--aork-hover': 'color-mix(in srgb, #e9e9e9 7%, transparent)', '--aork-selected': 'color-mix(in srgb, #e9e9e9 12%, transparent)',
   '--aork-primary': '#6ea8ff', '--aork-primary-fill': '#3d7dfc', '--aork-primary-hover': '#4f8dff', '--aork-on-primary': '#ffffff',
   '--aork-success': '#5ad383', '--aork-warning': '#f0b350', '--aork-error': '#f28b82', '--aork-code': '#262626',
+  // 中性面：hover / 分段轨道 / 中性通知（cc-switch --bg-subtle；--aork-surface-muted 留给旧引用）
+  '--aork-bg-subtle': '#26262a',
+  '--aork-surface-muted': '#26262a',
   '--aork-menu': 'rgba(40, 40, 40, 0.97)', '--aork-menu-shadow': '0 12px 32px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.1)',
   '--aork-shadow-composer': '0 1px 2px rgba(0, 0, 0, 0.4), 0 0 0 0.5px rgba(255, 255, 255, 0.1)', '--aork-shimmer': 'color-mix(in srgb, #ffffff 45%, transparent)',
   '--aork-radius-sm': '8px', '--aork-radius-md': '12px', '--aork-radius-lg': '16px', '--aork-radius-xl': '20px', '--aork-radius-panel': '28px',
   '--aork-font-code': 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+  // cc-switch 对齐：状态色四族（深色文字用亮档、soft 用半透明叠底、border 半透明）
+  // 玻璃面材质（cc-switch .glass；测速全屏面板内层）
+  '--aork-glass-bg': 'rgba(255, 255, 255, 0.05)', '--aork-glass-border': 'rgba(255, 255, 255, 0.1)',
+  '--aork-success-text': '#5ad383', '--aork-success-soft': '#0f2b1a', '--aork-success-border': 'color-mix(in srgb, #4ade80 50%, transparent)',
+  '--aork-warning-text': '#fcd34d', '--aork-warning-soft': '#33260a', '--aork-warning-border': 'color-mix(in srgb, #fbbf24 50%, transparent)',
+  '--aork-danger': '#f87171', '--aork-danger-text': '#fca5a5', '--aork-danger-soft': '#3a1414', '--aork-danger-border': 'color-mix(in srgb, #f87171 50%, transparent)',
+  '--aork-info': '#60a5fa', '--aork-info-text': '#93c5fd', '--aork-info-soft': 'rgba(96, 165, 250, 0.12)', '--aork-info-border': 'color-mix(in srgb, #60a5fa 50%, transparent)',
+  // 模式色：深色压暗一档；--*-border = fill 半透明
+  '--aork-direct': '#4a8fd9', '--aork-direct-text': '#8fb8e6', '--aork-direct-soft': 'rgba(74, 143, 217, 0.12)', '--aork-direct-solid': '#2f6db3', '--aork-direct-on': '#ffffff', '--aork-direct-border': 'color-mix(in srgb, #4a8fd9 50%, transparent)',
+  '--aork-route': '#2a9d8f', '--aork-route-text': '#7cc4ba', '--aork-route-soft': 'rgba(42, 157, 143, 0.12)', '--aork-route-solid': '#1f7d72', '--aork-route-on': '#ffffff', '--aork-route-border': 'color-mix(in srgb, #2a9d8f 50%, transparent)',
+  '--aork-stack': '#8b74d6', '--aork-stack-text': '#b5a6e3', '--aork-stack-soft': 'rgba(139, 116, 214, 0.12)', '--aork-stack-solid': '#6a52bf', '--aork-stack-on': '#ffffff', '--aork-stack-border': 'color-mix(in srgb, #8b74d6 50%, transparent)',
+  // 实心操作色（深色实心块压暗一档，文字用亮档：bg / hover 档 / 白字 / 链接文字档 / soft 底）
+  '--aork-action': '#ea580c', '--aork-action-hover': '#f06d1f', '--aork-action-on': '#ffffff', '--aork-action-text': '#fb923c', '--aork-action-soft': 'rgba(249, 115, 21, 0.12)',
+  // 反色胶囊（深色反过来）
+  '--aork-inverse-bg': '#f4f4f5', '--aork-inverse-fg': '#18181b', '--aork-inverse-hover': '#e4e4e7',
+  // 焦点环（深色压低饱和度和亮度）、控件关闭色、遮罩与阴影阶梯、动效时长
+  '--aork-focus-ring': '#d8783a', '--aork-control-off': '#6f6f77', '--aork-overlay': 'rgba(0, 0, 0, 0.55)',
+  '--aork-shadow-sm': '0 0 0 1px rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.4)', '--aork-shadow-md': '0 4px 12px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.4)', '--aork-shadow-lg': '0 20px 40px rgba(0, 0, 0, 0.5), 0 4px 12px rgba(0, 0, 0, 0.4)',
+  '--aork-duration-fast': '100ms', '--aork-duration-base': '150ms', '--aork-duration-slow': '200ms', '--aork-ease-out': 'cubic-bezier(0.16, 1, 0.3, 1)',
+  // 字号与行高阶梯、控件高度阶梯（紧凑档为默认；metric 为大数字仪表档，cc-switch 24/32·600）
+  '--aork-fs-badge': '11px', '--aork-lh-badge': '16px', '--aork-fs-caption': '12px', '--aork-lh-caption': '18px', '--aork-fs-body': '13px', '--aork-lh-body': '20px',
+  '--aork-fs-strong': '14px', '--aork-lh-strong': '20px', '--aork-fs-section': '15px', '--aork-lh-section': '22px', '--aork-fs-title': '16px', '--aork-lh-title': '24px', '--aork-fs-page': '18px', '--aork-lh-page': '26px',
+  '--aork-fs-metric': '24px', '--aork-lh-metric': '32px',
+  '--aork-height-control': '32px', '--aork-height-control-sm': '28px', '--aork-height-nav-row': '28px',
 };
 /** The region's strip controls share the docking kit's stroke (16px frame, 15px drawn). */
 function FullscreenGlyph() {
@@ -573,6 +637,23 @@ function Menu({ runtime, context }: ViewProps) {
  * panel with a centered content column on the right. Built-in 外观 first, then every
  * `aork.settings.sections@1` extension stays a plugin contribution (ADR-0004). */
 interface SettingsEntry { key: string; label: string; icon: string; extensionId?: string }
+/** The sections opened in the settings layer, most recent first, kept in the browser: which entries
+ * were used is a local browsing trace rather than a preference another browser needs, and recording
+ * it on the server would turn every section change into a durable write. */
+const SETTINGS_RECENT_STORE = 'aork.settings.nav.recent.v1';
+const SETTINGS_RECENT_LIMIT = 32;
+function loadSettingsRecent(): string[] {
+    try {
+        const parsed: unknown = JSON.parse(localStorage.getItem(SETTINGS_RECENT_STORE) ?? '');
+        if (!Array.isArray(parsed)) return [];
+        return [...new Set(parsed.filter((key): key is string => typeof key === 'string'))].slice(0, SETTINGS_RECENT_LIMIT);
+    } catch { return []; }
+}
+/** A press travels this far before it drags an entry, so a click still only selects it. */
+const SETTINGS_DRAG_THRESHOLD = 6;
+interface SettingsDrop { key: string; half: 'before' | 'after' }
+const SETTINGS_SORT_LABELS: Record<SettingsNavPreferences['sort'], string> = { default: '默认顺序', name: '按名称', recent: '最近使用', custom: '手动排序' };
+const SETTINGS_SORTS: readonly SettingsNavPreferences['sort'][] = ['default', 'name', 'recent', 'custom'];
 /** Other plugins ask for the settings layer through the shared selection contract: a `settings`
  * key on the address holding a section key (built-in 外观 is `appearance`, an extension section
  * its qualified ID). Present opens the layer on that section; closing clears a leftover key. */
@@ -593,6 +674,18 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
     const layer = useRef<HTMLDivElement>(null);
     const [active, setActive] = useState(initial ?? 'appearance');
     const [query, setQuery] = useState('');
+    // Navigation order: the sort and the manual order are layout preferences; the recently-used
+    // trace is the browser's own.
+    const nav: SettingsNavPreferences = layout?.preferences.settingsNav ?? defaultSettingsNav;
+    const [recent, setRecent] = useState<string[]>(loadSettingsRecent);
+    const recentList = useRef(recent);
+    const [dragging, setDragging] = useState<{ key: string; x: number; y: number; over: SettingsDrop | undefined }>();
+    const [announcement, setAnnouncement] = useState('');
+    // How a keyboard moves an entry, described once and pointed at from every entry that can move.
+    const reorderHint = useId();
+    // A press that may yet become a drag, and the click it swallows when it does.
+    const gesture = useRef<{ key: string; x: number; y: number } | undefined>(undefined);
+    const suppressClick = useRef(false);
     // Inert is removed before the drawer's focus restore runs (cleanup follows declaration order).
     useEffect(() => { const root = document.getElementById('root'); if (root) root.setAttribute('inert', ''); return () => { const node = document.getElementById('root'); if (node) node.removeAttribute('inert'); }; }, []);
     useDrawer(layer, true, close);
@@ -601,24 +694,134 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
         { key: 'appearance', label: '外观', icon: runtime.icon('settings') },
         ...extensions.map(extension => ({ key: extension.id, label: extension.label ?? extension.id, icon: extension.icon ? runtime.icon(extension.icon) : '▪', extensionId: extension.id })),
     ];
+    const ordered = orderSettingsEntries(entries, nav, recent);
     const needle = query.trim().toLowerCase();
-    const visible = needle ? entries.filter(entry => entry.label.toLowerCase().includes(needle)) : entries;
-    const current = entries.find(entry => entry.key === active) ?? visible[0] ?? entries[0]!;
+    const searching = needle !== '';
+    const visible = needle ? ordered.filter(entry => entry.label.toLowerCase().includes(needle)) : ordered;
+    const current = ordered.find(entry => entry.key === active) ?? visible[0] ?? ordered[0]!;
     const groups: { title: string; items: SettingsEntry[] }[] = [
         { title: '基础', items: visible.filter(entry => !entry.extensionId) },
         { title: '扩展', items: visible.filter(entry => entry.extensionId) },
     ].filter(group => group.items.length);
-    return <div ref={layer} className={styles.settingsLayer} role="dialog" aria-modal="true" aria-label="设置">
+    const over = dragging?.over;
+
+    // Opening a section makes it the most recently used one.
+    const currentKey = current.key;
+    useEffect(() => {
+        if (recentList.current[0] === currentKey) return;
+        const next = [currentKey, ...recentList.current.filter(key => key !== currentKey)].slice(0, SETTINGS_RECENT_LIMIT);
+        recentList.current = next;
+        setRecent(next);
+        try { localStorage.setItem(SETTINGS_RECENT_STORE, JSON.stringify(next)); } catch { /* it stays in memory */ }
+    }, [currentKey]);
+    // Escape during a drag cancels the drag alone; the drawer's own Escape still closes the layer.
+    useEffect(() => {
+        if (!dragging) return;
+        const cancel = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault(); event.stopPropagation();
+            setDragging(undefined);
+        };
+        window.addEventListener('keydown', cancel, true);
+        return () => window.removeEventListener('keydown', cancel, true);
+    }, [Boolean(dragging)]);
+
+    /** A drop or an arrow-key step becomes the saved manual order. Entries only trade places inside
+     * their own group: 基础 stays ahead of 扩展 in every order. */
+    function commitMove(key: string, order: string[] | undefined) {
+        if (!order) return;
+        layout?.save({ settingsNav: { sort: 'custom', order } });
+        // A drag has nothing to see for a screen reader: it is told where the entry landed.
+        const shown = orderSettingsEntries(entries, { sort: 'custom', order }, []);
+        const moved = shown.find(entry => entry.key === key);
+        if (!moved) return;
+        const group = shown.filter(entry => Boolean(entry.extensionId) === Boolean(moved.extensionId));
+        setAnnouncement(`${moved.label}已移到第 ${group.indexOf(moved) + 1} 位，共 ${group.length} 项`);
+    }
+    /** The entry under the pointer that the dragged one may land beside: a sibling of its own group, never itself. */
+    function dropAt(x: number, y: number, draggedKey: string): SettingsDrop | undefined {
+        const element = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-settings-nav-item]');
+        const key = element?.dataset.settingsNavItem;
+        const dragged = entries.find(entry => entry.key === draggedKey);
+        const target = entries.find(entry => entry.key === key);
+        if (!element || !key || !dragged || !target || key === draggedKey) return undefined;
+        if (Boolean(target.extensionId) !== Boolean(dragged.extensionId)) return undefined;
+        const rect = element.getBoundingClientRect();
+        return { key, half: y < rect.top + rect.height / 2 ? 'before' : 'after' };
+    }
+    function itemPointerDown(event: PointerEvent<HTMLButtonElement>, key: string) {
+        suppressClick.current = false;
+        if (!event.isPrimary || event.button !== 0) return;
+        // A mouse drags from anywhere on the entry. A touch drags only from its grip, which opts out
+        // of scrolling, so the rest of the entry stays free to scroll the list.
+        if (event.pointerType !== 'mouse' && !(event.target instanceof Element && event.target.closest('[data-settings-nav-grip]'))) return;
+        gesture.current = { key, x: event.clientX, y: event.clientY };
+    }
+    function itemPointerMove(event: PointerEvent<HTMLButtonElement>) {
+        const start = gesture.current;
+        if (start) {
+            if (dragging || Math.abs(event.clientX - start.x) < SETTINGS_DRAG_THRESHOLD && Math.abs(event.clientY - start.y) < SETTINGS_DRAG_THRESHOLD) return;
+            gesture.current = undefined;
+            suppressClick.current = true;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            const { clientX: x, clientY: y } = event;
+            setDragging({ key: start.key, x, y, over: dropAt(x, y, start.key) });
+            return;
+        }
+        if (!dragging) return;
+        const { clientX: x, clientY: y } = event;
+        setDragging(drag => drag ? { ...drag, x, y, over: dropAt(x, y, drag.key) } : drag);
+    }
+    function itemPointerUp(event: PointerEvent<HTMLButtonElement>) {
+        gesture.current = undefined;
+        const dragged = dragging;
+        setDragging(undefined);
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+        if (dragged) commitMove(dragged.key, movedSettingsOrder(ordered, dragged.key, dropAt(event.clientX, event.clientY, dragged.key)));
+        // The click that ends the press arrives after pointerup: it is swallowed once, then clicks select again.
+        setTimeout(() => { suppressClick.current = false; }, 0);
+    }
+    function itemPointerCancel() {
+        // The system took the gesture over: no click follows, so the next one is a real one.
+        gesture.current = undefined;
+        suppressClick.current = false;
+        setDragging(undefined);
+    }
+    function itemKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, key: string) {
+        if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+        const order = shiftedSettingsOrder(ordered, key, event.key === 'ArrowUp' ? -1 : 1);
+        if (!order) return;
+        event.preventDefault();
+        commitMove(key, order);
+    }
+    return <div ref={layer} className={styles.settingsLayer} role="dialog" aria-modal="true" aria-label="设置" data-settings-dragging={dragging ? '' : undefined}>
         <aside className={styles.settingsNav} aria-label="设置导航">
             <button type="button" className={styles.settingsBack} aria-label="返回工作台" onClick={close}>‹ 返回</button>
-            <input className={styles.settingsSearch} type="search" placeholder="搜索设置" aria-label="搜索设置" value={query} onChange={event => setQuery(event.target.value)} />
+            <div className={styles.settingsNavTools}>
+                <input className={styles.settingsSearch} type="search" placeholder="搜索设置" aria-label="搜索设置" value={query} onChange={event => setQuery(event.target.value)} />
+                <SettingsSortMenu value={nav.sort} choose={sort => layout?.save({ settingsNav: { sort, order: nav.order } })} />
+            </div>
             <nav className={styles.settingsNavList}>
                 {groups.map(group => <div key={group.title} className={styles.settingsNavGroup}>
                     <p className={styles.settingsNavGroupTitle}>{group.title}</p>
                     {/* The name stays on the button itself: below 900px the label is hidden and only the icon draws. */}
-                    {group.items.map(entry => <button key={entry.key} type="button" className={styles.settingsNavItem} aria-label={entry.label} title={entry.label} aria-current={current?.key === entry.key ? 'page' : undefined} onClick={() => setActive(entry.key)}>
-                        <span aria-hidden="true" className={styles.settingsNavIcon}>{entry.icon}</span><span className={styles.settingsNavLabel}>{entry.label}</span>
-                    </button>)}
+                    {group.items.map(entry => {
+                        // Reordering needs the whole list and a sibling to trade places with.
+                        const movable = !searching && group.items.length > 1;
+                        return <button key={entry.key} type="button" data-settings-nav-item={entry.key} data-drop={over?.key === entry.key ? over.half : undefined}
+                            className={dragging?.key === entry.key ? `${styles.settingsNavItem} ${styles.settingsNavItemDragging}` : styles.settingsNavItem}
+                            aria-label={entry.label} title={entry.label} aria-current={current?.key === entry.key ? 'page' : undefined}
+                            aria-describedby={movable ? reorderHint : undefined}
+                            onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } setActive(entry.key); }}
+                            onKeyDown={movable ? event => itemKeyDown(event, entry.key) : undefined}
+                            onPointerDown={movable ? event => itemPointerDown(event, entry.key) : undefined}
+                            onPointerMove={itemPointerMove} onPointerUp={itemPointerUp} onPointerCancel={itemPointerCancel} onLostPointerCapture={() => setDragging(undefined)}>
+                            <span aria-hidden="true" className={styles.settingsNavIcon}>{entry.icon}</span><span className={styles.settingsNavLabel}>{entry.label}</span>
+                            {movable && <span aria-hidden="true" className={styles.settingsNavGrip} data-settings-nav-grip="">
+                                <svg width="12" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="5" r="1.6" /><circle cx="15" cy="5" r="1.6" /><circle cx="9" cy="12" r="1.6" /><circle cx="15" cy="12" r="1.6" /><circle cx="9" cy="19" r="1.6" /><circle cx="15" cy="19" r="1.6" /></svg>
+                            </span>}
+                        </button>;
+                    })}
                 </div>)}
                 {!groups.length && <p className={styles.settingsNavEmpty}>没有匹配的设置项。</p>}
             </nav>
@@ -627,24 +830,80 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
         <section className={styles.settingsPanel} aria-label="设置内容">
             <header className={styles.settingsBreadcrumb}><span>设置</span><span aria-hidden="true">›</span><strong>{current?.label ?? '设置'}</strong></header>
             <main className={styles.settingsContent}>
+                {/* A section root carrying data-settings-layout="wide" opts out of the centred column (workbench.module.css). */}
                 <div className={styles.settingsColumn}>
                     {current?.key === 'appearance' && <AppearanceSection layout={layout} />}
                     {current?.extensionId && runtime.renderExtension('aork.settings.sections@1', current.extensionId)}
                 </div>
             </main>
         </section>
+        <span role="status" className={styles.settingsSrOnly}>{announcement}</span>
+        <span id={reorderHint} className={styles.settingsSrOnly}>按 Alt+↑ 或 Alt+↓ 调整顺序</span>
+        {dragging && <div className={styles.settingsNavGhost} style={{ left: dragging.x + 10, top: dragging.y + 8 }} aria-hidden="true">{entries.find(entry => entry.key === dragging.key)?.label}</div>}
     </div>;
+}
+/** The settings navigation's order menu: three automatic orders and the manual one. Choosing keeps
+ * the saved manual order, so returning to 手动排序 restores what was dragged into place. */
+function SettingsSortMenu({ value, choose }: { value: SettingsNavPreferences['sort']; choose(sort: SettingsNavPreferences['sort']): void }) {
+    const root = useRef<HTMLDivElement>(null);
+    const trigger = useRef<HTMLButtonElement>(null);
+    const menu = useRef<HTMLDivElement>(null);
+    const [open, setOpen] = useState(false);
+    // A press elsewhere closes it, and so does focus leaving it — which is where Tab out of it leads.
+    useEffect(() => {
+        if (!open) return;
+        const outside = (event: globalThis.PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
+        document.addEventListener('pointerdown', outside);
+        return () => document.removeEventListener('pointerdown', outside);
+    }, [open]);
+    useEffect(() => { if (open) menu.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus(); }, [open]);
+    // Closing hands focus back to the trigger, whether a choice was made or the menu was dismissed.
+    const close = () => { setOpen(false); trigger.current?.focus(); };
+    // Escape is caught here first, ahead of the drawer's: with the menu open it closes the menu alone.
+    return <div ref={root} className={styles.settingsSort} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}
+        onKeyDownCapture={event => { if (open && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } }}>
+        <button ref={trigger} type="button" className={styles.settingsSortTrigger} aria-label="排序方式" title="排序方式" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5M7 9l5-5 5 5" /></svg>
+        </button>
+        {open && <div ref={menu} role="menu" aria-label="排序方式" className={styles.settingsSortMenu} onKeyDown={event => {
+            const items = [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])];
+            const at = items.indexOf(document.activeElement as HTMLElement);
+            const target = { ArrowDown: (at + 1) % items.length, ArrowUp: at < 0 ? items.length - 1 : (at - 1 + items.length) % items.length, Home: 0, End: items.length - 1 }[event.key];
+            if (target === undefined) return;
+            event.preventDefault();
+            items[target]?.focus();
+        }}>
+            <p className={styles.settingsSortHeading}>排序方式</p>
+            {SETTINGS_SORTS.map(sort => <button key={sort} type="button" role="menuitemradio" aria-checked={value === sort} className={styles.settingsSortItem}
+                onClick={() => { close(); if (sort !== value) choose(sort); }}>
+                <span aria-hidden="true" className={styles.settingsSortCheck}>{value === sort && <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5" /></svg>}</span>{SETTINGS_SORT_LABELS[sort]}
+            </button>)}
+            <p className={styles.settingsSortHint}>拖动入口，或聚焦后按 Alt+↑ / Alt+↓ 调整顺序。</p>
+        </div>}
+    </div>;
+}
+/** 主题三态分段控件的三枚图标（cc-switch GeneralSection 的 Monitor / Sun / Moon 等价内联画法）。 */
+function ThemeGlyph({ kind }: { kind: 'system' | 'light' | 'dark' }) {
+    const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
+    if (kind === 'system') {
+        return <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" {...stroke}><rect x="2" y="4" width="20" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></svg>;
+    }
+    if (kind === 'light') {
+        return <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" {...stroke}><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></svg>;
+    }
+    return <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" {...stroke}><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" /></svg>;
 }
 function AppearanceSection({ layout }: { layout: LayoutContext | undefined }) {
     const theme = layout?.preferences.theme ?? 'system';
     return <div className={styles.settingsCard}>
         <div className={styles.settingsRow}>
             <div className={styles.settingsRowText}>
-                <strong>主题</strong>
+                <strong>明暗</strong>
                 <span>选择浅色、深色或跟随系统的界面外观。</span>
             </div>
-            <div className={styles.settingsSegmented} role="radiogroup" aria-label="主题">
-                {(['light', 'dark', 'system'] as const).map(value => <button key={value} type="button" role="radio" aria-checked={theme === value} onClick={() => layout?.save({ theme: value as WorkbenchPreferences['theme'] })}>{({ light: '浅色', dark: '深色', system: '跟随系统' })[value]}</button>)}
+            <div className={styles.settingsSegmented} role="radiogroup" aria-label="明暗">
+                {/* 图标 + 文案的排布用内联样式：settingsSegmented 的按钮样式在 workbench.module.css（本包清单外）。 */}
+                {(['light', 'dark', 'system'] as const).map(value => <button key={value} type="button" role="radio" aria-checked={theme === value} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={() => layout?.save({ theme: value as WorkbenchPreferences['theme'] })}><ThemeGlyph kind={value} />{({ light: '月之亮面', dark: '月之暗面', system: '跟随系统' })[value]}</button>)}
             </div>
         </div>
         <div className={styles.settingsRow}>
