@@ -74,6 +74,7 @@ export interface TestEngineOptions {
   agent: AgentId;
   /** 绑定指向的供应商（route 链的当前供应商）。 */
   provider: Provider;
+  mode?: 'provider' | 'route';
   /** 写入绑定的 apiKeyRef；缺省 = 绑定不带凭据引用。 */
   apiKeyRef?: string;
   /** credentials.resolveApiKey 的返回真值。 */
@@ -107,7 +108,7 @@ export async function startTestEngine(options: TestEngineOptions): Promise<TestE
         agent: options.agent,
         provider: options.provider,
         bindingId: id,
-        mode: 'provider' as const,
+        mode: options.mode ?? 'provider',
         ...(apiKeyRef !== undefined ? { apiKeyRef } : {}),
       };
     },

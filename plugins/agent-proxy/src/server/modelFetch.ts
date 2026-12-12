@@ -6,8 +6,7 @@
  *   claudeModelFetchApiFormat :33-37——import 已核实不依赖 modelMetadata，可整体移植）；
  * - src-tauri/src/services/model_fetch.rs（后端语义：候选 URL 列表 build_models_url_candidates
  *   :285-376、鉴权头 build_model_fetch_headers :175-232、响应解析 data[]/models[].slug
- *   :24-70、非对话模型过滤 :40-58、404/405 换下一候选 :188-204、错误体截断 512 :111/:397-405、
- *   超时 15s :108）。
+ *   :24-70、非对话模型过滤 :40-58、404/405 换下一候选 :188-204 和 15 秒超时。
  *
  * 响应形态兼容三类端点：OpenAI {"data":[{"id","owned_by"}]}、Anthropic {"data":[{"id"}]}、
  * 智谱 OpenAI Responses {"models":[{"slug"}]}；models 字段收成 unknown，形状对不上只当
@@ -25,11 +24,11 @@ import type { ModelsDevResponse } from '../shared/modelsDev.js';
 import { extractCodexBaseUrl, extractProviderBaseUrl } from '../shared/codex/toml.js';
 import { codexPresetModelSources } from '../shared/presets/presetModelMetadata.js';
 import { resolveModelMetadata, type PresetModelSource, type ResolvedModelMetadata } from '../shared/modelMetadata.js';
+import { claudeModelFetchApiFormat } from '../shared/modelFetchFormat.js';
 import type { CredentialResolver } from './credentials.js';
 import { fetchViaUpstream } from './proxy/upstream.js';
 
 const FETCH_TIMEOUT_SECONDS = 15;
-const ERROR_BODY_MAX_CHARS = 512;
 const MAX_REQUEST_HEADERS = 64;
 const MAX_HEADER_NAME_BYTES = 256;
 const MAX_HEADER_VALUE_BYTES = 16 * 1024;
@@ -66,11 +65,6 @@ export interface FetchedModel {
   ownedBy: string | null;
   /** 预设里手工核实的模型参数（仅 Codex 预设目录覆盖的模型带）。 */
   metadata?: ResolvedModelMetadata;
-}
-
-/** Claude 卡片的 apiFormat 换成取模型列表要用的格式名（model-fetch.ts:33-37）。 */
-export function claudeModelFetchApiFormat(apiFormat: string | undefined): string | undefined {
-  return apiFormat === 'gemini_native' ? 'google-generative-ai' : undefined;
 }
 
 function endsWithVersionSegment(url: string): boolean {
@@ -149,12 +143,6 @@ function dedupe(urls: readonly string[]): string[] {
   return unique;
 }
 
-function truncateBody(body: string): string {
-  if (body.length <= ERROR_BODY_MAX_CHARS) return body;
-  const truncated = Array.from(body).slice(0, ERROR_BODY_MAX_CHARS).join('');
-  return `${truncated}…`;
-}
-
 /** 把已知密钥从错误体里抹掉（redact_known_secrets_strict 的字符串替换版）。 */
 export function redactKnownSecrets(body: string, knownSecrets: readonly string[]): string {
   let redacted = body;
@@ -194,6 +182,7 @@ function buildRequestHeaders(request: ModelFetchRequest): Record<string, string>
     else if (request.apiFormat === 'google-generative-ai') headers['x-goog-api-key'] = apiKey;
     else headers.authorization = `Bearer ${apiKey}`;
   }
+  if (request.apiFormat === 'anthropic-messages') headers['anthropic-version'] = '2023-06-01';
   const userAgent = request.customUserAgent?.trim();
   if (userAgent) headers['user-agent'] = userAgent;
   for (const [rawName, rawValue] of Object.entries(request.requestHeaders ?? {})) {
@@ -221,8 +210,8 @@ function isNonChatModel(entry: RawModelEntry): boolean {
   return typeof first === 'string' && (NON_CHAT_ENDPOINT_TYPES as readonly string[]).includes(first);
 }
 
-/** models[] 条目：slug 优先，回退 OpenAI 风格 id 或 `models/` 前缀 name（model_fetch.rs:60-79）。 */
-function catalogModelIds(models: unknown): string[] {
+/** New API 的 Gemini 目录也可能返回不带 `models/` 前缀的名称。 */
+function catalogModelIds(models: unknown, geminiProtocol: boolean): string[] {
   if (!Array.isArray(models)) return [];
   const ids: string[] = [];
   for (const entry of models) {
@@ -235,17 +224,14 @@ function catalogModelIds(models: unknown): string[] {
     }
     if (!id) {
       const name = record.name;
-      if (typeof name === 'string' && name.startsWith('models/')) {
-        const stripped = name.slice('models/'.length);
-        if (stripped) id = stripped;
-      }
+      if (typeof name === 'string') id = name.startsWith('models/') ? name.slice('models/'.length) : geminiProtocol ? name : undefined;
     }
     if (id) ids.push(id);
   }
   return ids;
 }
 
-function parseModelsResponse(payload: unknown, includeNonChatModels: boolean): FetchedModel[] {
+function parseModelsResponse(payload: unknown, includeNonChatModels: boolean, geminiProtocol: boolean): FetchedModel[] {
   if (!payload || typeof payload !== 'object') throw new AorkError('MODEL_FETCH_PARSE_FAILED', '模型列表响应格式无法解析', 502);
   const body = payload as { data?: unknown; models?: unknown };
   let models: FetchedModel[];
@@ -260,7 +246,7 @@ function parseModelsResponse(payload: unknown, includeNonChatModels: boolean): F
         return [{ id, ownedBy }];
       });
   } else {
-    models = catalogModelIds(body.models).map(id => ({ id, ownedBy: null }));
+    models = catalogModelIds(body.models, geminiProtocol).map(id => ({ id, ownedBy: null }));
   }
   models.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return models;
@@ -273,7 +259,15 @@ function parseModelsResponse(payload: unknown, includeNonChatModels: boolean): F
 export async function fetchModels(request: ModelFetchRequest): Promise<FetchedModel[]> {
   let candidates: string[];
   const trimmedBaseUrl = request.baseUrl.trim();
-  if (request.apiFormat === 'google-generative-ai' && !request.modelsUrl?.trim() && !request.isFullUrl) {
+  const geminiProtocol = request.apiFormat === 'google-generative-ai';
+  let modelsUrl = request.modelsUrl?.trim();
+  if (!modelsUrl) {
+    const endpoint = URL.parse(trimmedBaseUrl);
+    if (endpoint?.origin === GENESIS_ORIGIN && ['/', '/v1', '/v1/'].includes(endpoint.pathname)) {
+      modelsUrl = GENESIS_CHAT_MODELS_URL;
+    }
+  }
+  if (geminiProtocol && !modelsUrl && !request.isFullUrl) {
     // Google 原生接口只认 x-goog-api-key，端点固定 /v1beta/models（要最大页）。
     const base = trimmedBaseUrl.replace(/\/+$/, '').replace(/\/v1beta$|\/v1$/, '');
     candidates = [`${base}/v1beta/models?pageSize=1000`];
@@ -281,25 +275,13 @@ export async function fetchModels(request: ModelFetchRequest): Promise<FetchedMo
     candidates = buildModelsUrlCandidates({
       baseUrl: trimmedBaseUrl,
       ...(request.isFullUrl !== undefined ? { isFullUrl: request.isFullUrl } : {}),
-      ...(request.modelsUrl !== undefined ? { modelsUrl: request.modelsUrl } : {}),
-    });
-  }
-
-  // GENESIS 特例（model-fetch.ts:76-90）：没有 modelsUrl 覆写时按地址补 ?type=chat。
-  if (!request.modelsUrl?.trim()) {
-    candidates = candidates.map(url => {
-      try {
-        const endpoint = new URL(url);
-        if (endpoint.origin === GENESIS_ORIGIN && (endpoint.pathname === '/' || endpoint.pathname === '/v1' || endpoint.pathname === '/v1/')) {
-          return GENESIS_CHAT_MODELS_URL;
-        }
-      } catch { /* 保持原样，走正常校验 */ }
-      return url;
+      ...(modelsUrl ? { modelsUrl } : {}),
     });
   }
 
   const headers = buildRequestHeaders(request);
-  const knownSecrets = [request.apiKey ?? '', ...Object.values(request.requestHeaders ?? {})].filter(secret => secret.length > 0);
+  const trimmedApiKey = request.apiKey?.trim();
+  const knownSecrets = request.apiKey && trimmedApiKey ? [request.apiKey, trimmedApiKey] : [];
   const timeout = AbortSignal.timeout(FETCH_TIMEOUT_SECONDS * 1000);
   const signal = request.signal ? AbortSignal.any([timeout, request.signal]) : timeout;
 
@@ -310,22 +292,22 @@ export async function fetchModels(request: ModelFetchRequest): Promise<FetchedMo
       response = await fetchViaUpstream(request.upstreamProxyUrl, url, { method: 'GET', headers, redirect: 'follow', signal });
     } catch (error) {
       if (request.signal?.aborted) throw error;
-      throw new AorkError('MODEL_FETCH_NETWORK_FAILED', `模型列表请求失败：${error instanceof Error ? error.message : String(error)}`, 504);
+      throw new AorkError('MODEL_FETCH_NETWORK_FAILED', timeout.aborted ? '模型列表请求超时' : '模型列表网络请求失败，请检查请求地址和网络连接', 504);
     }
     if (response.ok) {
       let payload: unknown;
-      try { payload = await response.json(); } catch (error) {
-        throw new AorkError('MODEL_FETCH_PARSE_FAILED', `模型列表响应解析失败：${error instanceof Error ? error.message : String(error)}`, 502);
+      try { payload = await response.json(); } catch {
+        throw new AorkError('MODEL_FETCH_PARSE_FAILED', '模型列表响应解析失败', 502);
       }
-      try { await response.body?.cancel(); } catch { /* 已读完则忽略 */ }
-      return parseModelsResponse(payload, request.includeNonChatModels === true);
+      return parseModelsResponse(payload, request.includeNonChatModels === true, geminiProtocol)
+        .filter(model => !knownSecrets.some(secret => model.id.includes(secret)))
+        .map(model => ({ ...model, ownedBy: model.ownedBy === null ? null : redactKnownSecrets(model.ownedBy, knownSecrets) }));
     }
-    const bodyText = redactKnownSecrets(await response.text().catch(() => ''), knownSecrets);
-    const detail = `HTTP ${response.status}: ${truncateBody(bodyText)}`;
+    const detail = `HTTP ${response.status}`;
+    await response.body?.cancel().catch(() => undefined);
     // 404/405：供应商可能未开放 /models 接口，换下一候选（model_fetch.rs:188-204）。
     if (response.status === 404 || response.status === 405) {
       lastError = detail;
-      try { await response.body?.cancel(); } catch { /* 忽略 */ }
       continue;
     }
     throw new AorkError('MODEL_FETCH_UPSTREAM_REJECTED', `模型列表拉取失败（${detail}）`, 502);
@@ -335,6 +317,7 @@ export async function fetchModels(request: ModelFetchRequest): Promise<FetchedMo
 
 export interface ProviderModelFetchOptions {
   baseUrlOverride?: string;
+  isFullUrl?: boolean;
   modelsUrl?: string;
   /** 拉模型的接口格式覆写（fetchModels 命令载荷 apiFormat 的透传通道）；缺省按 Agent 派生。 */
   apiFormat?: string;
@@ -351,7 +334,7 @@ export interface ProviderModelFetchOptions {
 /**
  * providerId 拉模型分支的接口格式派生（覆写优先）：
  * - 显式覆写（命令载荷 apiFormat）原样透传；
- * - claude 卡片走 claudeModelFetchApiFormat 映射（gemini_native → google-generative-ai）；
+ * - Claude 根据 API 格式与 Key 字段选择 Gemini、Anthropic 或默认 Bearer；
  * - gemini 固定 google-generative-ai：Gemini CLI 只说原生协议（v1beta + x-goog-api-key，
  *   cc-switch GeminiFormFields.tsx:99-107 #8546），按默认 Bearer + /v1/models 取，
  *   官方 401、网关回 0 条；
@@ -363,7 +346,7 @@ export function providerModelFetchApiFormat(
   override?: string,
 ): string | undefined {
   if (override !== undefined) return override;
-  if (agent === 'claude') return claudeModelFetchApiFormat(provider.meta?.apiFormat);
+  if (agent === 'claude') return claudeModelFetchApiFormat(provider.meta?.apiFormat, provider.meta?.apiKeyField);
   if (agent === 'gemini') return 'google-generative-ai';
   return provider.meta?.apiFormat;
 }
@@ -398,10 +381,11 @@ export async function fetchModelsForProvider(
   // 同源传 agent。
   const apiKey = provider.apiKeyRef ? credentials.resolveKey(provider.apiKeyRef, agent) : undefined;
   const apiFormat = providerModelFetchApiFormat(agent, provider, options.apiFormat);
+  const isFullUrl = options.isFullUrl ?? provider.meta?.isFullUrl;
   const models = await fetchModels({
     baseUrl,
     ...(apiKey !== undefined ? { apiKey } : {}),
-    ...(provider.meta?.isFullUrl === true ? { isFullUrl: true } : {}),
+    ...(isFullUrl === true ? { isFullUrl: true } : {}),
     ...(options.modelsUrl ? { modelsUrl: options.modelsUrl } : {}),
     ...(options.customUserAgent
       ? { customUserAgent: options.customUserAgent }

@@ -1,11 +1,14 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { negotiatedAgent } from '../fixtures/negotiated-agent.js';
 import { extraProvidersFlag, sessionEnvironment, sessionHost } from '../fixtures/session-host.js';
 import { heroRegion, openAgentTypeMenu } from '../fixtures/session-ui.js';
+import { openSettings } from '../fixtures/settings.js';
 
 // F-10 / D-08 / D-09 / D-10: the Agent type menu of the new-Session hero — one row per type with
-// the line that says whether it can run, a one-click install for a type whose adapter is missing,
+// the line that says whether it can run for each installed type,
 // the sign-in command of an unsigned host-login Profile, the Provider-level sign-in line of a
 // type with no saved Profile at all, and the drill-in to a type's several saved Profiles. The
 // Host's controlled extra Providers stand in for real adapters: nothing is downloaded and no
@@ -73,12 +76,9 @@ test('the type menu names each row its state and an unsigned host-login Profile 
     const controlled = row(menu, 'Controlled Agent');
     await expect(controlled).toContainText('无需认证 · 无需凭据');
     await expect(controlled).toBeEnabled();
-    // The installable type's saved Profile cannot run, yet its row stays activable: it carries
-    // the install pill instead of a disabled state.
+    // Saving a Profile for a missing adapter does not add it to the chooser.
     const installable = row(menu, 'Installable Agent');
-    await expect(installable).toContainText('适配器未安装');
-    await expect(installable.getByText('安装', { exact: true })).toBeVisible();
-    await expect(installable).toBeEnabled();
+    await expect(installable).toHaveCount(0);
     // The adapter is installed out of band; the row then reports the unsigned Profile it gates on,
     // with the Profile's own state directory filled into the Provider's sign-in command.
     expect((await f.command('agents.installAdapter', { providerId: 'session.installable' })).status).toBe(200);
@@ -86,28 +86,23 @@ test('the type menu names each row its state and an unsigned host-login Profile 
     await expect(installable).toContainText(signIn, { timeout: 15000 });
     await expect(installable).toBeDisabled();
     await expect(installable).toHaveAttribute('title', signIn);
-    await expect(installable.getByText('安装', { exact: true })).toHaveCount(0);
     expect(errors).toEqual([]);
   } finally { await page.goto('about:blank').catch(() => {}); await f.close(); }
 });
 
-test('installing from the type\'s own row sends the Provider id alone and turns the row usable', async ({ page }) => {
+test('a type installed outside the chooser becomes selectable', async ({ page }) => {
   const f = await extraProvidersHost(); const errors = collectErrors(page);
   try {
     const env = await sessionEnvironment(f);
     await savedProfile(f, 'Installable 配置', 'session.installable');
     // The observed host login is on, so a completed install leaves the Profile usable at once.
     expect((await f.command('test.installableState', { hostLogin: true })).status).toBe(200);
-    let captured: { payload?: { providerId?: string } } | undefined;
-    await page.route('**/api/commands/agents.installAdapter', async route => { captured = route.request().postDataJSON(); await route.continue(); });
     await openHero(page, f.host.accessUrl!, env.workspace.id);
     const menu = await openAgentTypeMenu(page);
     const installable = row(menu, 'Installable Agent');
-    await expect(installable).toContainText('适配器未安装');
-    await installable.click();
-    await expect.poll(() => captured?.payload?.providerId).toBe('session.installable');
-    // The install's own read lands between polls: the row reports the ready Profile and can be chosen.
-    await expect(installable).toContainText('本机登录 · 服务器账号已登录', { timeout: 15000 });
+    await expect(installable).toHaveCount(0);
+    expect((await f.command('agents.installAdapter', { providerId: 'session.installable' })).status).toBe(200);
+    await expect(installable).toContainText('本机登录 · 检测到服务器登录记录', { timeout: 15000 });
     await expect(installable).toBeEnabled();
     await installable.click();
     await expect(menu).toHaveCount(0);
@@ -117,25 +112,83 @@ test('installing from the type\'s own row sends the Provider id alone and turns 
   } finally { await page.goto('about:blank').catch(() => {}); await f.close(); }
 });
 
-test('a failed install names the failure on its row and returns the install pill for a retry', async ({ page }) => {
+test('a remembered type that is no longer installed requires a new selection', async ({ page }) => {
   const f = await extraProvidersHost(); const errors = collectErrors(page);
   try {
     const env = await sessionEnvironment(f);
-    await savedProfile(f, 'Installable 配置', 'session.installable');
-    // The fixture's own install cannot fail, so the server's failure answer is given here; the
-    // row must show the reason it carries and keep the pill activable, menu still open.
-    await page.route('**/api/commands/agents.installAdapter', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'ADAPTER_INSTALL_FAILED', message: 'Installable Agent 的适配器安装失败；请检查服务器网络与 npm 后重试' } }) }));
+    const profile = await savedProfile(f, 'Installable 配置', 'session.installable');
+    await page.addInitScript(({ identity, profileId }) => {
+      sessionStorage.setItem(`aork.agentType:${identity}`, JSON.stringify({ providerId: 'session.installable', profileId }));
+    }, { identity: f.bootstrap.access.identity ?? '', profileId: profile.id });
     await openHero(page, f.host.accessUrl!, env.workspace.id);
-    const menu = await openAgentTypeMenu(page);
-    const installable = row(menu, 'Installable Agent');
-    await installable.click();
-    await expect(installable).toContainText('适配器安装失败；请检查服务器网络与 npm 后重试', { timeout: 15000 });
-    await expect(installable.getByText('安装', { exact: true })).toBeVisible();
-    await expect(installable).toBeEnabled();
+    await expect(typeTrigger(page)).toBeEnabled();
+    const hero = heroRegion(page);
+    const input = hero.getByRole('textbox', { name: '消息输入', exact: true });
+    const send = hero.getByRole('button', { name: '发送消息', exact: true });
+    await input.fill('Keep this draft');
+    await expect(send).toBeDisabled();
+    await input.press('Enter');
+    const menu = page.getByRole('menu', { name: '选择 Agent 类型', exact: true });
+    const selectionError = hero.getByRole('alert').filter({ hasText: '先选择一种 Agent 类型。' });
     await expect(menu).toBeVisible();
-    // The mocked 503 itself is logged by the browser's network layer; anything beyond that
-    // network line (a product pageerror or console.error) is what this assertion protects.
-    expect(errors.filter(error => error !== 'console: Failed to load resource: the server responded with a status of 503 (Service Unavailable)')).toEqual([]);
+    await expect(selectionError).toBeVisible();
+    await expect(row(menu, 'Installable Agent')).toHaveCount(0);
+    expect((await (await f.query()).json()).sessions).toHaveLength(0);
+    await row(menu, 'Controlled Agent').click();
+    await expect(selectionError).toHaveCount(0);
+    await expect(input).toHaveValue('Keep this draft');
+    await expect(send).toBeEnabled();
+    expect(errors).toEqual([]);
+  } finally { await page.goto('about:blank').catch(() => {}); await f.close(); }
+});
+
+test('CodeBuddy shown as installed in settings can start a new session', async ({ page }) => {
+  const f = await sessionHost(false, async ({ directory, profile, hostArguments }) => {
+    const bin = join(directory, 'bin');
+    const home = join(directory, 'home');
+    const appData = { darwin: ['Library', 'Application Support'], win32: ['AppData', 'Local'] };
+    const appDataParts = process.platform === 'darwin' || process.platform === 'win32' ? appData[process.platform] : ['.local', 'share'];
+    const auth = join(home, ...appDataParts, 'CodeBuddyExtension', 'Data', 'Public', 'auth');
+    await mkdir(bin);
+    await mkdir(auth, { recursive: true });
+    await writeFile(join(auth, 'Tencent-Cloud.coding-copilot.info'), '');
+    const program = join(bin, 'codebuddy.mjs');
+    await writeFile(program, `#!${process.execPath}\n${negotiatedAgent()}`, { mode: 0o755 });
+    await symlink(program, join(bin, 'codebuddy'));
+    const loginShell = join(directory, 'login-shell');
+    await writeFile(loginShell, '#!/bin/sh\nexec /bin/sh -c "$2"\n', { mode: 0o755 });
+    const environment = join(directory, 'environment.mjs');
+    await writeFile(environment, `Object.assign(process.env, ${JSON.stringify({ HOME: home, PATH: bin, SHELL: loginShell })});`);
+    hostArguments.push('--import', environment);
+    const catalogue = profile.plugins.find(plugin => plugin.id === 'providers-acp')!;
+    catalogue.enabled = true;
+    catalogue.config = { searchInstallDirectories: false };
+    profile.plugins.find(plugin => plugin.id === 'agent-applications')!.enabled = true;
+    profile.plugins.find(plugin => plugin.id === 'cc-switch')!.enabled = false;
+  });
+  try {
+    const { workspace } = await sessionEnvironment(f);
+    await page.goto(f.host.accessUrl);
+    const settings = await openSettings(page, 'Aork 连接与代理');
+    await settings.getByRole('button', { name: '应用', exact: true }).click();
+    await expect(settings.getByRole('region', { name: '已安装', exact: true }).locator('[data-agent-app="codebuddy"]')).toBeVisible();
+    await expect(settings.getByRole('region', { name: '未安装', exact: true }).locator('[data-agent-app="qoder"]')).toBeVisible();
+    await settings.getByRole('button', { name: '返回工作台', exact: true }).click();
+    await expect(settings).toBeHidden();
+
+    await page.evaluate(id => { location.hash = new URLSearchParams({ workspace: id, createSession: '1' }).toString(); }, workspace.id);
+    const hero = heroRegion(page);
+    await expect(hero).toBeVisible();
+    const menu = await openAgentTypeMenu(page);
+    const codeBuddy = row(menu, 'CodeBuddy');
+    await expect(codeBuddy).toBeEnabled();
+    await expect(row(menu, 'Qoder CLI')).toHaveCount(0);
+    await codeBuddy.click();
+    await expect(typeTrigger(page)).toHaveAttribute('data-agent-type', 'codebuddy');
+    await hero.getByRole('textbox', { name: '消息输入', exact: true }).fill('Ask CodeBuddy');
+    await hero.getByRole('button', { name: '发送消息', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Ask CodeBuddy', exact: true })).toBeVisible();
+    await expect(page.getByText('Negotiated answer', { exact: true })).toBeVisible();
   } finally { await page.goto('about:blank').catch(() => {}); await f.close(); }
 });
 
@@ -163,10 +216,9 @@ test('one type with several Profiles drills into its configs and back; a single-
     await expect(configs).toBeVisible();
     await expect(row(menu, 'Research Agent')).toContainText('无需认证 · 无需凭据');
     await expect(row(menu, '备用配置')).toBeVisible();
-    // The back row leaves the menu: reopening lands on the type rows again, not the drilled view.
+    // Back returns to the Agent choices within the picker.
     await row(menu, '‹ 返回').click();
-    await expect(menu).toHaveCount(0);
-    menu = await openAgentTypeMenu(page);
+    await expect(menu).toBeVisible();
     await expect(heading(menu, 'Controlled Agent')).toHaveCount(0);
     await expect(row(menu, 'Controlled Agent')).toContainText('2 个配置 · 2 个可用');
     await expect(row(menu, 'Research Agent')).toHaveCount(0);

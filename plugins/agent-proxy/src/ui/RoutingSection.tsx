@@ -24,6 +24,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import type { UiRuntime } from '@aork/sdk/client';
 import { AGENT_IDS, AGENT_PROXY, AGENT_LABELS, defaultClientHost, isAgentId, isValidClientHost, isValidListenAddress } from '../contracts.js';
 import type { AgentId, BindingMode, GlobalBinding, ProxyEngineSettings, ProviderHealthRecord, ProxyRoutingEntry, ProxyStatusView, WorkspaceBinding } from '../contracts.js';
+import { usesAgentDefaultConnection } from '../shared/providerCapabilities.js';
 import type { Provider } from '../shared/types.js';
 import { DisabledReason, HelpTip, Spinner, Switch, joinClasses, toast } from './shared.js';
 import { BrandIcon } from './brandIcons.js';
@@ -294,8 +295,14 @@ export interface RoutingSectionProps {
 export function describeGlobalBinding(binding: GlobalBinding | undefined, providers: readonly Provider[]): string {
   if (!binding) return '官方直连';
   if (binding.mode === 'route') return '本地路由（故障转移链）';
-  const provider = binding.providerId ? providers.find(item => item.id === binding.providerId) : undefined;
-  return provider ? `直连供应商「${provider.name}」` : '官方直连';
+  return describeDirectBinding(binding.agent, binding.providerId, providers);
+}
+
+export function describeDirectBinding(agent: AgentId, providerId: string | undefined, providers: readonly Provider[]): string {
+  if (!providerId) return '官方直连';
+  const provider = providers.find(item => item.id === providerId);
+  if (!provider) return '直连目标无法读取';
+  return usesAgentDefaultConnection(agent, provider) ? '官方直连' : `直连供应商「${provider.name}」`;
 }
 
 /** 节标题行（settings-routing-section-layout；cc SettingsBlock：15/600 标题 +「?」说明卡，

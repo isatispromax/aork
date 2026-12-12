@@ -265,6 +265,7 @@ describe('agent-proxy 引擎故障转移与熔断（端到端）', () => {
         workspaceId: '00000000-0000-4000-8000-000000000013',
         agent: 'claude',
         provider: relayProvider('p-primary', primary.port),
+        mode: 'route',
         apiKeyRef: 'ref-primary',
         apiKey: 'sk-real-key',
         settings: { failoverEnabled: true },
@@ -276,6 +277,10 @@ describe('agent-proxy 引擎故障转移与熔断（端到端）', () => {
         expect(first.status).toBe(200);
         expect(primary.requests).toHaveLength(1);
         expect(backup.requests).toHaveLength(1);
+        expect(engine.credentialCalls).toEqual([
+          { providerId: 'p-primary', apiKeyRef: 'ref-p-primary' },
+          { providerId: 'p-backup', apiKeyRef: 'ref-p-backup' },
+        ]);
         expect(engine.switches).toEqual([{ agent: 'claude', from: 'p-primary', to: 'p-backup' }]);
         expect(engine.logs[0]).toMatchObject({ providerId: 'p-backup', statusCode: 200 });
 

@@ -14,6 +14,7 @@ export interface ApiKeyInputProps {
   required?: boolean;
   label?: string;
   id?: string;
+  maxLength?: number;
   /** 标签行右侧（「获取 API Key ↗」）。 */
   labelAside?: ReactNode;
   /** 输入框下方的说明文字。 */
@@ -34,6 +35,7 @@ export const ApiKeyInput = ({
   required = false,
   label = 'API Key',
   id = 'apiKey',
+  maxLength,
   labelAside,
   hint,
 }: ApiKeyInputProps): ReactNode => {
@@ -78,6 +80,7 @@ export const ApiKeyInput = ({
           value={value}
           onChange={event => onChange(event.target.value)}
           placeholder={placeholder ?? '请输入 API Key'}
+          maxLength={maxLength}
           disabled={disabled}
           // 只标给读屏，不用原生 required：空 Key 由表单校验弹「仍要保存」确认，
           // 原生校验会抢先拦下提交

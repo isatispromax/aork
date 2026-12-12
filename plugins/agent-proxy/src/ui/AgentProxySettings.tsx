@@ -9,8 +9,8 @@
  * 面板正中，左栏离设置导航隔着整段留白。
  *
  * ① 左栏（AgentSidebar，200 宽、可收成 56 图标轨）：顶条（品牌字 + 收起钮）→ Agent 分组
- *    （Claude Code / Codex / Gemini CLI：品牌图标、「路由」药丸、「需要处理」红点、
- *    不可用灰显）→ 分隔线 → 全局入口（本地路由 / 出站代理 / 请求日志）
+ *    （已注册 Agent：品牌图标、路由状态、程序可用状态）→ 分隔线 → 全局入口
+ *    （应用 / 本地路由 / 出站代理 / 请求日志）
  * ② Agent 页（page = 某 Agent）：
  *    页头（52 高、底 1px 边框、左 24 右 16）：20px 品牌图标位 + 标题（当前 Agent 显示名，
  *    16px/600 可截断）+ 生效徽标（模式圆点+模式名+目标，悬停/聚焦出完整句）；右侧操作区
@@ -22,6 +22,7 @@
  *    出现，开 420 抽屉）]
  *    通知槽（role=status）：路由服务未运行 / 上次启动失败（重试+关闭）/ 查看态激活条 /
  *    读不出的供应商条目 / 数据读取失败（重试）
+ *    登录设置由 Profile 插件扩展填充；支持代理的 Agent 还显示模式行和供应商列表。
  *    供应商列表区：ui-providers 的 ProviderList 经 `providersSection` 插槽接入（卡片投影
  *    输入与动作由页面层构造；搜索框经插槽上下文的 searchSlot portal 到模式行；新增 / 编辑
  *    供应商的编辑页经插槽上下文的 contentArea 只盖住右栏内容区，左栏留着）
@@ -52,13 +53,15 @@ import { workspaceOverviewSchema } from '@aork/contracts/workspace';
 import { AGENT_IDS, AGENT_LABELS, AGENT_PROXY, failoverEnabledFor, isAgentId, proxySettingRangeError } from '../contracts.js';
 import type { AgentId, GlobalBinding, ProviderHealthRecord, ProxyEngineSettings, ProxyUnreadableEntry } from '../contracts.js';
 import type { Provider } from '../shared/types.js';
-import { getRoutingReason } from '../shared/providerCapabilities.js';
+import { getRoutingReason, isOfficialDirectOnly, usesAgentDefaultConnection } from '../shared/providerCapabilities.js';
+import { providerBaseUrl } from '../shared/launchOverrides.js';
 import { commandIdWithRetry, clearCommandRetry, normalizeOverview, normalizeStatus, proxyStyles, usePolled } from './RoutingSection.js';
 import type { AgentProxyOverviewIndex, ProxyOverview, ProxyStatusView } from './RoutingSection.js';
 import { RoutingSection } from './RoutingSection.js';
 import { AgentSidebar, GLOBAL_PAGE_META } from './AgentSidebar.js';
-import type { AgentNavItem, AgentProxyPageKey, AgentSettingsPageKey, GlobalPageKey } from './AgentSidebar.js';
+import type { AgentNavItem, AgentProxyNavigationKey, AgentProxyPageKey, GlobalPageKey } from './AgentSidebar.js';
 import { blockedFromRouting, ConfirmDialog, DropdownMenu, FullScreenPanel, HelpTip, HoverTip, ModeTabs, Notice, PROXY_UI_TEXT, Sheet, Spinner, Switch, confirmUnsavedLeave, joinClasses, queueMoveSortUpdates, toast } from './shared.js';
+import type { AgentConnectionView } from './shared.js';
 import type { SwitchModeProps } from './ProviderList.js';
 import { ModeConfirmDialog } from './SwitchModePanel.js';
 import type { ModeDialogState } from './SwitchModePanel.js';
@@ -69,7 +72,10 @@ import { RequestLogs } from './RequestLogs.js';
 import { WorkspaceBindings } from './WorkspaceBindings.js';
 import { DeepLinkImportDialog } from './DeepLinkImportDialog.js';
 import { BrandIcon } from './brandIcons.js';
+import { CodeBuddySuppliers } from './CodeBuddySuppliers.js';
 import styles from './proxy.module.css';
+
+type AgentSettingsView = AgentConnectionView | 'gateway';
 
 // ---------------------------------------------------------------------------
 // 供应商分区插槽 seam（总装时把 ui-providers 的 ProviderList 接到 providersSection）
@@ -110,7 +116,7 @@ export interface ProvidersSlotContext {
   registerCreateOpener(open: (() => void) | undefined): void;
   /** 供应商分区把「请求关闭编辑页」入口注册给页面层（切 Agent / 模式页签前的导航闸口，
    * 内部已带未保存确认）。编辑页关闭时传 undefined 即注销。 */
-  registerEditorCloser(close: (() => void) | undefined): void;
+  registerEditorCloser(close: (() => void) | undefined, isSaving?: () => boolean): void;
 }
 
 /** 渲染函数插槽：总装接线示例（client.tsx）——
@@ -123,10 +129,7 @@ export interface AgentProxySettingsProps extends ViewProps {
   providersSection?: ProvidersSectionSlot;
 }
 
-type AgentAvailability = 'ready' | 'unavailable' | 'missing' | 'unknown';
-
-/** 页签记忆（cc 换页保持上次查看的应用；回落顺序：记忆值仍是注册 Agent → 否则 claude，
- * agents.overview 就绪后再跳到第一个可用 Agent）。 */
+/** 页签记忆（cc 换页保持上次查看的应用）。 */
 const ACTIVE_AGENT_MEMORY_KEY = 'aork.agent-proxy.activeAgent';
 const APPS_SECTION = 'agent-applications:applications';
 const CONNECTION_SECTION = 'agent-proxy:agent-proxy';
@@ -209,29 +212,18 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
   const sections = runtime.listExtensions(AGENT_SETTINGS_SECTIONS);
   const hasApplications = sections.some(section => section.id === APPS_SECTION);
   const hasProfiles = sections.some(section => section.id === PROFILES_SECTION);
-  const settingsPages: AgentSettingsPageKey[] = [
-    ...(hasApplications ? ['apps' as const] : []),
-    ...(hasProfiles ? ['profiles' as const] : []),
-  ];
-  // 页签记忆回落：localStorage 记住上次查看的 Agent；不再是注册 Agent 就回落 claude。
-  const [activeAgent, setActiveAgent] = useState<AgentId>(() => {
+  const [selectedAgentId, setSelectedAgentId] = useState(() => {
     try {
       const stored = localStorage.getItem(ACTIVE_AGENT_MEMORY_KEY);
-      return stored && isAgentId(stored) ? stored : 'claude';
+      return stored && (context !== CONNECTION_SECTION || isAgentId(stored)) ? stored : undefined;
     } catch {
-      return 'claude';
+      return undefined;
     }
   });
-  const [page, setPage] = useState<AgentProxyPageKey>(() => {
-    if (context === CONNECTION_SECTION) return activeAgent;
-    if (context === APPS_SECTION && hasApplications) return 'apps';
-    return hasProfiles ? 'profiles' : activeAgent;
-  });
-  const [profileProviderId, setProfileProviderId] = useState<AgentId>();
+  const [page, setPage] = useState<AgentProxyPageKey>(context === APPS_SECTION && hasApplications ? 'apps' : 'agent');
   const rootRef = useRef<HTMLDivElement>(null);
   const [sideNavCollapsed, toggleSideNav] = useSideNavCollapsed(rootRef);
-  // 查看态（正在看的模式格）；生效态见 activeMode。查看态不持久化。
-  const [view, setView] = useState<'direct' | 'route'>('direct');
+  const [viewSelection, setViewSelection] = useState<{ agentId: string; view: AgentSettingsView }>();
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchSlot, setSearchSlot] = useState<HTMLDivElement | null>(null);
   const [contentArea, setContentArea] = useState<HTMLDivElement | null>(null);
@@ -250,7 +242,6 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
   const [snapshotStatus, setSnapshotStatus] = useState<ProxyStatusView>();
   const [snapshotOverview, setSnapshotOverview] = useState<ProxyOverview>();
   const [firstQueryError, setFirstQueryError] = useState('');
-  const didAutoSelect = useRef(false);
 
   // —— 保底通道：status 轮询（proxy-service-status-polling：仅 running 时 2s；停止后
   //    停轮询（0 = 单发一次），运行感知靠 proxyStateChanged 快照事件与手动操作后的重查，
@@ -259,7 +250,7 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
   const statusPolled = usePolled<unknown>(runtime, AGENT_PROXY.queries.status, routeRunning ? 2000 : 0);
   const polledStatus = useMemo(() => normalizeStatus(statusPolled.value), [statusPolled.value]);
 
-  // 侧栏可用态、运行配置和供应商凭据选择器复用这份读取。
+  // 侧栏可用态、登录设置和供应商凭据选择器复用这份读取。
   const [agentsReading, setAgentsReading] = useState<{ value: AgentsOverview | undefined; error: string }>({ value: undefined, error: '' });
   const reloadAgentsOverview = useCallback(async () => {
     const value = overviewSchema.parse(await runtime.query('agents.overview', { cache: 'reload' }));
@@ -274,6 +265,20 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
     return () => { void stop(); };
   }, [runtime]);
   const agentsOverview = agentsReading.value;
+  const registeredAgents = agentsOverview?.providers.filter(provider => !provider.id.startsWith('cc-switch.')) ?? [];
+  const connectionAgents = context === CONNECTION_SECTION ? registeredAgents.filter(item => isAgentId(item.id)) : [];
+  const defaultAgents = connectionAgents.length > 0 ? connectionAgents : registeredAgents;
+  const selectedAgent = registeredAgents.find(item => item.id === selectedAgentId)
+    ?? defaultAgents.find(item => item.detection.status === 'available')
+    ?? defaultAgents[0];
+  const proxyAgent = selectedAgent && isAgentId(selectedAgent.id) ? selectedAgent.id : undefined;
+  const isCodeBuddy = selectedAgent?.id === 'codebuddy';
+  const view = viewSelection && viewSelection.agentId === selectedAgent?.id ? viewSelection.view : 'direct';
+  const hasConnectionViews = proxyAgent !== undefined || isCodeBuddy;
+  const showGateway = isCodeBuddy && view === 'gateway';
+  const showSuppliers = showGateway || (proxyAgent !== undefined && view === 'route');
+  const showLogin = hasProfiles && (!hasConnectionViews || view === 'direct');
+  const activeAgent = proxyAgent ?? AGENT_IDS[0];
 
   // 首查：overview + status（快照/轮询通道未就绪时的第一份数据）。
   useEffect(() => {
@@ -366,6 +371,10 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
   // 旧行缺双指针字段时回落生效镜像列。
   const directId = globalBinding?.directProviderId
     ?? (activeMode === 'direct' ? globalBinding?.providerId ?? null : null);
+  const directProvider = directId ? providerById.get(directId) : undefined;
+  const isSupplierDirect = Boolean(directId && (!directProvider || !usesAgentDefaultConnection(activeAgent, directProvider)));
+  const isOfficialDirect = activeMode === 'direct' && !isSupplierDirect;
+  const activeConnectionView = proxyAgent && (activeMode === 'route' || isOfficialDirect) ? activeMode : undefined;
   // 「路由中」跟随后端投影的引擎当前指针（current-route-provider：故障转移换家后随之更新）；
   // 无指针时回落绑定行记忆的路由目标（队列头兜底在卡片投影的 routing 判断里做）。
   const routeBoundTarget = globalBinding?.routeProviderId
@@ -377,11 +386,6 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
 
   // —— 页面层写命令编排（原 SwitchModePanel 的生效动作；模式行/通知槽的按钮都走这里）。 ——
   const actions = useProviderActions(activeAgent, runtime, { isRoutingActive: () => activeMode === 'route' && serviceRunning });
-
-  // 离开页面再回来、或生效的模式变了，一律落在生效的那格（「查看中」不持久化）。
-  useEffect(() => {
-    setView(activeMode);
-  }, [activeAgent, activeMode]);
 
   // 按 Agent 的故障转移开关（cc-switch 按应用存取；缺键回落全局 failoverEnabled）。
   // 乐观开关（cc-switch failover.ts:143-224）：先翻本地影子值，成功 toast + 重查、
@@ -439,11 +443,11 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
     setPendingBusy(true);
     try {
       const providerName = providerById.get(pickProviderId)?.name ?? '';
-      await runtime.command(
-        AGENT_PROXY.durableCommands.switchProvider,
-        { agent: activeAgent, mode: 'route', providerId: pickProviderId || undefined },
-        `agentProxy.switchProvider:${activeAgent}:route:${pickProviderId}`,
-      );
+      const command = AGENT_PROXY.durableCommands.switchProvider;
+      const retryKey = `${command}.enterRoute:${activeAgent}`;
+      const payload = { agent: activeAgent, mode: 'route', ...(pickProviderId ? { providerId: pickProviderId } : {}) };
+      await runtime.command(command, payload, commandIdWithRetry(retryKey, payload));
+      clearCommandRetry(retryKey);
       await actions.refresh();
       toast.success(`${AGENT_LABELS[activeAgent]} 已开始路由 → ${providerName}。${RESTART_HINT[activeAgent]}`);
     } finally {
@@ -457,13 +461,15 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
     const targetId = useProviderId ?? directId;
     setPendingBusy(true);
     try {
+      const command = AGENT_PROXY.durableCommands.switchProvider;
+      const retryKey = `${command}.exitToDirect:${activeAgent}`;
+      const payload = { agent: activeAgent, mode: 'provider', ...(targetId ? { providerId: targetId } : {}) };
       await runtime.command(
-        AGENT_PROXY.durableCommands.switchProvider,
-        { agent: activeAgent, mode: 'provider', ...(targetId ? { providerId: targetId } : {}) },
-        `agentProxy.switchProvider:${activeAgent}:provider:${targetId ?? 'official'}`,
+        command, payload, commandIdWithRetry(retryKey, payload),
       );
+      clearCommandRetry(retryKey);
       await actions.refresh();
-      const providerName = (targetId && providerById.get(targetId)?.name) ?? PROXY_UI_TEXT.noProvider;
+      const providerName = (targetId && providerById.get(targetId)?.name) || '官方端点';
       toast.success(`已回到直连：${AGENT_LABELS[activeAgent]} 现在直接连接 ${providerName}。${RESTART_HINT[activeAgent]}`);
     } finally {
       setPendingBusy(false);
@@ -519,7 +525,6 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
   /** 卡片投影输入（原 SwitchModePanel.switchModeProps；actions 接页面层编排）。 */
   const switchMode: SwitchModeProps = useMemo(() => ({
     active: activeMode,
-    view,
     directId,
     routeId,
     failoverOn,
@@ -538,7 +543,7 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
       queueRemove: provider => void actions.setFailoverQueue(failoverQueue.filter(id => id !== provider.id), 'remove').catch(() => undefined),
       queueMove: (provider, delta) => void queueMove(provider, delta),
     },
-  }), [activeMode, view, directId, routeId, failoverOn, failoverQueue, serviceRunning, activeAgent, actions, queueMove, runtimeOf]);
+  }), [activeMode, directId, routeId, failoverOn, failoverQueue, serviceRunning, activeAgent, actions, queueMove, runtimeOf]);
 
   const nameOf = useCallback((id: string | null) => (id && providerById.get(id)?.name) || '（未选择供应商）', [providerById]);
 
@@ -548,11 +553,16 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
 
   // 「请求关闭编辑页」入口的存放位（供应商分区注册；声明在接线段，导航闸口先用）
   const editorCloserRef = useRef<(() => void) | undefined>(undefined);
+  const editorSavingRef = useRef<(() => boolean) | undefined>(undefined);
 
   /** 打开编辑页时切走（切 Agent / 模式格）：有未保存改动先弹「有未保存的修改」确认框，
    * 用户放弃后关编辑页再执行导航；没改动直接关掉编辑页再走（cc App.tsx
    * confirmLeave + closeProviderPanels：免得 A 的表单存进 B）。 */
   const leaveEditorBefore = useCallback((proceed: () => void): void => {
+    if (editorSavingRef.current?.()) {
+      toast.info('正在保存供应商，请保存完成后再切换。');
+      return;
+    }
     const closeAndProceed = () => {
       editorCloserRef.current?.();
       proceed();
@@ -564,59 +574,48 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
   /** 切 Agent：换到该 Agent 的配置页，收起搜索（保留搜索词）、宿主滚动容器滚回顶部、
    * 关闭上一个 Agent 的确认框并清空忙态（agent-switch-state-reset：确认框/故障转移
    * 确认不跨 Agent 残留）。 */
-  const changeAgent = useCallback((id: AgentId) => {
-    if (isAgentId(page) && id === activeAgent) return;
+  const changeAgent = useCallback((id: string) => {
+    if (page === 'agent' && id === selectedAgent?.id) return;
     leaveEditorBefore(() => {
-      didAutoSelect.current = true;
-      setActiveAgent(id);
-      setPage(id);
+      setSelectedAgentId(id);
+      setViewSelection(undefined);
+      setPage('agent');
       setSearchOpen(false);
+      setRouteSettingsOpen(false);
+      setProjectScopeOpen(false);
       setModeDialog(null);
       setConfirmFailover(false);
       setPendingBusy(false);
       resetPageScroll();
     });
-  }, [activeAgent, page, leaveEditorBefore]);
+  }, [selectedAgent?.id, page, leaveEditorBefore]);
 
-  /** 非供应商页面共用未保存确认。供应商页的入口会带当前 Agent 到运行配置。 */
-  const changePage = useCallback((next: GlobalPageKey | AgentSettingsPageKey, providerId?: AgentId) => {
-    if (page === next && (next !== 'profiles' || profileProviderId === providerId)) return;
+  const changePage = useCallback((next: AgentProxyNavigationKey) => {
+    if (page === next) return;
     leaveEditorBefore(() => {
       setPage(next);
-      setProfileProviderId(providerId);
       setSearchOpen(false);
       resetPageScroll();
     });
-  }, [page, profileProviderId, leaveEditorBefore]);
+  }, [page, leaveEditorBefore]);
 
   /** 切模式格（查看态）：编辑页开着时先过未保存确认再切；再点当前格不离开。 */
-  const changeView = useCallback((mode: 'direct' | 'route') => {
-    if (mode === view) return;
-    leaveEditorBefore(() => setView(mode));
-  }, [view, leaveEditorBefore]);
-
-  function agentAvailability(id: AgentId): AgentAvailability {
-    if (!agentsOverview) return 'unknown';
-    const entry = agentsOverview.providers.find(item => item.id === id);
-    if (!entry) return 'missing';
-    return entry.detection.status === 'available' ? 'ready' : 'unavailable';
-  }
-
-  const availability = agentAvailability(activeAgent);
-  const readyAgentIds = AGENT_IDS.filter(id => agentAvailability(id) === 'ready');
-
-  // 页签数据就绪后：当前页签未注册/不可用则自动跳到第一个可用 Agent（只做一次）。
-  useEffect(() => {
-    if (!agentsOverview || !isAgentId(page) || didAutoSelect.current) return;
-    didAutoSelect.current = true;
-    if (availability !== 'ready' && readyAgentIds.length > 0) changeAgent(readyAgentIds[0]!);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentsOverview, page]);
+  const changeView = useCallback((next: AgentSettingsView) => {
+    if (!selectedAgent || next === view) return;
+    leaveEditorBefore(() => {
+      setViewSelection({ agentId: selectedAgent.id, view: next });
+      setSearchOpen(false);
+      resetPageScroll();
+    });
+  }, [selectedAgent, view, leaveEditorBefore]);
 
   // 页签记忆持久化（localStorage 不可用时静默）。
+  const currentAgentId = selectedAgent?.id;
   useEffect(() => {
-    try { localStorage.setItem(ACTIVE_AGENT_MEMORY_KEY, activeAgent); } catch { /* 无存储环境 */ }
-  }, [activeAgent]);
+    if (!currentAgentId) return;
+    setSelectedAgentId(currentAgentId);
+    try { localStorage.setItem(ACTIVE_AGENT_MEMORY_KEY, currentAgentId); } catch { /* 无存储环境 */ }
+  }, [currentAgentId]);
 
   // 焦点环只给键盘用户（cc-switch inputModality 等价）：按导航键给两个根挂
   // data-input-modality="keyboard"，指针按下移除。
@@ -642,7 +641,7 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
   useEffect(() => {
     const root = document.querySelector<HTMLElement>(`.${styles.agentProxyPage}`);
     if (!root) return;
-    const editableSelector = `input, textarea, select, pre, code, .selectable, .${styles.childPage}`;
+    const editableSelector = `input, textarea, select, pre, code, .selectable, .${styles.childPage}, .${styles.agentLogin}`;
     const onContextMenu = (event: MouseEvent) => {
       const target = event.target;
       if (target instanceof Element && target.closest(editableSelector)) return;
@@ -659,8 +658,9 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
   const registerCreateOpener = useCallback((open: (() => void) | undefined) => {
     createOpenerRef.current = open;
   }, []);
-  const registerEditorCloser = useCallback((close: (() => void) | undefined) => {
+  const registerEditorCloser = useCallback((close: (() => void) | undefined, isSaving?: () => boolean) => {
     editorCloserRef.current = close;
+    editorSavingRef.current = isSaving;
   }, []);
   const handleCreate = useCallback(() => {
     const opener = createOpenerRef.current;
@@ -673,7 +673,6 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
     const profiles = agentsOverview?.profiles ?? [];
     return [...new Set(profiles.filter(item => item.profile.providerId === activeAgent).map(item => item.profile.authentication))];
   }, [agentsOverview, activeAgent]);
-  const apiKeyProfileCount = agentsOverview?.profiles.filter(({ profile }) => profile.providerId === activeAgent && profile.authentication === 'api-key').length ?? 0;
 
   const workspaceBindings = effectiveOverview?.workspaceBindings ?? [];
   const unreadableEntries = effectiveOverview?.unreadable ?? [];
@@ -685,26 +684,22 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
     || workspaceBindings.some(item => item.agent === id && item.mode === 'route'),
   [effectiveOverview, workspaceBindings]);
 
-  // —— 左栏 Agent 行的投影（cc useSidebarStatus：模式药丸 + 需要处理）。 ——
-  // 数据未到（unknown）：三行灰显且不响应点击；不可用行不加文字后缀，原因放悬停提示。
-  const agentNavItems: AgentNavItem[] = AGENT_IDS.map(id => {
-    const state = agentAvailability(id);
-    const disabled = state !== 'ready';
-    const bound = routeBound(id);
-    const alert = !disabled && bound && effectiveStatus !== undefined && !effectiveStatus.running;
-    const label = AGENT_LABELS[id];
+  const agentNavItems: AgentNavItem[] = registeredAgents.map(({ id, label, detection }) => {
+    const unavailable = detection.status === 'unavailable';
+    const bound = isAgentId(id) && routeBound(id);
+    const alert = !unavailable && bound && effectiveStatus !== undefined && !effectiveStatus.running;
     return {
       id,
-      selected: page === id,
-      disabled,
+      label,
+      brand: APPLICATION_BRANDS[id] ?? id,
+      selected: page === 'agent' && currentAgentId === id,
+      unavailable,
       routeBound: bound,
       alert,
       title: alert ? `${label} · 需要处理`
-        : state === 'unknown' ? `${label}：正在检测可用的 Agent…`
-          : state === 'missing' ? `${label}：未在宿主注册`
-            : state === 'unavailable' ? `${label}：未检测到程序`
-              : bound ? `${label}：路由生效或待生效`
-                : undefined,
+        : unavailable ? `${label}：程序暂不可用`
+          : bound ? `${label}：已配置 API Key 路由`
+            : undefined,
     };
   });
 
@@ -718,7 +713,7 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
     settings: config,
     refresh: reload,
     loading: effectiveOverview === undefined || effectiveStatus === undefined,
-    view,
+    view: 'route',
     switchMode,
     searchOpen,
     onSearchOpenChange: setSearchOpen,
@@ -779,24 +774,33 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
       ),
     });
   }
+  const savedRouteTarget = routeBoundTarget ? providerById.get(routeBoundTarget) : undefined;
+  const canUseFailover = failoverOn && providers.some(provider => provider.inFailoverQueue && providerBaseUrl(activeAgent, provider));
+  if (activeMode === 'route' && savedRouteTarget && isOfficialDirectOnly(activeAgent, savedRouteTarget) && !canUseFailover) {
+    notices.push({
+      key: 'officialDirectOnly',
+      scope: 'agent',
+      node: <Notice tone="warning" title="当前路由目标仅支持官方直连">继续使用本地路由时，请选择有请求地址的供应商。</Notice>,
+    });
+  }
   // 查看态与生效态分离的激活条（cc 文案；按钮按模式上实心色，进行中禁用加旋转图标）。
-  if (view !== activeMode) {
+  if (view === 'route' && activeMode !== 'route') {
     notices.push({
       key: 'activate',
       scope: 'agent',
       node: (
         <Notice
           tone="neutral"
-          title={`你在查看「${PROXY_UI_TEXT.modeNames[view]}」，${AGENT_LABELS[activeAgent]} 目前是${PROXY_UI_TEXT.modeNames[activeMode]}。`}
+          title={`你在查看「路由」，${AGENT_LABELS[activeAgent]} 目前是${PROXY_UI_TEXT.modeNames[activeMode]}。`}
           actions={
             <button
               type="button"
-              className={joinClasses(styles.buttonPrimary, view === 'route' ? styles.buttonRoute : styles.buttonDirect)}
+              className={joinClasses(styles.buttonPrimary, styles.buttonRoute)}
               disabled={pendingBusy}
-              onClick={() => setModeDialog(view === 'direct' ? { kind: 'exit' } : { kind: 'enter-route' })}
+              onClick={() => setModeDialog({ kind: 'enter-route' })}
             >
               {pendingBusy && <Spinner size={14} label="处理中" />}
-              {view === 'route' ? '开始路由' : '回到直连'}
+              开始路由
             </button>
           }
         />
@@ -862,7 +866,7 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
         <AgentSidebar
           page={page}
           agents={agentNavItems}
-          settingsPages={settingsPages}
+          hasApplications={hasApplications}
           collapsed={sideNavCollapsed}
           onToggle={toggleSideNav}
           onSelectAgent={changeAgent}
@@ -870,31 +874,32 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
         />
 
         <div ref={setContentArea} className={styles.appMain}>
-          {isAgentId(page) ? (
+          {page === 'agent' && selectedAgent ? (
             <>
               {/* ② 页头：52 高、底 1px 边框、左 24 右 16（cc AppPageHeader 形态）。 */}
               <header className={styles.pageHeader}>
                 <div className={styles.pageHeaderTitle}>
                   <span className={styles.pageHeaderGlyph} aria-hidden="true">
-                    <BrandIcon name={activeAgent} fallbackName={AGENT_LABELS[activeAgent]} size={20} />
+                    <BrandIcon name={APPLICATION_BRANDS[selectedAgent.id] ?? selectedAgent.id} fallbackName={selectedAgent.label} size={20} />
                   </span>
-                  <h2 className={styles.pageHeaderHeading}>{AGENT_LABELS[activeAgent]}</h2>
-                  <EffectiveBadge
+                  <h2 className={styles.pageHeaderHeading}>{selectedAgent.label}</h2>
+                  {showSuppliers && proxyAgent && globalBinding && <EffectiveBadge
+                    agent={proxyAgent}
                     binding={globalBinding}
                     providers={providerById}
                     failoverOn={failoverOn}
                     statusRunning={serviceRunning}
-                  />
+                  />}
                 </div>
-                <div className={styles.pageHeaderActions}>
-                  <ProjectScopeMenu
+                {showSuppliers && <div className={styles.pageHeaderActions}>
+                  {proxyAgent && <ProjectScopeMenu
                     runtime={runtime}
                     agent={activeAgent}
                     bindings={workspaceBindings}
                     providers={providerById}
                     onManage={() => { setProjectFocusWorkspace(''); setProjectScopeOpen(true); }}
                     onPick={workspaceId => { setProjectFocusWorkspace(workspaceId); setProjectScopeOpen(true); }}
-                  />
+                  />}
                   <HoverTip content={`搜索供应商（${IS_MAC ? '⌘F' : 'Ctrl+F'}）`}>
                     <button
                       type="button"
@@ -915,20 +920,25 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
                     </svg>
                     添加供应商
                   </button>
-                </div>
+                </div>}
               </header>
 
               {/* ②b 模式行：随页头固定；[页签][?][右端一组：搜索槽 / 故障转移 / 路由设置齿轮] */}
-              <div className={styles.modeRow}>
-                <ModeTabs agent={activeAgent} active={activeMode} view={view} onView={changeView} />
-                <HelpTip title="连接模式的区别">
-                  <span className={styles.helpCardLine}>直连：aork 不经手任何请求，客户端直接连所选供应商，体验最原生。</span>
+              {hasConnectionViews && <div className={styles.modeRow}>
+                {view !== 'gateway' && <ModeTabs agent={proxyAgent ?? 'codebuddy'} active={activeConnectionView} view={view} onView={changeView} />}
+                {isCodeBuddy && (
+                  <button type="button" className={joinClasses(styles.buttonPrimary, styles.buttonNeutral, styles.buttonCompact)} onClick={() => changeView(showGateway ? 'direct' : 'gateway')}>
+                    {showGateway ? '返回官方直连' : '管理网关'}
+                  </button>
+                )}
+                {proxyAgent && showSuppliers && <HelpTip title="连接模式的区别">
+                  <span className={styles.helpCardLine}>供应商直连：Agent 直接连接所选供应商。</span>
                   <span className={styles.helpCardLine}>路由：请求经本机 aork 转发，可热切换供应商，并支持故障转移、格式转换等高级功能。</span>
                   <span className={styles.helpCardLine}>聚合：多家供应商的模型同列在客户端内切换。暂未提供，聚合引擎落地后开放。</span>
-                </HelpTip>
+                </HelpTip>}
                 <div className={styles.modeRowTrailing}>
                 <div ref={setSearchSlot} className={styles.searchSlotHost} />
-                {view === 'route' && activeMode === 'route' && (
+                {proxyAgent && view === 'route' && activeMode === 'route' && (
                   <HoverTip content="故障转移">
                     <label className={styles.failoverToggle}>
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -939,7 +949,7 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
                     </label>
                   </HoverTip>
                 )}
-                {view === 'route' && activeMode === 'route' && (
+                {proxyAgent && view === 'route' && activeMode === 'route' && (
                   <HoverTip content="路由设置">
                     <button type="button" className={joinClasses(styles.headerIconButton, styles.headerIconButtonLg)} aria-label="路由设置" onClick={() => setRouteSettingsOpen(true)}>
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -950,24 +960,43 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
                 </HoverTip>
               )}
                 </div>
-              </div>
+              </div>}
 
-              {/* ②c 通知槽（role=status）：Agent 页出全部五条 */}
-              {noticeSlot(notices)}
-              {hasProfiles && <div className={styles.connectionScope}>
-                <p>{apiKeyProfileCount > 0
-                  ? `供应商和本地路由适用于 ${apiKeyProfileCount} 个手动 API 凭据配置，工作区连接优先生效。`
-                  : '供应商和本地路由适用于手动 API 凭据配置。'}</p>
+              {showSuppliers && noticeSlot(proxyAgent ? notices : globalPageNotices)}
+              {showSuppliers && proxyAgent && !isOfficialDirect && (
                 <button
                   type="button"
-                  className={styles.linkButton}
-                  aria-label={`配置 ${AGENT_LABELS[activeAgent]} 的启动与认证`}
-                  onClick={() => changePage('profiles', activeAgent)}
-                >运行配置</button>
+                  className={joinClasses(styles.buttonPrimary, styles.buttonNeutral, styles.buttonCompact, styles.officialConnection)}
+                  disabled={pendingBusy}
+                  onClick={() => void exitToDirect('').catch(error => toast.error(`切换失败：${extractErrorMessage(error)}`))}
+                >
+                  切换为官方直连
+                </button>
+              )}
+              {showLogin && <div className={styles.agentLogin} key={selectedAgent.id}>
+                {runtime.renderExtension(AGENT_SETTINGS_SECTIONS, PROFILES_SECTION, {
+                  providerId: selectedAgent.id,
+                  overviewState: { ...agentsReading, reload: reloadAgentsOverview },
+                  ...(hasApplications ? { openApplications: () => changePage('apps') } : {}),
+                  officialOnly: hasConnectionViews,
+                })}
+              </div>}
+              {showGateway && agentsOverview && <div id="agent-proxy-providers">
+                <CodeBuddySuppliers
+                  runtime={runtime}
+                  overview={agentsOverview}
+                  reload={reloadAgentsOverview}
+                  contentArea={contentArea}
+                  searchOpen={searchOpen}
+                  onSearchOpenChange={setSearchOpen}
+                  searchSlot={searchSlot}
+                  registerCreateOpener={registerCreateOpener}
+                  registerEditorCloser={registerEditorCloser}
+                />
               </div>}
 
               {/* ②d 供应商列表区（ui-providers 插槽或占位） */}
-              <div id="agent-proxy-providers">
+              {showSuppliers && proxyAgent && <div id="agent-proxy-providers">
                 {providersSection
                   ? providersSection(slotContext)
                   : (
@@ -980,22 +1009,22 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
                       </p>
                     </section>
                   )}
-              </div>
+              </div>}
             </>
+          ) : page === 'agent' ? (
+            <div className={joinClasses(styles.settingsColumn, styles.childPage)}>
+              {agentsReading.error ? (
+                <Notice tone="warning" title="Agent 列表读取失败" actions={
+                  <button type="button" className={styles.buttonPrimary} onClick={() => {
+                    void reloadAgentsOverview().catch(error => setAgentsReading(previous => ({ ...previous, error: extractErrorMessage(error) })));
+                  }}>重试</button>
+                }>{agentsReading.error}</Notice>
+              ) : <p role="status" className={styles.muted}>{agentsOverview ? '当前没有已注册的 Agent。' : '正在读取 Agent 列表…'}</p>}
+            </div>
           ) : page === 'apps' ? (
             <div className={joinClasses(styles.settingsColumn, styles.childPage)}>
               {runtime.renderExtension(AGENT_SETTINGS_SECTIONS, APPS_SECTION, {
                 renderApplicationIcon: (id: string, label: string) => <BrandIcon name={APPLICATION_BRANDS[id] ?? id} fallbackName={label} size={16} />,
-              })}
-            </div>
-          ) : page === 'profiles' ? (
-            <div className={joinClasses(styles.settingsColumn, styles.childPage)}>
-              {runtime.renderExtension(AGENT_SETTINGS_SECTIONS, PROFILES_SECTION, {
-                providerId: profileProviderId,
-                overviewState: { ...agentsReading, reload: reloadAgentsOverview },
-                ...(hasApplications ? { openApplications: () => changePage('apps') } : {}),
-                supportsConnection: isAgentId,
-                openConnection: (id: string) => { if (isAgentId(id)) changeAgent(id); },
               })}
             </div>
           ) : (
@@ -1167,28 +1196,34 @@ export function AgentProxySettings({ runtime, context, providersSection }: Agent
 /** 页头生效徽标（cc statusSlot 语义）：模式圆点+模式名+目标；悬停/聚焦出完整句。
  * 圆点上色条件（cc-switch SwitchModePanel.tsx:577-590）：直连有直连那家才亮直连色；
  * 路由需服务运行且有路由目标才亮路由色；否则三级文字色灰点。 */
-function EffectiveBadge({ binding, providers, failoverOn, statusRunning }: {
-  binding: GlobalBinding | undefined;
+function EffectiveBadge({ agent, binding, providers, failoverOn, statusRunning }: {
+  agent: AgentId;
+  binding: GlobalBinding;
   providers: ReadonlyMap<string, Provider>;
   failoverOn: boolean;
   statusRunning: boolean;
 }): ReactNode {
-  const active: 'direct' | 'route' = binding?.mode === 'route' ? 'route' : 'direct';
+  const active: 'direct' | 'route' = binding.mode === 'route' ? 'route' : 'direct';
   // 两枚指针并存：路由时直连那家仍可读、直连时路由目标仍可读（徽标只显示生效那枚）。
-  const directId = binding?.directProviderId ?? (active === 'direct' ? binding?.providerId ?? null : null);
-  const routeId = binding?.routeProviderId ?? (active === 'route' ? binding?.providerId ?? null : null);
+  const directId = binding.directProviderId ?? (active === 'direct' ? binding.providerId ?? null : null);
+  const routeId = binding.routeProviderId ?? (active === 'route' ? binding.providerId ?? null : null);
   const routeTarget = failoverOn ? '按队列' : (routeId && providers.get(routeId)?.name) ?? '（未选择）';
-  const lead = active === 'direct' ? `${PROXY_UI_TEXT.modeNames.direct}生效中 · 直接连接` : `${PROXY_UI_TEXT.modeNames.route}生效中`;
-  const value = active === 'direct' ? (directId && providers.get(directId)?.name) ?? '官方直连' : routeTarget;
+  const directProvider = directId ? providers.get(directId) : undefined;
+  const directTarget = directProvider && !usesAgentDefaultConnection(agent, directProvider)
+    ? directProvider.name : directId && !directProvider ? '供应商不可用' : '官方直连';
+  const value = active === 'direct'
+    ? directTarget
+    : `本地路由 · ${routeTarget}`;
+  const description = `API Key 会话默认连接为${value}`;
   const colored = active === 'direct'
     ? Boolean(directId && providers.has(directId))
     : statusRunning && Boolean(routeId && providers.has(routeId));
   const dotClass = !colored ? styles.dotMuted : active === 'route' ? styles.dotRoute : styles.dotDirect;
   return (
-    <HoverTip content={`${lead}：${value}`}>
-      <span tabIndex={0} aria-label={`${lead}：${value}`} className={styles.headerBadge}>
+    <HoverTip content={`${description}。工作区设置可覆盖。`}>
+      <span tabIndex={0} aria-label={description} className={styles.headerBadge}>
         <span aria-hidden="true" className={joinClasses(styles.modeDot, dotClass)} />
-        <span className={styles.headerBadgeLabel}>{PROXY_UI_TEXT.modeNames[active]}</span>
+        <span className={styles.headerBadgeLabel}>API Key 默认</span>
         <span aria-hidden="true" className={styles.headerBadgeSep}>·</span>
         <span className={styles.headerBadgeValue}>{value}</span>
       </span>
@@ -1223,8 +1258,10 @@ function workspaceStateLabel(
   const binding = bindings.find(item => item.agent === agent && item.workspaceId === workspaceId);
   if (!binding || binding.mode === 'inherit') return '继承全局';
   if (binding.mode === 'route') return '本地路由';
-  const provider = binding.providerId ? providers.get(binding.providerId)?.name : undefined;
-  return provider ? `指定供应商 · ${provider}` : '指定供应商';
+  if (!binding.providerId) return '官方直连';
+  const provider = providers.get(binding.providerId);
+  if (!provider) return '供应商不可用';
+  return usesAgentDefaultConnection(agent, provider) ? '官方直连' : `指定供应商 · ${provider.name}`;
 }
 
 /** 页头「项目」入口（cc ProfileSwitcher 形态裁剪）：32 高按钮显示覆盖数，点开工作区列表，

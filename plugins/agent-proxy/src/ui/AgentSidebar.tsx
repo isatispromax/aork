@@ -2,31 +2,28 @@
  * agent-proxy 设置页左栏（cc-switch 主导航裁剪移植；源：
  * /home/isatis/gh/cc-switch/src/components/shell/Sidebar.tsx 的 MainDirectory）。
  *
- * 结构：顶条 44（品牌字 + 展开 / 收起钮）→ 运行配置与 Agent 分组 → 分隔线 → 全局入口
+ * 结构：顶条 44（品牌字 + 展开 / 收起钮）→ Agent 分组 → 分隔线 → 全局入口
  * （应用 / 本地路由 / 出站代理 / 请求日志）。中间内容区由 AgentProxySettings 按 page 切换。
  * - Agent 行（cc AppNavItem）：16px 品牌图标 + 名称；行尾是「路由」模式药丸（modeTag，
  *   未选中时才画——选中的应用，页头下面的模式行已经写明）或「需要处理」红点
  *   （useSidebarStatus：有路由绑定但路由服务没在运行，红点压过药丸）。选中行铺
- *   --aork-selected 并挂 aria-current="page"；未注册 / 未检测到程序的 Agent 灰显不可点，
- *   原因放 title。
+ *   --aork-selected 并挂 aria-current="page"；未检测到程序的 Agent 灰显，仍可打开设置。
  * - 全局行（cc NavItem）：18px 线性图标 + 名称。
  * - 收起时成 56 宽图标轨：每行只剩 20px 图标，名称由 title 报；状态压成图标角标
  *   （红 = 需要处理、青 = 路由生效或待生效）。文字不换行、被裁掉而不是挤成两行。
  * 展开 / 收起的状态机见 AgentProxySettings 的 useSideNavCollapsed。
  */
 import type { ReactNode } from 'react';
-import { AGENT_LABELS } from '../contracts.js';
-import type { AgentId } from '../contracts.js';
 import { BrandIcon } from './brandIcons.js';
 import { HoverTip, joinClasses } from './shared.js';
 import styles from './proxy.module.css';
 
-/** 左栏可达的全局页（三个 Agent 页之外的目的地）。 */
+/** 左栏可达的全局页。 */
 export type GlobalPageKey = 'routing' | 'proxy' | 'logs';
-export type AgentSettingsPageKey = 'apps' | 'profiles';
 
 /** 设置页当前所在：某个 Agent 的配置页，或某个全局页。 */
-export type AgentProxyPageKey = AgentId | GlobalPageKey | AgentSettingsPageKey;
+export type AgentProxyPageKey = 'agent' | AgentProxyNavigationKey;
+export type AgentProxyNavigationKey = GlobalPageKey | 'apps';
 
 /** 左栏全局行的顺序。 */
 export const GLOBAL_PAGE_KEYS: readonly GlobalPageKey[] = ['routing', 'proxy', 'logs'];
@@ -79,17 +76,7 @@ function AppsGlyph({ size = 18 }: PageGlyphProps): ReactNode {
   </svg>;
 }
 
-function ProfilesGlyph({ size = 18 }: PageGlyphProps): ReactNode {
-  return <svg width={size} height={size} viewBox="0 0 24 24" strokeWidth={1.5} aria-hidden="true" {...STROKE}>
-    <rect x="3" y="5" width="18" height="14" rx="2" />
-    <path d="m7 9 3 3-3 3m6 0h4" />
-  </svg>;
-}
-
-const SETTINGS_PAGE_META = {
-  apps: { label: '应用', Glyph: AppsGlyph },
-  profiles: { label: '运行配置', Glyph: ProfilesGlyph },
-};
+const APPS_PAGE_META = { label: '应用', Glyph: AppsGlyph };
 
 function ChevronsLeftGlyph(): ReactNode {
   return (
@@ -137,32 +124,33 @@ export const GLOBAL_PAGE_META: Readonly<Record<GlobalPageKey, GlobalPageMeta>> =
 
 /** 一个 Agent 在左栏的投影（页面层按 agents.overview / 路由绑定 / 路由服务状态算好）。 */
 export interface AgentNavItem {
-  id: AgentId;
+  id: string;
+  label: string;
+  brand: string;
   selected: boolean;
-  /** 还在检测 / 未在宿主注册 / 未检测到程序：灰显不可点，原因见 title。 */
-  disabled: boolean;
+  unavailable: boolean;
   /** 处于路由（全局默认或任一工作区覆盖）：未选中行画「路由」药丸。 */
   routeBound: boolean;
   /** 需要处理：有路由绑定但路由服务没在运行（压过药丸）。 */
   alert: boolean;
-  /** 行的悬停说明：不可点的原因、「· 需要处理」或「：路由生效或待生效」；无则 undefined。 */
+  /** 行的悬停说明：不可用的原因或路由状态。 */
   title: string | undefined;
 }
 
 export interface AgentSidebarProps {
   page: AgentProxyPageKey;
   agents: readonly AgentNavItem[];
-  settingsPages: readonly AgentSettingsPageKey[];
+  hasApplications: boolean;
   collapsed: boolean;
   onToggle(): void;
-  onSelectAgent(id: AgentId): void;
-  onSelectPage(page: GlobalPageKey | AgentSettingsPageKey): void;
+  onSelectAgent(id: string): void;
+  onSelectPage(page: AgentProxyNavigationKey): void;
 }
 
-export function AgentSidebar({ page, agents, settingsPages, collapsed, onToggle, onSelectAgent, onSelectPage }: AgentSidebarProps): ReactNode {
+export function AgentSidebar({ page, agents, hasApplications, collapsed, onToggle, onSelectAgent, onSelectPage }: AgentSidebarProps): ReactNode {
   const toggleLabel = collapsed ? '展开侧栏' : '收起侧栏';
-  const navRow = (key: GlobalPageKey | AgentSettingsPageKey) => {
-    const meta = key === 'apps' || key === 'profiles' ? SETTINGS_PAGE_META[key] : GLOBAL_PAGE_META[key];
+  const navRow = (key: AgentProxyNavigationKey) => {
+    const meta = key === 'apps' ? APPS_PAGE_META : GLOBAL_PAGE_META[key];
     const selected = page === key;
     return (
       <button
@@ -200,23 +188,19 @@ export function AgentSidebar({ page, agents, settingsPages, collapsed, onToggle,
           </HoverTip>
         </div>
 
-        {settingsPages.includes('profiles') && (
-          <div role="group" aria-label="Agent 管理" className={styles.sideNavGroup}>
-            {navRow('profiles')}
+        <div className={styles.sideNavItems}>
+          <div role="group" aria-label="Agent 类型" className={styles.sideNavGroup}>
+            {agents.map(agent => (
+              <AgentNavRow key={agent.id} agent={agent} collapsed={collapsed} onSelect={onSelectAgent} />
+            ))}
           </div>
-        )}
 
-        <div role="group" aria-label="Agent 类型" className={styles.sideNavGroup}>
-          {agents.map(agent => (
-            <AgentNavRow key={agent.id} agent={agent} collapsed={collapsed} onSelect={onSelectAgent} />
-          ))}
-        </div>
+          <div role="separator" className={styles.sideNavDivider} />
 
-        <div role="separator" className={styles.sideNavDivider} />
-
-        <div role="group" aria-label="全局设置" className={styles.sideNavGroup}>
-          {settingsPages.includes('apps') && navRow('apps')}
-          {GLOBAL_PAGE_KEYS.map(navRow)}
+          <div role="group" aria-label="全局设置" className={styles.sideNavGroup}>
+            {hasApplications && navRow('apps')}
+            {GLOBAL_PAGE_KEYS.map(navRow)}
+          </div>
         </div>
       </div>
     </nav>
@@ -227,31 +211,33 @@ export function AgentSidebar({ page, agents, settingsPages, collapsed, onToggle,
 function AgentNavRow({ agent, collapsed, onSelect }: {
   agent: AgentNavItem;
   collapsed: boolean;
-  onSelect(id: AgentId): void;
+  onSelect(id: string): void;
 }): ReactNode {
-  const label = AGENT_LABELS[agent.id];
+  const { label, brand } = agent;
   const current = agent.selected ? 'page' : undefined;
-  const selectedClass = agent.selected ? styles.sideNavItemSelected : undefined;
+  const stateClasses = joinClasses(
+    agent.selected && styles.sideNavItemSelected,
+    agent.unavailable && styles.sideNavAgentUnavailable,
+  );
 
   // 图标自身的原生提示一律关掉（title=""）：说明由行按钮的 title / aria-label 承担
   if (collapsed) {
     // 图标角标（cc Sidebar marker）：需要处理压过路由
     const marker = agent.alert
       ? styles.sideNavMarkerAlert
-      : agent.routeBound && !agent.disabled ? styles.sideNavMarkerRoute : undefined;
+      : agent.routeBound && !agent.unavailable ? styles.sideNavMarkerRoute : undefined;
     const tip = agent.title ?? label;
     return (
       <button
         type="button"
-        className={joinClasses(styles.sideNavRailItem, selectedClass)}
-        aria-label={tip}
+        className={joinClasses(styles.sideNavRailItem, stateClasses)}
+        aria-label={label}
         title={tip}
         aria-current={current}
-        disabled={agent.disabled}
         onClick={() => onSelect(agent.id)}
       >
-        <span className={styles.sideNavRailGlyph}>
-          <BrandIcon name={agent.id} fallbackName={label} size={20} title="" />
+        <span className={styles.sideNavRailGlyph} aria-hidden="true">
+          <BrandIcon name={brand} fallbackName={label} size={20} title="" />
           {marker && <span aria-hidden="true" className={joinClasses(styles.sideNavRailMarker, marker)} />}
         </span>
       </button>
@@ -260,19 +246,18 @@ function AgentNavRow({ agent, collapsed, onSelect }: {
 
   // 非选中行的模式药丸（cc Sidebar modeTag）：路由 = route soft 底字；直连不显示。
   // 选中的应用不再显示药丸：页头下面的模式行已经写明。
-  const showModeTag = agent.routeBound && !agent.disabled && !agent.selected;
+  const showModeTag = agent.routeBound && !agent.unavailable && !agent.selected;
 
   return (
     <button
       type="button"
-      className={joinClasses(styles.sideNavItem, selectedClass)}
+      className={joinClasses(styles.sideNavItem, stateClasses)}
       aria-current={current}
       title={agent.title}
-      disabled={agent.disabled}
       onClick={() => onSelect(agent.id)}
     >
       <span className={styles.sideNavItemGlyph} aria-hidden="true">
-        <BrandIcon name={agent.id} fallbackName={label} size={16} title="" />
+        <BrandIcon name={brand} fallbackName={label} size={16} title="" />
       </span>
       <span className={styles.sideNavItemLabel}>{label}</span>
       {agent.alert ? (

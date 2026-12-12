@@ -1,0 +1,23 @@
+{
+  "manifestVersion": 1,
+  "id": "cc-switch",
+  "version": "0.1.0",
+  "sdkRange": "^0.1.0",
+  "server": "server.js",
+  "client": "client.js",
+  "assets": ["client.css"],
+  "requires": [],
+  "optionalRequires": ["aork.agent.providers@1", "aork.agent.apps@1", "aork.runtime.acp@1"],
+  "provides": [],
+  "capabilities": ["process.spawn"],
+  "ui": {
+    "providers": [],
+    "extensions": [{
+      "id": "cc-switch",
+      "target": "aork.settings.sections@1",
+      "order": 15,
+      "label": "CC Switch",
+      "icon": "plugins"
+    }]
+  }
+}

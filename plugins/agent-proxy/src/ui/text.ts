@@ -22,8 +22,8 @@ export const PROXY_UI_TEXT = {
   // 卡片动作（cc-switch zh.json providerCard.action.* 原文；带 {{name}} 的键在这里
   // 存成函数，调用方传供应商名，措辞与模板一一对应）
   cardAction: {
-    switch: '切换',
-    backToDirectAndUse: '回到直连并使用',
+    switchDirect: '直连此供应商',
+    useRoute: '使用路由',
     routeHere: '路由到此',
     addToQueue: '加入队列',
     removeFromQueue: '移出队列',
@@ -64,11 +64,9 @@ export const PROXY_UI_TEXT = {
   // 禁用/置灰原因（cc-switch zh.json providerCard.reason.* 原文）
   cardReason: {
     inUseCannotDelete: '正在用的这家不能删除，先切到别家。',
-    directDefaultCannotDelete: '退出路由后会回到这家，所以不能删除。先在直连页对别家点「回到直连并使用」，再删除。',
+    directDefaultCannotDelete: '这是已保存的直连供应商。删除前，请在另一家供应商的更多菜单选择「直连此供应商」。',
     noRoute: '官方订阅不经过路由，回到直连后可用。',
     noFailover: '官方账号不进故障转移队列：它用客户端自己的登录，不能和别家轮换。',
-    needsRoutePrefix: '需要路由：',
-    needsRouteSuffix: '，不能直连。',
   },
   // 列表分区（cc-switch zh.json providerCard.section.* 原文；mode-card-copy）
   cardSection: {

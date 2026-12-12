@@ -39,7 +39,7 @@ export interface ProviderCardActionsProps {
   providerName: string;
   presentation: CardPresentation;
   onEdit: () => void;
-  onDelete: () => void;
+  onDelete?: (() => void) | undefined;
   onDuplicate?: (() => void) | undefined;
   onTest?: (() => void) | undefined;
   isTesting?: boolean | undefined;
@@ -109,7 +109,7 @@ export function ProviderCardActions({ providerName, presentation, onEdit, onDele
         </button>
       </HoverIcon>
 
-      <DropdownMenu label={<MoreGlyph />} ariaLabel={PROXY_UI_TEXT.cardAction.more(providerName)}>
+      {(onDelete || hasExtra || menuItems.length > 0) && <DropdownMenu label={<MoreGlyph />} ariaLabel={PROXY_UI_TEXT.cardAction.more(providerName)}>
         {({ close }) => (
           <>
             {menuItems.map(item => (
@@ -151,8 +151,8 @@ export function ProviderCardActions({ providerName, presentation, onEdit, onDele
                 }}
               />
             )}
-            {hasExtra && <div className={styles.menuSeparator} role="separator" />}
-            <MenuItem
+            {hasExtra && onDelete && <div className={styles.menuSeparator} role="separator" />}
+            {onDelete && <MenuItem
               item={{
                 key: 'delete',
                 label: '删除',
@@ -163,10 +163,10 @@ export function ProviderCardActions({ providerName, presentation, onEdit, onDele
                   onDelete();
                 },
               }}
-            />
+            />}
           </>
         )}
-      </DropdownMenu>
+      </DropdownMenu>}
     </div>
   );
 }

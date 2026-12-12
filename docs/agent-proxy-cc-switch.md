@@ -1,23 +1,57 @@
 # Agent 代理与 cc-switch 的对齐维护
 
+## 在 Aork 设置中使用 CC Switch
+
+从「设置 → CC Switch」直接打开上游界面，可以管理 Claude Code、Codex 和 Gemini CLI 的程序、供应商和代理。网页和桌面端都调用当前执行主机上的 CC Switch Tauri 后端。
+
+在「设置 → Agent 选项」中，左列按「系统 Agent」和「CC Switch」显示可用 Agent，右列和新会话菜单都只显示已启用且检测可用的 Agent。系统版和 CC Switch 版的同名 Agent 可以独立添加或移除。点击 Agent 名称即可管理登录方式、会话配置和 ACP 适配器。需要安装程序或适配器时，在左列展开「未就绪的 Agent」。原先启用的 Agent 恢复可用后，会重新出现在右列和新会话菜单中。
+
+首次使用，在运行 Aork 的执行主机上准备依赖：
+
+```sh
+pnpm cc-switch:prepare /path/to/cc-switch
+```
+
+脚本从本地 Git 仓库导出 `c2825a3cba3fc8521dfd5e45bb50772805345022`（4.0.51），将原始前端和 Tauri 后端构建到 Aork 的依赖目录。可以用 `AORK_CC_SWITCH_DEPENDENCY` 指定构建和运行的位置。构建需要 pnpm、Rust 和 Tauri 的平台构建工具。macOS 27 使用 Rust 1.99.1，可用 `rustup toolchain install 1.99.1 --profile minimal` 准备。Linux 主机运行时需要图形会话。单个系统账号在同一时间可运行一个 Aork CC Switch 原生后端。
+
+内嵌版的 CC Switch 随 Aork 依赖升级，模型定价仍通过原生后端同步 models.dev。
+
+已有 Host 数据目录时，在该 Host 停止后执行 `pnpm aork plugin enable cc-switch 0.1.0 --grant process.spawn --data-dir <directory>`，再启动 Host。新 Host 的默认 Profile 已包含该授权。
+
+新建会话时，选择带「cc-switch」后缀的 Agent，使它使用 CC Switch 保存的配置。Claude Code 和 Codex 所需的 ACP 适配器，可在「Agent 选项」中安装。CC Switch 的数据库和 Agent 配置放在插件的数据目录中，供应商需要在这套配置里设置。
+
+已有普通安装版 CC Switch 时，可从「设置 → CC Switch」选择「读取普通安装的配置」。Aork 读取执行主机当前账号的 `~/.cc-switch` 或普通版设置的自定义数据目录，并在 Aork 的独立配置中应用 Claude Code、Codex 和 Gemini CLI 的供应商及可用连接。随后新建带 `cc-switch` 后缀的会话即可使用这些设置。普通版调整后再次读取可刷新来源副本，Aork 自建供应商仍可使用。
+
+读取使用执行主机的 `sqlite3` 命令。macOS 使用系统自带的版本，Linux 需将 `sqlite3` 安装到 `PATH` 中。
+
+两套程序各自管理自己的数据和代理端口。供应商里保存的 API Key 随供应商读取，普通版的登录会话、OAuth 授权、日志和代理接管恢复文件留在原处。需要沿用执行主机已登录的官方账号时，可在 Aork 选择对应 Agent 的「服务器账号登录」配置。
+
+嵌入方式及维护位置见 [cc-switch 插件目录](../plugins/cc-switch/)。已准备 CC Switch 的 Host 在普通设置导航中使用独立 CC Switch 入口。依赖缺失的 Host 仍可使用 Aork「连接与代理」，旧的深链接也能打开既有的 Aork 专属连接。
+
 `plugins/agent-proxy` 的界面和本地代理引擎移植自 cc-switch。这份文档记录两边怎么对应、移植时遵守哪些约定、aork 宿主有哪些 cc-switch 没有的接缝，以及哪些功能有意没对齐。要新增或修改一个从 cc-switch 移植来的功能，先读这里。
 
 - 参考版本：cc-switch 本地克隆 `/home/isatis/gh/cc-switch`，`main` @ `55f5db0`（上游 `farion1231/cc-switch`）。
 - 最后核对：2026-12-05，aork `main` @ `1b700dc`（含当时的未提交改动）。
 
-## 0. Agent 配置工作区
+## 0. Aork 连接与代理
 
-从「设置 → Agent 配置」进入。侧栏的「应用」负责执行宿主上的程序，Agent 页面负责其连接方式和供应商。「运行配置」管理会话选用的 Agent Profile，包括版本要求、启动参数、登录方式和凭据引用。供应商页面可以直接打开该 Agent 的运行配置。使用旧设置链接或桌面端供应商导入链接时，工作台仍会定位到对应页面。
+从「设置 → Aork 连接与代理」选择 Agent。Claude Code、Codex、Gemini CLI 和 CodeBuddy 的「官方直连」显示执行主机的账号状态和登录入口。前三种 Agent 在「路由」页统一管理供应商，可直连选定的供应商或设置路由目标。CodeBuddy 通过「管理网关」编辑兼容网关。侧栏的「应用」管理执行主机上的程序。
 
 | 操作 | 生效规则 |
 | --- | --- |
 | 安装、升级、卸载 | 以宿主实际启动的程序为准。Claude Code 和 Codex 显示 ACP 适配器版本。自动操作按已验证的安装来源执行，卸载确认显示目标路径和命令。 |
 | 服务器账号登录、隔离登录、无需认证 | 运行使用 Profile 指定的登录态或认证方式。 |
-| API Key，官方直连 | 使用 Profile 选择的凭据和 Agent 默认端点。 |
+| API Key，官方直连 | 使用所选登录方式已保存的官方 API 凭据和 Agent 默认端点。 |
 | API Key，指定供应商直连 | 使用绑定的供应商端点，以及该供应商配置的凭据。工作区覆盖优先于全局默认。 |
 | API Key，本地路由 | Agent 连接宿主代理，由代理选择上游并读取上游凭据。工作区覆盖优先于全局默认。 |
 
-Claude Code、Codex 和 Gemini CLI 的 API Key Profile 支持供应商绑定。运行配置与供应商引用同一个加密凭据库，凭据按 Agent 隔离。查看或切换引用时，界面只读凭据名称和状态。即使为工作区指定了供应商，API Key Profile 仍需要有效的基础凭据，供继承或切换到官方直连时使用。
+新建会话选择「当前连接」时，Claude Code、Codex 和 Gemini CLI 使用工作区的连接设置。指定供应商直连使用供应商自己的凭据，本地路由在转发时读取上游凭据。官方直连可以沿用 Agent 账号，也可以在会话中选择保存的官方 API Key 登录方式。
+
+CodeBuddy 提供官方账号直连和兼容网关直连。在新建会话的 CodeBuddy 菜单中选择已保存的供应商，启动时会将网关地址和对应 API Key 交给 CodeBuddy。这个网关需要兼容 CodeBuddy 的 Chat 协议。登录设置和供应商共用加密凭据库，按 Agent 隔离。 [CodeBuddy 环境变量说明](https://www.codebuddy.cn/docs/cli/env-vars)
+
+模型获取对照本地 cc-switch `c2825a3`。Claude 按 Key 类型选择 Bearer 或 Anthropic 原生鉴权，Gemini 原生目录接受带前缀或不带前缀的模型名，Genesis 兼容网关补上聊天模型筛选。Aork 的供应商表单可以在保存前填写新 Key 或引用已有的服务器凭据获取模型。
+
+CodeBuddy 重新登录会打开官方终端。等输入框出现后，点击「运行 /login」并按提示完成授权。执行主机的内置终端不可用时，可以手动运行 CodeBuddy，再在它的输入框中运行 `/login`。 [CodeBuddy 斜杠命令](https://www.codebuddy.cn/docs/cli/slash-commands)
 
 应用页参考 cc-switch 的已安装与未安装分组、检查更新、全部升级、重复路径和卸载确认。连接页继续使用 Aork 的主题与设置层。Aork 托管程序和已验证的 npm 全局安装支持自动管理，其他来源按原安装方式处理。 [cc-switch 应用页源码](https://github.com/farion1231/cc-switch/blob/193fd5017104bb692a495a16c5cbed7bca65a7a1/src/components/apps/AppsPage.tsx)
 
@@ -174,6 +208,8 @@ aork 的做法：页面层把右栏内容区的元素经插槽上下文的 `cont
 | 搜索框的放大镜骑在左边框上 | 放大镜相对带 16px 内衬的外层容器定位在 `left: 10px`，输入框从 16px 才开始 | 给输入框包一层相对定位的壳，图标相对输入框定位 |
 | 选预设步的分类栏占了一半宽度 | `.presetPickerBody` 是横向 flex，分类栏上的 `flex: 1` 作用在宽度上，盖掉了 168px 定宽 | 定宽栏不写 `flex`；高度靠 `align-items: stretch` 的默认拉伸 |
 | 生效的模式页签没有颜色 | `.segmentedItemSelected` 写在 `.modeSegment_*` 之后，同优先级后者胜；悬停规则优先级更高 | 覆盖规则要排在被覆盖规则之后，或抬高特异度；悬停另写一条 |
+| 确认框的「取消」显示系统按钮样式 | 描边按钮只定义了颜色，单独使用时缺少基础尺寸、圆角和字体 | 实心与描边按钮在 CSS 中共享基础样式，各自应用主题配色 |
+| 获取模型后，下拉列表被供应商编辑页盖住 | 下拉挂到 `body` 后失去了插件样式作用域，原来的层级也低于编辑页 | 给下拉根加 `.apScope`，层级设在编辑页之上 |
 
 ## 7. 未对齐清单
 
@@ -192,7 +228,6 @@ aork 的做法：页面层把右栏内容区的元素经插槽上下文的 `cont
 ### 已知缺口
 
 - **切走宿主设置项会丢草稿。** 编辑供应商时点宿主设置导航的其它项，插件被直接卸载，未保存的修改不经确认就丢。cc-switch 对这种离开有确认；aork 宿主侧没有给插件留闸口。
-- **模型下拉浮层可能被编辑页盖住。** `ModelDropdown` portal 到 body 时没带 `.apScope`，`--ap-z-dropdown` 读不到会落成 `z-index: auto`，低于编辑页的 1000，内边距和圆角也会归零。这是读代码得出的，没有在界面上核实过。
 
 ## 8. 维护本文档
 

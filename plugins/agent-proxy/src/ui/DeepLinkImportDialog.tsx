@@ -25,6 +25,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import type { UiRuntime } from '@aork/sdk/client';
+import type { CommandReceipt } from '@aork/sdk/durable';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import { AGENT_LABELS, AGENT_PROXY, PROXY_AUTH_PLACEHOLDER } from '../contracts.js';
 import type { AgentId } from '../contracts.js';
@@ -512,7 +513,7 @@ async function extractCredential(runtime: UiRuntime, agent: AgentId, name: strin
   const locations = secretLocations(agent, settingsConfig);
   const plaintext = locations.map(location => location.read()).find(isPlaintextSecret);
   if (plaintext === undefined) return undefined;
-  const credential = await runtime.command<{ id: string }>('agents.storeCredential', {
+  const receipt = await runtime.command<CommandReceipt<{ id: string }>>('agents.storeCredential', {
     providerId: agent,
     label: name.trim() || `${AGENT_LABELS[agent]} 供应商凭据`,
     secret: plaintext,
@@ -520,7 +521,7 @@ async function extractCredential(runtime: UiRuntime, agent: AgentId, name: strin
   for (const location of locations) {
     if (isPlaintextSecret(location.read())) location.write(PROXY_AUTH_PLACEHOLDER);
   }
-  return credential.id;
+  return receipt.result.id;
 }
 
 /** 供应商记录 id：名称的字母数字（含中文）slug + 时间戳（build_provider_from_request 同法）。 */

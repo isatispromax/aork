@@ -1,1 +1,592 @@
-.panel{color:var(--aork-text);margin-block:1.5rem;max-width:52rem}.panel h2{font-size:1.2rem}.panel h3{margin-top:1.5rem;font-size:1rem}.panel label{display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin:.65rem 0;font-size:.85rem;overflow-wrap:anywhere}.panel select{max-width:60%;min-width:0}.panel textarea{width:100%;height:9rem;font: .85rem ui-monospace,monospace}.panel label:has(textarea){display:block}.panel button{cursor:pointer;padding:.35rem .65rem;border:1px solid var(--aork-border);background:var(--aork-surface);border-radius:.3rem;color:var(--aork-text)}.panel input[type=number]{width:4rem}.panel pre{max-width:100%;overflow:auto;font-size:.8rem}.inventory{padding:0;list-style:none}.inventory li{border-bottom:1px solid var(--aork-border);padding:.7rem 0;display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;font-size:.85rem}.inventory p{flex-basis:100%;margin:0;color:var(--aork-muted)}.extension{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center;font-size:.8rem}.note{font-size:.8rem;color:var(--aork-muted);overflow-wrap:anywhere}@media(max-width:600px){.panel label{align-items:flex-start;flex-direction:column}.panel select{max-width:100%;width:100%}.extension label{flex-direction:row}.panel button{max-width:100%;overflow-wrap:anywhere}}
+/* A replacement theme may declare only the original --aork-* tokens, so every newer token falls back to one of those. */
+.panel {
+  --pm-text: var(--aork-text);
+  --pm-secondary: var(--aork-text-secondary, var(--aork-muted));
+  --pm-tertiary: var(--aork-text-tertiary, var(--aork-muted));
+  --pm-border: var(--aork-border);
+  --pm-border-strong: var(--aork-border-strong, var(--aork-border));
+  --pm-surface: var(--aork-surface);
+  --pm-subtle: var(--aork-bg-subtle, var(--aork-background));
+  --pm-code: var(--aork-code, var(--aork-background));
+  --pm-hover: var(--aork-hover, color-mix(in srgb, var(--aork-text) 7%, transparent));
+  --pm-focus: var(--aork-focus-ring, var(--aork-accent));
+  --pm-primary: var(--aork-action, var(--aork-accent));
+  --pm-primary-hover: var(--aork-action-hover, var(--aork-accent));
+  --pm-on-primary: var(--aork-action-on, #ffffff);
+  --pm-success-text: var(--aork-success-text, var(--aork-text));
+  --pm-info-text: var(--aork-info-text, var(--aork-text));
+  --pm-info-soft: var(--aork-info-soft, transparent);
+  --pm-danger-text: var(--aork-danger-text, var(--aork-text));
+  --pm-danger-border: var(--aork-danger-border, var(--aork-border));
+  --pm-danger-soft: var(--aork-danger-soft, var(--pm-subtle));
+  --pm-radius-sm: var(--aork-radius-sm, 8px);
+  --pm-radius-md: var(--aork-radius-md, 12px);
+  --pm-control: var(--aork-height-control-sm, 28px);
+  --pm-code-font: var(--aork-font-code, ui-monospace, monospace);
+  --pm-fs-badge: var(--aork-fs-badge, 11px);
+  --pm-lh-badge: var(--aork-lh-badge, 16px);
+  --pm-fs-caption: var(--aork-fs-caption, 12px);
+  --pm-lh-caption: var(--aork-lh-caption, 18px);
+  --pm-fs-body: var(--aork-fs-body, 13px);
+  --pm-lh-body: var(--aork-lh-body, 20px);
+  --pm-fs-strong: var(--aork-fs-strong, 14px);
+  --pm-lh-strong: var(--aork-lh-strong, 20px);
+  --pm-fs-section: var(--aork-fs-section, 15px);
+  --pm-lh-section: var(--aork-lh-section, 22px);
+  --pm-fs-page: var(--aork-fs-page, 18px);
+  --pm-lh-page: var(--aork-lh-page, 26px);
+  container-type: inline-size;
+  min-width: 0;
+  padding-block: 8px 0;
+  color: var(--pm-text);
+  font-size: var(--pm-fs-body);
+  line-height: var(--pm-lh-body);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.header h2 {
+  margin: 0;
+  font-size: var(--pm-fs-page);
+  font-weight: 600;
+  line-height: var(--pm-lh-page);
+  letter-spacing: -.2px;
+}
+
+.intro {
+  margin: 4px 0 20px;
+  color: var(--pm-secondary);
+}
+
+.alert {
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--pm-danger-border);
+  border-radius: var(--pm-radius-sm);
+  background: var(--pm-danger-soft);
+  color: var(--pm-danger-text);
+  font-size: var(--pm-fs-caption);
+  line-height: var(--pm-lh-caption);
+  overflow-wrap: anywhere;
+}
+
+.tabs {
+  margin-bottom: 18px;
+}
+
+.blockTitle {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0 0 4px;
+  font-size: var(--pm-fs-section);
+  font-weight: 600;
+  line-height: var(--pm-lh-section);
+}
+
+.count {
+  color: var(--pm-tertiary);
+  font-size: var(--pm-fs-caption);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.hint {
+  margin: 0 0 10px;
+  color: var(--pm-secondary);
+  font-size: var(--pm-fs-caption);
+  line-height: var(--pm-lh-caption);
+}
+
+/* ── Tables ─────────────────────────────────────────────────────────────
+   Each table keeps every column but the first on a fixed width, so the rows
+   of a list and the column heading above it all lay out on the same tracks. */
+
+.pluginColumns {
+  --columns: minmax(0, 1fr) 4.75rem minmax(7rem, auto) minmax(3.5rem, auto);
+}
+
+.pairColumns {
+  --columns: minmax(0, 1fr) minmax(0, 1.6fr);
+}
+
+.controlColumns {
+  --columns: minmax(0, 1fr) auto;
+}
+
+.columnHeading,
+.grid {
+  display: grid;
+  grid-template-columns: var(--columns);
+  gap: 12px;
+  padding-inline: 12px;
+}
+
+.grid {
+  align-items: center;
+  min-width: 0;
+  padding-block: 8px;
+}
+
+.columnHeading {
+  min-height: 26px;
+  align-items: end;
+  padding-inline: 13px;
+  color: var(--pm-secondary);
+  font-size: var(--pm-fs-caption);
+}
+
+.columnHeading > .end {
+  text-align: end;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--pm-border);
+  border-radius: var(--pm-radius-md);
+  background: var(--pm-surface);
+  overflow: hidden;
+}
+
+.row + .row {
+  border-top: 1px solid var(--pm-border);
+}
+
+.identity {
+  min-width: 0;
+}
+
+.title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.title strong {
+  font-size: var(--pm-fs-strong);
+  font-weight: 600;
+  line-height: var(--pm-lh-strong);
+  overflow-wrap: anywhere;
+}
+
+.meta {
+  margin: 2px 0 0;
+  color: var(--pm-secondary);
+  font-size: var(--pm-fs-caption);
+  line-height: var(--pm-lh-caption);
+  overflow-wrap: anywhere;
+}
+
+.code {
+  font-family: var(--pm-code-font);
+  font-size: .94em;
+}
+
+.subject {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.version {
+  justify-self: end;
+  color: var(--pm-secondary);
+  white-space: nowrap;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 7px;
+  border: 1px solid var(--pm-border);
+  border-radius: 999px;
+  color: var(--pm-secondary);
+  font-size: var(--pm-fs-badge);
+  line-height: var(--pm-lh-badge);
+  white-space: nowrap;
+}
+
+.tag[data-status='available'] {
+  background: var(--pm-info-soft);
+  color: var(--pm-info-text);
+}
+
+.folded {
+  display: none;
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* A plugin row's toggle and its 配置 button each take a column of their own. */
+.grid.pluginColumns .controls {
+  display: grid;
+  grid-column: 3 / -1;
+  grid-template-columns: subgrid;
+}
+
+.grid.pluginColumns .controls > .button {
+  justify-self: end;
+}
+
+.detail {
+  margin: 0 12px 10px;
+  padding: 12px;
+  border: 1px solid var(--pm-border);
+  border-radius: var(--pm-radius-sm);
+  background: var(--pm-subtle);
+}
+
+.detail > .alert {
+  margin: 0 0 8px;
+}
+
+/* ── Controls ─────────────────────────────────────────────────────────── */
+
+.panel :focus-visible {
+  outline: 2px solid var(--pm-focus);
+  outline-offset: 2px;
+}
+
+.button {
+  appearance: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  min-height: var(--pm-control);
+  padding: 0 10px;
+  border: 1px solid var(--pm-border-strong);
+  border-radius: var(--pm-radius-sm);
+  background: var(--pm-surface);
+  color: var(--pm-text);
+  font: inherit;
+  font-size: var(--pm-fs-caption);
+  font-weight: 550;
+  line-height: var(--pm-lh-caption);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  background: var(--pm-hover);
+}
+
+.button:disabled {
+  cursor: default;
+  opacity: .45;
+}
+
+.primary {
+  border-color: var(--pm-primary);
+  background: var(--pm-primary);
+  color: var(--pm-on-primary);
+  font-weight: 600;
+}
+
+.primary:hover:not(:disabled) {
+  background: var(--pm-primary-hover);
+}
+
+.order {
+  box-sizing: border-box;
+  width: 4.75rem;
+  height: var(--pm-control);
+  padding: 0 8px;
+  border: 1px solid var(--pm-border-strong);
+  border-radius: var(--pm-radius-sm);
+  background: var(--pm-surface);
+  color: var(--pm-text);
+  font: inherit;
+  font-size: var(--pm-fs-caption);
+  text-align: end;
+}
+
+/* A provider that is the only candidate has nothing to choose, so it is written, not controlled. */
+.value {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 24px;
+  font-family: var(--pm-code-font);
+  font-size: var(--pm-fs-caption);
+  overflow-wrap: anywhere;
+}
+
+.value::before {
+  content: '✓';
+  color: var(--pm-secondary);
+}
+
+/* ── Sliding segmented controls ─────────────────────────────────────────
+   Exclusive choices on a muted track; the chosen one is pressed and raised on a
+   thumb that slides to it, as on the Agent pages. The track is the positioned
+   ancestor, the buttons sit above the thumb, and the thumb moves by left/top
+   rather than transform so nothing drawn over it snaps to whole pixels. */
+.segmented {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  justify-self: start;
+  width: max-content;
+  max-width: 100%;
+  padding: 3px;
+  border-radius: var(--pm-radius-md);
+  background: var(--pm-subtle);
+}
+
+.small {
+  border-radius: var(--pm-radius-sm);
+}
+
+.thumb {
+  position: absolute;
+  border-radius: calc(var(--pm-radius-md) - 3px);
+  background: var(--pm-surface);
+  box-shadow: var(--aork-shadow-sm, 0 1px 2px rgb(0 0 0 / 10%));
+  pointer-events: none;
+}
+
+.small .thumb {
+  border-radius: calc(var(--pm-radius-sm) - 3px);
+}
+
+.sliding {
+  transition:
+    left var(--aork-duration-slow, 200ms) var(--aork-ease-out, ease-out),
+    top var(--aork-duration-slow, 200ms) var(--aork-ease-out, ease-out),
+    width var(--aork-duration-slow, 200ms) var(--aork-ease-out, ease-out),
+    height var(--aork-duration-slow, 200ms) var(--aork-ease-out, ease-out);
+}
+
+.segment {
+  position: relative;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: calc(var(--pm-radius-md) - 3px);
+  background: transparent;
+  color: var(--pm-secondary);
+  font: inherit;
+  font-size: var(--pm-fs-body);
+  font-weight: 500;
+  line-height: var(--pm-lh-body);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--aork-duration-base, 150ms);
+}
+
+.segment:hover:not(:disabled) {
+  color: var(--pm-text);
+}
+
+.segment[aria-pressed='true'] {
+  color: var(--pm-text);
+  font-weight: 600;
+}
+
+.segment.on[aria-pressed='true'] {
+  color: var(--pm-success-text);
+}
+
+.segment:disabled {
+  cursor: not-allowed;
+  opacity: .45;
+}
+
+.small .segment {
+  min-height: 22px;
+  border-radius: calc(var(--pm-radius-sm) - 3px);
+  font-size: var(--pm-fs-caption);
+  line-height: var(--pm-lh-caption);
+}
+
+/* Provider keys are code, and a long one may have to break inside its segment. */
+.mono .segment {
+  min-width: 0;
+  font-family: var(--pm-code-font);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sliding {
+    transition: none;
+  }
+}
+
+/* ── Configuration editor ─────────────────────────────────────────────── */
+
+.editor {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+  font-size: var(--pm-fs-caption);
+  font-weight: 500;
+}
+
+.editor textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 8.5rem;
+  padding: 8px 10px;
+  resize: vertical;
+  border: 1px solid var(--pm-border-strong);
+  border-radius: var(--pm-radius-sm);
+  background: var(--pm-surface);
+  color: var(--pm-text);
+  font: 12.5px/1.6 var(--pm-code-font);
+}
+
+.editorActions {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.schema {
+  flex: 1 1 14rem;
+  min-width: 0;
+  color: var(--pm-secondary);
+  font-size: var(--pm-fs-caption);
+  line-height: var(--pm-lh-caption);
+}
+
+.schema summary {
+  line-height: var(--pm-control);
+  cursor: pointer;
+}
+
+.schema pre {
+  max-width: 100%;
+  max-height: 18rem;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--pm-radius-sm);
+  background: var(--pm-code);
+  overflow: auto;
+}
+
+/* Stays within reach while the composition tables scroll past. */
+.saveBar {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--pm-border);
+  border-radius: var(--pm-radius-md);
+  background: var(--pm-surface);
+  box-shadow: var(--aork-shadow-sm, 0 1px 2px rgb(0 0 0 / 6%));
+}
+
+.note {
+  flex: 1 1 18rem;
+  min-width: 0;
+  margin: 0;
+  color: var(--pm-secondary);
+  font-size: var(--pm-fs-caption);
+  line-height: var(--pm-lh-caption);
+  overflow-wrap: anywhere;
+}
+
+.saveBar .alert {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
+.saveActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.unsaved {
+  color: var(--pm-secondary);
+  font-size: var(--pm-fs-caption);
+}
+
+.hidden {
+  visibility: hidden;
+}
+
+/* ── Narrow: each row keeps its name and folds the other columns underneath ── */
+
+@container (max-width: 639px) {
+  .pluginColumns {
+    --columns: minmax(0, 1fr);
+  }
+
+  .pairColumns,
+  .controlColumns {
+    --columns: minmax(0, 1fr);
+  }
+
+  .columnHeading,
+  .version {
+    display: none;
+  }
+
+  .folded {
+    display: inline-flex;
+  }
+
+  .grid {
+    gap: 6px 10px;
+    padding-inline: 10px;
+  }
+
+  .grid.pluginColumns .controls {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .meta {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+  }
+
+  .detail {
+    margin-inline: 10px;
+  }
+
+  /* The repair command is for a Host that can no longer be reached from here: a narrow bar keeps only what saving means. */
+  .repair {
+    display: none;
+  }
+}

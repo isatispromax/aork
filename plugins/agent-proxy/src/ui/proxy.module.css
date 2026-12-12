@@ -85,7 +85,7 @@
   min-width: 0;
   /* 内容不够长时左栏底色也要铺到设置面板底部：100vh 减去上面的面包屑行 + 面板上内衬
      （≈54）和下面的面板内衬 + 本页底部留白（16 + 16）。 */
-  min-height: calc(100vh - 88px);
+  min-height: calc(100dvh - 88px - var(--aork-window-inset-top, 0px));
 }
 
 /* 收起成图标轨（cc SIDEBAR_RAIL_WIDTH）：宽度一步到位，不做过渡 */
@@ -326,8 +326,7 @@
 }
 
 /* ── 左栏（cc Sidebar：<nav> bg-sidebar + border-e）────────────────────────
-   整列随两栏行高铺满（grid 默认 stretch）；行组 sticky 在宿主滚动容器顶部。
-   行组不设 overflow：顶条收起钮的悬停提示要能伸出栏外。 */
+   整列随两栏行高铺满，列表可独立滚动。顶条与列表分开，悬停提示可伸出栏外。 */
 .sideNav {
   display: flex;
   flex-direction: column;
@@ -342,7 +341,15 @@
   z-index: 31;
   display: flex;
   flex-direction: column;
+  max-height: calc(100dvh - 60px - var(--aork-window-inset-top, 0px));
   padding-bottom: var(--ap-space-2);
+}
+
+.sideNavItems {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 
 /* 顶条 44：品牌字在左、收起钮在右；收起后只剩居中的展开钮 */
@@ -434,20 +441,23 @@
   transition: background-color var(--aork-duration-base) var(--ap-ease);
 }
 
-.sideNavItem:hover:not(:disabled),
-.sideNavRailItem:hover:not(:disabled) {
+.sideNavItem:hover,
+.sideNavRailItem:hover {
   background: var(--aork-hover);
 }
 
-.sideNavItem:disabled,
-.sideNavRailItem:disabled {
+.sideNavAgentUnavailable {
+  color: var(--aork-text-secondary);
+}
+
+.sideNavAgentUnavailable .sideNavItemGlyph,
+.sideNavAgentUnavailable .sideNavRailGlyph {
   opacity: var(--ap-opacity-disabled);
-  cursor: not-allowed;
 }
 
 /* 选中行（cc selected && bg-selected font-medium）：悬停不换底 */
 .sideNavItemSelected,
-.sideNavItemSelected:hover:not(:disabled) {
+.sideNavItemSelected:hover {
   background: var(--aork-selected);
 }
 
@@ -604,19 +614,13 @@
   margin-bottom: -4px;
 }
 
-.connectionScope {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: var(--ap-space-2);
-  color: var(--aork-text-secondary);
-  font-size: var(--aork-fs-caption);
+.agentLogin {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
-.connectionScope p {
-  margin: 0;
-  flex: 1 1 180px;
+.officialConnection {
+  align-self: flex-start;
 }
 
 .childPage {
@@ -726,7 +730,9 @@
    描边=surface+border-strong+bg-subtle hover、禁用统一 0.45 / 描边换色不降透明；
    按下缩放 .96 只给执行动作的按钮，[aria-haspopup] 触发器不缩——弹层有自己的进场动画） ── */
 
-.buttonPrimary {
+.buttonPrimary,
+.buttonNeutral {
+  appearance: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -735,13 +741,17 @@
   border-radius: var(--ap-radius-control);
   min-height: var(--ap-h-control);
   padding: 0 var(--ap-pad-control);
+  font-family: inherit;
   font-size: var(--aork-fs-body);
   line-height: var(--aork-lh-body);
   font-weight: 600;
   cursor: pointer;
+  transition: background-color var(--aork-duration-base) var(--ap-ease), scale var(--aork-duration-base) var(--ap-ease);
+}
+
+.buttonPrimary {
   background: var(--aork-action);
   color: var(--aork-action-on);
-  transition: background-color var(--aork-duration-base) var(--ap-ease), scale var(--aork-duration-base) var(--ap-ease);
 }
 
 .buttonPrimary:hover:not(:disabled) {
@@ -770,6 +780,12 @@
   border-color: var(--aork-border);
   color: var(--aork-text-tertiary);
   cursor: not-allowed;
+}
+
+.buttonPrimary:focus-visible,
+.buttonNeutral:focus-visible {
+  outline: 2px solid var(--aork-focus-ring);
+  outline-offset: 2px;
 }
 
 /* 透明变体（cc-switch quiet：页头里带 ⌄ / › 的次要操作）：主字色文字，hover 浅底。
@@ -1944,7 +1960,7 @@
 
 .modelDropdown {
   position: fixed;
-  z-index: var(--ap-z-dropdown);
+  z-index: 1100;
   display: flex;
   flex-direction: column;
   max-height: 320px;
@@ -3987,6 +4003,9 @@
 /* 模式页签组（cc ModeTabs 自带的一组类，不走共享分段控件的默认值）：页签间 2、
    左右内边距 16、图标与文字间 6（cc gap-0.5 / px-4 / gap-1.5） */
 .modeTabs {
+  max-width: 100%;
+  height: auto;
+  flex-wrap: wrap;
   gap: 2px;
 }
 
@@ -3995,7 +4014,7 @@
 }
 
 .modeTabs .segmentedItemMd {
-  padding: 0 var(--ap-space-5);
+  padding: 0 var(--ap-space-3);
 }
 
 /* 模式页签生效格的模式色文字（cc MODE_TONE[mode].text；滑块铺底只给正在看的格）。

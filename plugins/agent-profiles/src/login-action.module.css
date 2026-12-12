@@ -1,0 +1,46 @@
+.dialog {
+  box-sizing: border-box;
+  width: min(720px, calc(100vw - 28px));
+  max-width: none;
+  max-height: calc(100dvh - 28px);
+  padding: 18px;
+  overflow: auto;
+  color: var(--aork-text);
+  background: var(--aork-surface);
+  border: 1px solid var(--aork-border);
+  border-radius: 12px;
+}
+
+.dialog::backdrop {
+  background: color-mix(in srgb, var(--aork-background) 72%, transparent);
+}
+
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.terminal {
+  display: flex;
+  height: min(380px, 55dvh);
+  min-height: 120px;
+  overflow: hidden;
+  border: 1px solid var(--aork-border);
+  border-radius: 8px;
+}
+
+.manual {
+  margin-top: 12px;
+}
+
+.manual summary { cursor: pointer; }
+
+.command {
+  display: block;
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

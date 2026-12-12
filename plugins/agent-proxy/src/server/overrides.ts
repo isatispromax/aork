@@ -28,19 +28,15 @@ import { createHash } from 'node:crypto';
 import { AorkError, isAorkError } from '@aork/sdk';
 import type { CredentialBroker, LaunchEnvironmentOverrides } from '@aork/contracts/agent';
 import { isAgentId, type AgentId, type EffectiveBinding } from '../contracts.js';
-import { LaunchOverrideError, resolveLaunchOverridesForBinding } from '../shared/launchOverrides.js';
-
-/** pkg-store 提供的绑定解析面（server.ts 总装时注入；store/ 侧按此签名导出）。 */
-export interface LaunchOverrideBindings {
-  /** (workspaceId, agent) 的生效绑定：工作区覆盖行未命中时回落全局默认；
-   * 返回的 mode 已是 'provider' | 'route'（inherit 在此层消化）。同步实现：
-   * 调用点在 spawn 回调内。绑定行损坏时抛错（非 AorkError 的异常会被映射为
-   * LAUNCH_OVERRIDE_INVALID）。 */
-  resolveEffective(workspaceId: string, agent: AgentId): EffectiveBinding;
-}
+import { LaunchOverrideError, providerBaseUrl, resolveLaunchOverridesForBinding } from '../shared/launchOverrides.js';
+import { isOfficialDirectOnly, usesAgentDefaultConnection } from '../shared/providerCapabilities.js';
+import type { Provider } from '../shared/types.js';
+import type { BindingService } from './bindings.js';
 
 export interface OverridesDependencies {
-  bindings: LaunchOverrideBindings;
+  bindings: Pick<BindingService, 'resolveEffectiveScope'>;
+  /** 仅返回开启故障转移时的候选队列，与运行时选择同源。 */
+  failoverQueue: (agent: AgentId) => readonly Provider[];
   /** aork.agent.credentials@1（context.service(CREDENTIAL_BROKER)）；仅直连态、
    * 且供应商带 apiKeyRef 时调用，真值只在本回调栈内存在。 */
   credentials: CredentialBroker;
@@ -86,8 +82,13 @@ function toAorkError(error: unknown): unknown {
 
 /** 组装绑定感知的覆写门面；server.ts 在 activate 期 provide(LAUNCH_OVERRIDES, …)。 */
 export function createOverrides(dependencies: OverridesDependencies): LaunchEnvironmentOverrides {
-  const { bindings, credentials, listenState, clientHost } = dependencies;
+  const { bindings, failoverQueue, credentials, listenState, clientHost } = dependencies;
   return {
+    connectionUsesCredential(workspaceId, providerId) {
+      if (!isAgentId(providerId)) return false;
+      const { binding } = bindings.resolveEffectiveScope(workspaceId, providerId);
+      return binding.mode === 'route' || Boolean(binding.provider && !usesAgentDefaultConnection(providerId, binding.provider));
+    },
     resolveOverrides(input) {
       try {
         // 非 api-key 档案持有自身登录态（native-oauth / host-login）或无凭据（none）：
@@ -98,8 +99,9 @@ export function createOverrides(dependencies: OverridesDependencies): LaunchEnvi
         if (!agent) return Object.freeze({});
 
         let binding: EffectiveBinding;
+        let bindingWorkspaceId: string;
         try {
-          binding = bindings.resolveEffective(input.workspaceId, agent);
+          ({ binding, bindingWorkspaceId } = bindings.resolveEffectiveScope(input.workspaceId, agent));
         } catch (error) {
           // 存储层的 AorkError（如 PLUGIN_STOPPED）保持原语义（isAorkError 按错误形态识别，
           // 跨 SDK 模块副本也成立——见 packages/sdk/src/index.ts:47）；其余按绑定行损坏处理。
@@ -116,7 +118,17 @@ export function createOverrides(dependencies: OverridesDependencies): LaunchEnvi
         // 纯决策层（shared/launchOverrides.ts）对缺 provider 一律 fail closed
         // （LAUNCH_OVERRIDE_INVALID——契约测试锁定），那是给「绑定行损坏」的语义；
         // 本装配层在这里区分两种情形，保证未配置代理的项目零行为变化。
-        if (binding.mode === 'provider' && binding.provider === undefined) return Object.freeze({});
+        if (binding.mode === 'provider') {
+          const provider = binding.provider;
+          if (!provider || usesAgentDefaultConnection(agent, provider)) {
+            return Object.freeze({});
+          }
+        }
+        if (binding.mode === 'route' && binding.provider && isOfficialDirectOnly(agent, binding.provider)) {
+          const fallback = failoverQueue(agent).find(provider => providerBaseUrl(agent, provider) !== null);
+          if (!fallback) throw new AorkError('ROUTE_PROVIDER_UNSUPPORTED', '当前路由目标仅支持官方直连', 409);
+          binding = { mode: 'route', provider: fallback };
+        }
         // 只有直连指定供应商需要真凭据；route 态的凭据由代理在转发时自行解析。
         const apiKey = binding.mode === 'provider' && binding.provider ? resolveDirectApiKey(credentials, agent, binding.provider) : undefined;
         const configuredClientHost = clientHost?.();
@@ -124,7 +136,7 @@ export function createOverrides(dependencies: OverridesDependencies): LaunchEnvi
           agent,
           authentication: input.authentication,
           binding,
-          bindingId: bindingIdForSync(input.workspaceId, agent),
+          bindingId: bindingIdForSync(bindingWorkspaceId, agent),
           // exactOptionalPropertyTypes：未监听/无凭据时字段整个缺席，而不是显式 undefined。
           ...(listenPort !== undefined ? { listenPort } : {}),
           ...(configuredClientHost ? { clientHost: configuredClientHost } : {}),

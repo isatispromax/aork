@@ -1,0 +1,12 @@
+{
+  "name": "@aork/plugin-cc-switch",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@aork/contracts": "workspace:*",
+    "@aork/sdk": "workspace:*",
+    "react": "19.2.3",
+    "zod": "4.6.7"
+  }
+}

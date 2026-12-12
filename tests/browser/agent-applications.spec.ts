@@ -30,6 +30,7 @@ test('Agent applications checks updates, applies confirmed versions, and uninsta
   const missing = application('codex', 'Codex ACP', []);
   const host = await sessionHost(false, async ({ distributionDir, profile }) => {
     profile.plugins.find(plugin => plugin.id === 'agent-applications')!.enabled = true;
+    profile.plugins.find(plugin => plugin.id === 'cc-switch')!.enabled = false;
     profile.plugins.push({ id: 'test-applications-source', version: '0.1.0', enabled: true });
     const directory = join(distributionDir, 'plugins', 'test-applications-source', '0.1.0');
     await mkdir(directory, { recursive: true });
@@ -94,7 +95,7 @@ test('Agent applications checks updates, applies confirmed versions, and uninsta
   });
   try {
     await page.goto(host.host.accessUrl);
-    const settings = await openSettings(page, 'Agent 配置');
+    const settings = await openSettings(page, 'Aork 连接与代理');
     const globalSettings = settings.getByRole('navigation', { name: 'Agent 配置导航' }).getByRole('group', { name: '全局设置' });
     await expect(globalSettings.getByRole('button')).toHaveText(['应用', '本地路由', '出站代理', '请求日志']);
     await globalSettings.getByRole('button', { name: '应用', exact: true }).click();

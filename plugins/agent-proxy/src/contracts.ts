@@ -16,13 +16,12 @@
  * - 测速钳制：src-tauri/src/services/speedtest.rs:8-10（DEFAULT 8 / MAX 30 / MIN 2）
  */
 import type { Provider } from './shared/types.js';
+import { AGENT_PROXY_PROVIDER_IDS, isAgentProxyProvider } from '@aork/contracts/agent';
 
 /** aork 三个被驱动的 Agent 类型（cc-switch AppId 的 claude/codex/gemini 子集）。 */
-export type AgentId = 'claude' | 'codex' | 'gemini';
-export const AGENT_IDS = ['claude', 'codex', 'gemini'] as const;
-export function isAgentId(value: string): value is AgentId {
-  return (AGENT_IDS as readonly string[]).includes(value);
-}
+export type AgentId = typeof AGENT_PROXY_PROVIDER_IDS[number];
+export const AGENT_IDS = AGENT_PROXY_PROVIDER_IDS;
+export const isAgentId = isAgentProxyProvider;
 export const AGENT_LABELS: Readonly<Record<AgentId, string>> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' };
 
 /**

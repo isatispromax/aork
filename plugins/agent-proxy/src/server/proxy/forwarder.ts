@@ -252,11 +252,14 @@ export class Forwarder {
     }
     const url = buildUpstreamUrl(agent, format, baseUrl, request.pathWithQuery, provider.meta?.isFullUrl === true);
 
-    // 凭据：apiKeyRef 经凭据托管内存解密（明文永不落盘）。
+    // 路由与故障转移按本次候选供应商读取凭据。
+    const apiKeyRef = request.binding.mode === 'route' || provider.id !== request.binding.provider.id
+      ? provider.apiKeyRef
+      : request.binding.apiKeyRef;
     let apiKey: string | undefined;
-    if (request.binding.apiKeyRef !== undefined && request.binding.apiKeyRef !== '') {
+    if (apiKeyRef) {
       try {
-        apiKey = this.deps.credentials.resolveApiKey(provider.id, request.binding.apiKeyRef);
+        apiKey = this.deps.credentials.resolveApiKey(provider.id, apiKeyRef);
       } catch (error) {
         throw new AttemptError(`供应商「${provider.name}」凭据解析失败：${error instanceof Error ? error.message : String(error)}`, true);
       }

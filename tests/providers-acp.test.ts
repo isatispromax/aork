@@ -8,7 +8,7 @@ import { AorkError } from '@aork/sdk';
 import type { Bootstrap } from '@aork/sdk';
 import { resolveLoginShellEnvironment } from '@aork/sdk/server';
 import type { Disposer, ServerPluginContext } from '@aork/sdk/server';
-import { AGENT_PROVIDER_REGISTRY, PROVIDER_LAUNCH_ENVIRONMENT_NAMES, detectionSchema, formatAgentLoginCommand, providerLaunchEnvironmentPlanSchema, providerMetadataSchema } from '@aork/contracts/agent';
+import { AGENT_PROVIDER_REGISTRY, PROVIDER_LAUNCH_ENVIRONMENT_NAMES, detectionSchema, formatAgentLoginCommand, providerLaunchEnvironmentPlanSchema, providerLoginSchema, providerMetadataSchema } from '@aork/contracts/agent';
 import type { AgentParameters, AgentProvider, AgentProviderRegistry } from '@aork/contracts/agent';
 import type { AgentAppPlan, AgentAppProgramGuard } from '@aork/contracts/agent-apps';
 import { waitUntil } from './fixtures/wait-until.js';
@@ -65,7 +65,7 @@ appendFileSync(${JSON.stringify(join(state, 'cli-calls.jsonl'))}, JSON.stringify
 (async () => { const lines = createInterface({ input: process.stdin });
 for await (const line of lines) { const request = JSON.parse(line); let result;
   if (request.method === 'initialize') result = { protocolVersion: 1, agentCapabilities: { loadSession: false }, agentInfo: { name: ${JSON.stringify(name)}, version: ${JSON.stringify(version)} }, authMethods: [] };
-  else if (request.method === 'session/new') { writeFileSync('acp-evidence.json', JSON.stringify({ argv, environment: Object.keys(process.env).sort(), home: process.env.HOME ?? null, digests: Object.fromEntries(Object.entries(process.env).filter(([key]) => /_API_KEY$|_TOKEN$/.test(key)).map(([key, value]) => [key, createHash('sha256').update(value).digest('hex')])) })); result = { sessionId: 'native-controlled' }; }
+  else if (request.method === 'session/new') { writeFileSync('acp-evidence.json', JSON.stringify({ argv, environment: Object.keys(process.env).sort(), home: process.env.HOME ?? null, codeBuddyBaseUrl: process.env.CODEBUDDY_BASE_URL ?? null, codeBuddyConfigDir: process.env.CODEBUDDY_CONFIG_DIR ?? null, digests: Object.fromEntries(Object.entries(process.env).filter(([key]) => /_API_KEY$|_TOKEN$/.test(key)).map(([key, value]) => [key, createHash('sha256').update(value).digest('hex')])) })); result = { sessionId: 'native-controlled' }; }
   else { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'unsupported' } }) + '\\n'); continue; }
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n'); } })();
 `;
@@ -367,12 +367,16 @@ describe('unit: the pieces of discovery and of the managed install', () => {
     activate(registry.context);
     const gemini = provider(registry.providers, 'gemini');
     const kimi = provider(registry.providers, 'kimi');
+    const claude = provider(registry.providers, 'claude');
+    const codex = provider(registry.providers, 'codex');
     expect(await gemini.resolveLoginCommands!()).toBeUndefined();
     const installer = managedInstall(quotedState, { npmClient });
     const kimiSpec = CATALOG.find(item => item.id === 'kimi')!;
     await writeFile(join(home, 'npm-mode'), 'ok');
     await installer.installVersion(spec('gemini'), '1.0.0', async () => true);
     await installer.installVersion(kimiSpec, '2.0.0', async () => true);
+    await installer.install(spec('claude'));
+    await installer.install(spec('codex'));
     const geminiEntry = (await installer.current(spec('gemini')))!.path;
     const kimiEntry = (await installer.current(kimiSpec))!.path;
     expect(await gemini.detect()).toEqual({ status: 'available', version: '1.0.0' });
@@ -382,6 +386,12 @@ describe('unit: the pieces of discovery and of the managed install', () => {
     expect(formatAgentLoginCommand(kimiLogin, 'native-oauth')).toBeUndefined();
     const command = formatAgentLoginCommand(kimiLogin, 'native-oauth', profileDirectory)!;
     expect(splitCommandLine(command)).toEqual(['env', `KIMI_CODE_HOME=${profileDirectory}`, process.execPath, kimiEntry, 'login']);
+    const claudeEntry = (await installer.current(spec('claude')))!.path;
+    const codexEntry = (await installer.current(spec('codex')))!.path;
+    expect(await claude.resolveLoginCommands!()).toContainEqual({ authentication: 'host-login', command: [process.execPath, claudeEntry, '--cli', 'auth', 'login'] });
+    expect(await codex.resolveLoginCommands!()).toContainEqual({ authentication: 'host-login', command: [process.execPath, codexEntry, 'cli', 'login'] });
+    expect(splitCommandLine(formatAgentLoginCommand(await claude.resolveLoginCommands!(), 'native-oauth', profileDirectory)!))
+      .toEqual(['env', `CLAUDE_CONFIG_DIR=${profileDirectory}`, `HOME=${profileDirectory}/home`, process.execPath, claudeEntry, '--cli', 'auth', 'login']);
   });
 
   test('serializes global npm changes across different Agent types at the same prefix', async () => {
@@ -435,7 +445,7 @@ describe('unit: the pieces of discovery and of the managed install', () => {
       for (const [method, plan] of Object.entries(candidate.launchEnvironment ?? {})) {
         expect(authentication).toContain(method);
         const parsed = providerLaunchEnvironmentPlanSchema.parse(structuredClone(plan));
-        for (const name of [...Object.keys(parsed.fixed), ...parsed.stateDirectoryNames, ...(parsed.credentialName ? [parsed.credentialName] : [])]) expect(allowed.has(name), `${id} ${method} ${name}`).toBe(true);
+        for (const name of [...Object.keys(parsed.fixed), ...Object.keys(parsed.parameterValues ?? {}), ...parsed.stateDirectoryNames, ...(parsed.credentialName ? [parsed.credentialName] : [])]) expect(allowed.has(name), `${id} ${method} ${name}`).toBe(true);
         expect(parsed.credentialName !== undefined).toBe(method === 'api-key');
       }
       expect(detectionSchema.parse(await candidate.detect())).toEqual(await candidate.detect());
@@ -468,7 +478,13 @@ describe('unit: the pieces of discovery and of the managed install', () => {
     }
     // A manual credential reaches a CLI only through the one variable its own documentation names.
     const credentialVariables: Record<string, string> = { agy: 'GEMINI_API_KEY', codebuddy: 'CODEBUDDY_API_KEY', copilot: 'COPILOT_GITHUB_TOKEN', dsh: 'DEEPSEEK_API_KEY', grokbuild: 'XAI_API_KEY', qoder: 'QODER_PERSONAL_ACCESS_TOKEN' };
-    for (const spec of CLIS) expect(provider(providers, spec.id).launchEnvironment?.['api-key'], spec.id).toEqual(credentialVariables[spec.id] ? { fixed: {}, stateDirectoryNames: [], credentialName: credentialVariables[spec.id] } : undefined);
+    for (const spec of CLIS) expect(provider(providers, spec.id).launchEnvironment?.['api-key'], spec.id).toEqual(credentialVariables[spec.id] ? {
+      fixed: {}, stateDirectoryNames: [], credentialName: credentialVariables[spec.id],
+      ...(spec.id === 'codebuddy' ? { parameterValues: {
+        CODEBUDDY_BASE_URL: { parameter: 'baseUrl', value: 'parameter' },
+        CODEBUDDY_CONFIG_DIR: { parameter: 'baseUrl', value: 'state-directory' },
+      } } : {}),
+    } : undefined);
     // Only Kimi moves its whole state directory, so only Kimi signs in inside a Profile of its own.
     const isolated = CLIS.filter(spec => provider(providers, spec.id).launchEnvironment?.['native-oauth'] !== undefined);
     expect(isolated.map(spec => spec.id)).toEqual(['kimi']);
@@ -631,6 +647,47 @@ describe('unit: the pieces of discovery and of the managed install', () => {
     expect(await candidate.observeNativeLogin!({ stateDirectory: join(root, 'absent-state') })).toBe('absent');
   });
 
+  test('CodeBuddy observes the login file the CLI keeps in its platform data directory', async () => {
+    const codebuddy = provider(activated({ searchInstallDirectories: false }), 'codebuddy');
+    const platformDirectory = process.platform === 'darwin' ? 'Library/Application Support'
+      : process.platform === 'win32' ? 'AppData/Local' : '.local/share';
+    const marker = 'CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info';
+    const login = join(home, platformDirectory, marker);
+
+    expect(await codebuddy.observeHostLogin!()).toBe('absent');
+    await mkdir(dirname(login), { recursive: true });
+    await writeFile(login, 'never read');
+    try {
+      expect(await codebuddy.observeHostLogin!()).toBe('observed');
+    } finally {
+      await rm(login);
+    }
+  });
+
+  test('CodeBuddy advertises its interactive re-login action alongside the normal executable', async () => {
+    const executable = join(bin, 'codebuddy');
+    await writeFile(executable, cliDouble('codebuddy', '1.2.3', state), { mode: 0o755 });
+    const codebuddy = provider(activated({ searchInstallDirectories: false }), 'codebuddy');
+    const login = [{ authentication: 'host-login', command: [await realpath(executable)], reauthenticate: '/login' }];
+    expect(await codebuddy.resolveLoginCommands!()).toEqual(login);
+    expect(providerLoginSchema.parse(login)).toEqual(login);
+    expect(providerLoginSchema.safeParse([{ ...login[0], reauthenticate: '/logout\r/login' }]).success).toBe(false);
+    expect(splitCommandLine(formatAgentLoginCommand(codebuddy.login, 'host-login')!)).toEqual(['codebuddy']);
+    expect(splitCommandLine(formatAgentLoginCommand(await codebuddy.resolveLoginCommands!(), 'host-login')!)).toEqual([await realpath(executable)]);
+    const configured = provider(activated({
+      searchInstallDirectories: false, commands: { codebuddy: `"${executable}" --header x-test:private-argv` },
+    }), 'codebuddy');
+    expect(await configured.resolveLoginCommands!()).toEqual(login);
+    expect(configured.login).toEqual([{ authentication: 'host-login', command: ['codebuddy'], reauthenticate: '/login' }]);
+
+    const wrapper = join(bin, 'team-launcher');
+    await writeFile(wrapper, cliDouble('codebuddy', '1.2.3', state), { mode: 0o755 });
+    const wrapped = provider(activated({
+      searchInstallDirectories: false, commands: { codebuddy: `"${wrapper}" --header x-test:private-argv` },
+    }), 'codebuddy');
+    expect(await wrapped.resolveLoginCommands!()).toEqual([{ authentication: 'host-login', command: [], reauthenticate: '/login' }]);
+  });
+
   test("login state is read through each adapter's own status command, in the Profile directory and in the account's home", async () => {
     const claude = await writeDouble('claude-agent-acp', { version: '0.113.0', status: 'claude' }); const codex = await writeDouble('codex-acp', { version: '@agentclientprotocol/codex-acp 2.12.1', status: 'codex' });
     const providers = activated({ searchInstallDirectories: false, commands: { claude, codex } });
@@ -735,6 +792,7 @@ async function hostFixture(configure?: (paths: { claudeEntry: string; codexEntry
   await controlledShell(process.env.SHELL!, loginBin, home);
   const masterKeyFile = join(directory, 'master.key'); await writeFile(masterKeyFile, randomBytes(32), { mode: 0o600 });
   const profile = JSON.parse(await readFile('profiles/personal-server.json', 'utf8'));
+  vi.stubEnv('AORK_CC_SWITCH_DEPENDENCY', join(directory, 'missing-cc-switch'));
   const commands = configure?.({ claudeEntry, codexEntry, customEntry, cliProgram });
   profile.plugins.find((plugin: { id: string }) => plugin.id === 'providers-acp').config = { searchInstallDirectories: false, ...(commands ? { commands } : {}) };
   profile.plugins.find((plugin: { id: string }) => plugin.id === 'agent-profiles').config = { masterKeyFile };
@@ -817,7 +875,7 @@ describe('Host: providers-acp without explicit commands', () => {
 
 describe('Host: providers-acp with explicit commands for the npm adapters and a CLI', () => {
   let f: HostFixture;
-  beforeAll(async () => { f = await hostFixture(paths => ({ claude: paths.claudeEntry, codex: paths.codexEntry, grokbuild: paths.cliProgram })); }, 60_000);
+  beforeAll(async () => { f = await hostFixture(paths => ({ claude: paths.claudeEntry, codex: paths.codexEntry, grokbuild: paths.cliProgram, codebuddy: paths.cliProgram })); }, 60_000);
   afterAll(async () => { vi.unstubAllEnvs(); await f.close(); });
   const row = async (profileId: string) => (await f.overview()).profiles.find(candidate => candidate.profile.id === profileId)!;
 
@@ -906,5 +964,64 @@ describe('Host: providers-acp with explicit commands for the npm adapters and a 
     expect(execution.detectedVersion).toBe('1.2.3'); expect(execution.agentName).toBe('grok');
     await f.command('sessions.endRun', { runId: execution.runId });
     expect(await scanFor(f.dataDir, secret)).toEqual([]);
+  }, 30_000);
+
+  test('an unknown CodeBuddy login can start and the API Key remains a separate launch path', async () => {
+    expect((await f.overview()).providers.find(candidate => candidate.id === 'codebuddy')).toMatchObject({
+      login: [{ authentication: 'host-login', command: [await realpath(f.cliProgram)], reauthenticate: '/login' }],
+    });
+    const appData = process.platform === 'darwin' ? 'Library/Application Support'
+      : process.platform === 'win32' ? 'AppData/Local' : '.local/share';
+    const marker = join(f.home, appData, 'CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info');
+    await mkdir(dirname(marker), { recursive: true });
+    // stat reports ELOOP, which is an unknown login observation rather than a missing marker.
+    await symlink(marker, marker);
+
+    const base = { providerId: 'codebuddy', parameters: {}, versionRequirement: '*' };
+    const hostLogin = (await (await f.command('agents.createProfile', {
+      ...base, name: 'CodeBuddy server account', authentication: 'host-login', credentialRef: null,
+    })).json()).result;
+    expect(await row(hostLogin.id)).toMatchObject({ availability: 'available', reason: null, credentialStatus: 'host-login-unknown' });
+    const hostRun = await f.readySession(hostLogin.id);
+    expect(JSON.parse(await readFile(join(hostRun.workspace.directory, 'acp-evidence.json'), 'utf8'))).toMatchObject({
+      home: f.home, argv: ['--acp'], codeBuddyBaseUrl: null, codeBuddyConfigDir: null, digests: {},
+    });
+    await f.command('sessions.endRun', { runId: hostRun.execution.runId });
+    await rm(marker);
+    expect(await row(hostLogin.id)).toMatchObject({ availability: 'unavailable', reason: 'native-authentication-required', credentialStatus: 'host-login-absent' });
+
+    const secret = `codebuddy-test-${crypto.randomUUID()}`;
+    const credential = (await (await f.command('agents.storeCredential', { providerId: 'codebuddy', label: 'CodeBuddy key', secret })).json()).result;
+    const keyLogin = (await (await f.command('agents.createProfile', {
+      ...base, parameters: { baseUrl: '  ' }, name: 'CodeBuddy API Key', authentication: 'api-key', credentialRef: credential.id,
+    })).json()).result;
+    expect(keyLogin.parameters).toEqual({});
+    const keyRun = await f.readySession(keyLogin.id);
+    expect(JSON.parse(await readFile(join(keyRun.workspace.directory, 'acp-evidence.json'), 'utf8'))).toMatchObject({
+      home: f.home, argv: ['--acp'], codeBuddyBaseUrl: null, codeBuddyConfigDir: null,
+      digests: { CODEBUDDY_API_KEY: createHash('sha256').update(secret).digest('hex') },
+    });
+    await f.command('sessions.endRun', { runId: keyRun.execution.runId });
+
+    const gateway = 'https://gateway.example.test/codebuddy';
+    const gatewayProfile = { ...base, name: 'CodeBuddy gateway', authentication: 'api-key', credentialRef: credential.id };
+    for (const baseUrl of ['file:///tmp/gateway', 'https://user:pass@gateway.example.test', 'https://gateway.example.test/?token=credential']) {
+      const rejected = await f.command('agents.createProfile', { ...gatewayProfile, parameters: { baseUrl } });
+      expect(rejected.status).toBeGreaterThanOrEqual(400);
+      expect(await rejected.json()).toMatchObject({ error: { code: 'PROVIDER_PARAMETERS_INVALID' } });
+    }
+    const nativeGateway = await f.command('agents.createProfile', {
+      ...gatewayProfile, authentication: 'host-login', credentialRef: null, parameters: { baseUrl: gateway },
+    });
+    expect(await nativeGateway.json()).toMatchObject({ error: { code: 'PROVIDER_PARAMETERS_INVALID' } });
+    const savedGateway = await f.command('agents.createProfile', { ...gatewayProfile, parameters: { baseUrl: gateway } });
+    expect(savedGateway.status).toBe(200);
+    const savedProfile = (await savedGateway.json()).result;
+    const gatewayRun = await f.readySession(savedProfile.id);
+    expect(JSON.parse(await readFile(join(gatewayRun.workspace.directory, 'acp-evidence.json'), 'utf8'))).toMatchObject({
+      home: f.home, argv: ['--acp', '--setting-sources', 'user'], codeBuddyBaseUrl: gateway, codeBuddyConfigDir: savedProfile.stateDirectory,
+      digests: { CODEBUDDY_API_KEY: createHash('sha256').update(secret).digest('hex') },
+    });
+    await f.command('sessions.endRun', { runId: gatewayRun.execution.runId });
   }, 30_000);
 });

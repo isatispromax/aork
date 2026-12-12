@@ -1,0 +1,52 @@
+{
+  "productName": "Aork CC Switch",
+  "identifier": "com.aork.ccswitch",
+  "build": {
+    "frontendDist": "../aork-relay",
+    "beforeBuildCommand": null,
+    "devUrl": null
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "",
+        "titleBarStyle": "Overlay",
+        "trafficLightPosition": { "x": 14, "y": 16 },
+        "width": 1000,
+        "height": 650,
+        "minWidth": 900,
+        "minHeight": 600,
+        "visible": false,
+        "resizable": true,
+        "fullscreen": false,
+        "center": true,
+        "backgroundThrottling": "disabled"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost asset: http://asset.localhost https://asset.localhost http://127.0.0.1:*; script-src 'self'; object-src 'none'; frame-src 'none'",
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$APPLOCALDATA/relay.json"]
+      },
+      "capabilities": [
+        "default",
+        "tray-panel",
+        {
+          "identifier": "aork-relay",
+          "windows": ["main"],
+          "permissions": ["core:window:allow-hide"]
+        }
+      ]
+    }
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false
+  },
+  "plugins": {
+    "deep-link": null,
+    "updater": null
+  }
+}

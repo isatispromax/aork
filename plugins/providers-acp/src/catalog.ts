@@ -76,11 +76,22 @@ const versionLine = /^v?(\S+)\s*$/;
 const claudeEnvironment: AdapterSpec['environment'] = { CLAUDE_AGENT_ACP_PROTOCOL: 'v1', NO_BROWSER: '1' };
 
 /** What an authentication method adds to the Adapter's fixed launch environment values. */
-type PlanAddition = { readonly stateDirectoryNames?: readonly string[]; readonly homeChildDirectory?: string; readonly credentialName?: string };
+type PlanAddition = {
+  readonly stateDirectoryNames?: readonly string[];
+  readonly homeChildDirectory?: string;
+  readonly credentialName?: string;
+  readonly parameterValues?: ProviderLaunchEnvironmentPlan['parameterValues'];
+};
 
 /** A complete launch environment plan; a method without a state directory still declares none. */
 function plan(environment: AdapterSpec['environment'], addition: PlanAddition = {}): ProviderLaunchEnvironmentPlan {
-  return { fixed: { ...environment }, ...(addition.stateDirectoryNames ? { stateDirectoryNames: [...addition.stateDirectoryNames] } : { stateDirectoryNames: [] }), ...(addition.homeChildDirectory ? { homeChildDirectory: addition.homeChildDirectory } : {}), ...(addition.credentialName ? { credentialName: addition.credentialName } : {}) };
+  return {
+    fixed: { ...environment },
+    stateDirectoryNames: [...(addition.stateDirectoryNames ?? [])],
+    ...(addition.homeChildDirectory ? { homeChildDirectory: addition.homeChildDirectory } : {}),
+    ...(addition.credentialName ? { credentialName: addition.credentialName } : {}),
+    ...(addition.parameterValues ? { parameterValues: addition.parameterValues } : {}),
+  };
 }
 
 const claude: AdapterSpec = {
@@ -181,6 +192,7 @@ interface CliSpec {
   readonly dataDirectory?: DataDirectory;
   /** The environment variable that carries a manually stored credential, when the CLI documents one. */
   readonly credentialName?: string;
+  readonly credentialParameters?: ProviderLaunchEnvironmentPlan['parameterValues'];
   /** How the CLI gets its credentials, for the maintainer reading the description. */
   readonly note: string;
 }
@@ -199,12 +211,15 @@ function cli(spec: CliSpec): CommandAdapterSpec {
     description: `以 ACP 模式（${[spec.command, ...spec.arguments].join(' ')}）运行服务器上的 ${spec.label}。${spec.note}`,
     authentication: [...spec.authentication], defaultAuthentication: spec.authentication[0],
     install: { kind: 'command', command: spec.command },
-    login: spec.login.map(entry => ({ authentication: entry.authentication, command: [...entry.command] })),
+    login: spec.login.map(entry => ({ ...entry, command: [...entry.command] })),
     // The ACP arguments never join the version probe: they start the server instead of answering.
     version: { arguments: ['--version'], pattern: printedVersion },
     environment: {},
     launchEnvironment: {
-      ...(supports('api-key') ? { 'api-key': plan({}, spec.credentialName ? { credentialName: spec.credentialName } : {}) } : {}),
+      ...(supports('api-key') ? { 'api-key': plan({}, {
+        ...(spec.credentialName ? { credentialName: spec.credentialName } : {}),
+        ...(spec.credentialParameters ? { parameterValues: spec.credentialParameters } : {}),
+      }) } : {}),
       ...(supports('native-oauth') ? { 'native-oauth': plan({}, { stateDirectoryNames: [stateDirectory!] }) } : {}),
       ...(supports('host-login') ? { 'host-login': plan({}) } : {}),
     },
@@ -215,6 +230,9 @@ function cli(spec: CliSpec): CommandAdapterSpec {
     missingMessage: `${spec.label} 未安装；请在服务器上安装 ${spec.command} 命令（${manualInstall}）`,
   };
 }
+
+const codeBuddyDataDirectory = process.platform === 'darwin' ? 'Library/Application Support/CodeBuddyExtension'
+  : process.platform === 'win32' ? 'AppData/Local/CodeBuddyExtension' : '.local/share/CodeBuddyExtension';
 
 /** The CLIs that are their own ACP program, each started with the arguments its own documentation names for
  * ACP. A login is only observed where the CLI keeps it in files this Plugin may see the names of. */
@@ -229,15 +247,18 @@ const CLIS: readonly CliSpec[] = [
     note: '使用服务器账号已缓存的 Google 登录（先运行一次交互式 agy，或 agy acp --login），也可保存 Gemini API Key。',
   },
   {
-    // workbuddy.ai/docs/cli/acp: WorkBuddy Code CLI is the same program. Its one global login is the
-    // credential file cc-switch reads and writes under the account's data directory.
+    // WorkBuddy Code CLI is the same program. It shares the CodeBuddy Extension account login.
     id: 'codebuddy', label: 'CodeBuddy', command: 'codebuddy', arguments: ['--acp'],
     install: { package: '@tencent-ai/codebuddy-code' },
     authentication: ['host-login', 'api-key'],
-    // The CLI has no login subcommand; its first start opens the login screen.
-    login: [{ authentication: 'host-login', command: ['codebuddy'] }],
-    loginState: { kind: 'files', directory: 'CodeBuddyExtension/Data/Public/auth', files: ['Tencent-Cloud.coding-copilot.info'] },
-    dataDirectory: { home: '.codebuddy' }, credentialName: 'CODEBUDDY_API_KEY',
+    // The first start opens the login screen. An existing account can be renewed through the TUI's documented /login command.
+    login: [{ authentication: 'host-login', command: ['codebuddy'], reauthenticate: '/login' }],
+    loginState: { kind: 'files', directory: 'Data/Public/auth', files: ['Tencent-Cloud.coding-copilot.info'] },
+    dataDirectory: { home: codeBuddyDataDirectory }, credentialName: 'CODEBUDDY_API_KEY',
+    credentialParameters: {
+      CODEBUDDY_BASE_URL: { parameter: 'baseUrl', value: 'parameter' },
+      CODEBUDDY_CONFIG_DIR: { parameter: 'baseUrl', value: 'state-directory' },
+    },
     note: '使用服务器账号的登录（在服务器上运行 codebuddy 完成登录），也可保存 API Key；WorkBuddy Code CLI 使用同一个命令。',
   },
   {

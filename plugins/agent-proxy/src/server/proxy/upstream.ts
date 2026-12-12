@@ -353,7 +353,7 @@ function isAbort(error: unknown): boolean {
 // 走代理（http_client.rs get_for_url 的分发语义），回环目标一律直连。
 // ---------------------------------------------------------------------------
 
-/** 代理路径下的重定向跟随上限（直连路径交给 fetch 的 redirect:'follow'）。 */
+/** 代理路径的重定向上限，直连沿用 fetch 的 20 次上限。 */
 const UPSTREAM_REDIRECT_LIMIT = 5;
 
 /** UpstreamResponse → 标准 Response（204/304 不允许带体）。 */
@@ -379,8 +379,8 @@ async function dispatchOnce(upstreamProxyUrl: string, url: string, init: { metho
 }
 
 /**
- * 插件出站请求的统一入口：未配置代理或目标为回环地址 → plain fetch（redirect 语义不变）；
- * 否则经 UpstreamDispatcher 分发并手动跟随 GET 重定向（代理隧道不自动跟随）。
+ * 插件出站请求的统一入口：未配置代理或目标为回环地址时用 fetch，其余使用 UpstreamDispatcher。
+ * 跨源重定向不携带请求头，因为供应商的自定义请求头也可能包含凭据。
  * 错误统一为 fetch 形态的异常，调用方按原有错误路径处理。
  */
 export async function fetchViaUpstream(
@@ -389,25 +389,26 @@ export async function fetchViaUpstream(
   init: { method?: string; headers?: Record<string, string>; redirect?: 'follow' | 'manual'; signal?: AbortSignal } = {},
 ): Promise<Response> {
   const method = init.method ?? 'GET';
-  const headers = Object.fromEntries(Object.entries(new Headers(init.headers ?? {})).map(([name, value]) => [name, Array.isArray(value) ? value.join(', ') : value]));
+  let headers = Object.fromEntries(new Headers(init.headers));
   const follow = (init.redirect ?? 'follow') === 'follow';
-  if (!upstreamProxyUrl || !upstreamProxyUrl.trim() || isLoopbackUrl(url)) {
-    return fetch(url, {
-      method,
-      headers,
-      redirect: follow ? 'follow' : 'manual',
-      ...(init.signal !== undefined ? { signal: init.signal } : {}),
-    });
-  }
-  let target = url;
+  const proxy = upstreamProxyUrl?.trim();
+  const maxRedirects = proxy && !isLoopbackUrl(url) ? UPSTREAM_REDIRECT_LIMIT : 20;
+  let target = new URL(url);
   for (let redirects = 0; ; redirects++) {
-    const response = await dispatchOnce(upstreamProxyUrl, target, { method, headers, signal: init.signal });
-    const location = follow && redirects < UPSTREAM_REDIRECT_LIMIT && (response.status === 301 || response.status === 302 || response.status === 303 || response.status === 307 || response.status === 308)
+    if ((target.protocol !== 'http:' && target.protocol !== 'https:') || target.username || target.password) {
+      throw new TypeError('Invalid upstream URL');
+    }
+    const response = proxy && !isLoopbackUrl(target.href)
+      ? await dispatchOnce(proxy, target.href, { method, headers, signal: init.signal })
+      : await fetch(target, { method, headers, redirect: 'manual', ...(init.signal !== undefined ? { signal: init.signal } : {}) });
+    const location = follow && redirects < maxRedirects && (response.status === 301 || response.status === 302 || response.status === 303 || response.status === 307 || response.status === 308)
       ? response.headers.get('location')
       : null;
     if (!location) return response;
     void response.body?.cancel().catch(() => undefined);
-    target = new URL(location, target).toString();
+    const next = new URL(location, target);
+    if (next.origin !== target.origin) headers = {};
+    target = next;
   }
 }
 

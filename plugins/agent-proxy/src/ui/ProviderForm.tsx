@@ -40,6 +40,7 @@ import {
 import { normalizeTomlText } from '../shared/codex/textNormalization.js';
 import { extractProviderBaseUrl } from '../shared/codex/toml.js';
 import { buildLocalProxyRequestOverrides, formatRequestOverrideObject, parseHeaderOverrideJson } from '../shared/requestOverrides.js';
+import { claudeModelFetchApiFormat } from '../shared/modelFetchFormat.js';
 import { resolveModelMetadata } from '../shared/modelMetadata.js';
 import type { ModelsDevResponse } from '../shared/modelsDev.js';
 import { codexPresetModelSources } from '../shared/presets/presetModelMetadata.js';
@@ -892,7 +893,7 @@ export function ProviderForm({ agent, runtime, credentials = [], initialData, mo
   const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
   const [isFetchingModels, setIsFetchingModels] = useState(false);
   const modelsDevRef = useRef<ModelsDevResponse | undefined>(undefined);
-  // 拉取请求序号：请求身份（地址 / 完整 URL 开关 / Key / 自定义 UA / Header 覆盖）一变
+  // 拉取请求序号：请求身份（地址 / 接口格式 / Key / 自定义 UA / Header 覆盖）一变
   // 即自增，清空旧列表并作废在途响应——/models 结果可能按 Key 的模型授权或请求头身份
   // 返回，换号/换 Header 后残留旧列表会误导选择（cc CodexFormFields:506-529 同款）。
   const fetchModelsSeqRef = useRef(0);
@@ -900,40 +901,16 @@ export function ProviderForm({ agent, runtime, credentials = [], initialData, mo
     fetchModelsSeqRef.current += 1;
     setFetchedModels(previous => (previous.length === 0 ? previous : []));
     setIsFetchingModels(false);
-  }, [currentBaseUrl, meta.isFullUrl, currentApiKey, selectedCredentialRef, meta.customUserAgent, meta.localProxyHeadersOverride]);
+  }, [currentBaseUrl, meta.isFullUrl, meta.apiFormat, meta.apiKeyField, currentApiKey, selectedCredentialRef, meta.customUserAgent, meta.localProxyHeadersOverride]);
 
   /** 编辑态且 Key 框未改动：走 providerId 路径（服务端按凭据引用解密），用户填了
    * 新 Key 才走明文参数路径（表单里的 PROXY_MANAGED 是占位符，拿去请求必失败）。 */
   const savedKeyUsable = isEditMode && hasSavedApiKey && !apiKeyTouched && !selectedCredentialRef && initialData?.id !== undefined;
 
-  /** 按缺失项弹三种提示之一（cc model-fetch.ts showFetchModelsError 的前端预检段）。 */
-  const precheckFetchModels = useCallback((): boolean => {
-    if (selectedCredentialRef) {
-      toast.error('请先保存所选凭据，再拉取模型。');
-      return false;
-    }
-    const hasBaseUrl = currentBaseUrl.trim() !== '';
-    const hasKey = currentApiKey.trim() !== '' || savedKeyUsable;
-    if (!hasBaseUrl && !hasKey) {
-      toast.error('请先填写 API 端点和 API Key');
-      return false;
-    }
-    if (!hasKey) {
-      toast.error('请先填写 API Key');
-      return false;
-    }
-    if (!hasBaseUrl) {
-      toast.error('请先填写 API 端点');
-      return false;
-    }
-    return true;
-  }, [currentBaseUrl, currentApiKey, selectedCredentialRef, savedKeyUsable]);
-
-  /** 拉取模型的接口格式（cc claudeModelFetchApiFormat + Gemini 固定原生协议 #8546：
-   * 只有 Gemini Native / Gemini 走 google-generative-ai，其余保持 Bearer）。 */
+  /** Gemini 固定使用原生协议，Claude 随表单当前 API 格式及 Key 字段选择鉴权。 */
   const fetchApiFormat = useCallback((): string | undefined => {
     if (agent === 'gemini') return 'google-generative-ai';
-    if (agent === 'claude' && metaRef.current.apiFormat === 'gemini_native') return 'google-generative-ai';
+    if (agent === 'claude') return claudeModelFetchApiFormat(metaRef.current.apiFormat, metaRef.current.apiKeyField) ?? 'openai_chat';
     return undefined;
   }, [agent]);
 
@@ -956,6 +933,11 @@ export function ProviderForm({ agent, runtime, credentials = [], initialData, mo
   /** 错误分类映射（cc model-fetch.ts:171-203）：401/403/API_KEY_INVALID → Key 无效；
    * 候选全败 / 404 / 405 → 端点未找到；超时、解析失败各一句；兜底不带原始错误拼接。 */
   const showFetchModelsError = useCallback((error: unknown): void => {
+    const code = error instanceof Error && 'code' in error ? error.code : undefined;
+    if (code === 'CREDENTIAL_UNREADABLE') {
+      toast.error('无法读取所选 API 凭据，请重新选择或填写新 API Key');
+      return;
+    }
     const message = error instanceof Error ? error.message : String(error);
     if (/HTTP 401|HTTP 403|API_KEY_INVALID/.test(message)) {
       toast.error('API Key 无效或无权限');
@@ -969,6 +951,10 @@ export function ProviderForm({ agent, runtime, credentials = [], initialData, mo
       toast.error('请求超时，请检查网络连接');
       return;
     }
+    if (code === 'MODEL_FETCH_NETWORK_FAILED') {
+      toast.error('模型列表网络请求失败，请检查请求地址和网络连接');
+      return;
+    }
     if (message.includes('解析失败') || message.includes('Failed to parse')) {
       toast.error('该供应商不支持获取模型列表');
       return;
@@ -977,34 +963,34 @@ export function ProviderForm({ agent, runtime, credentials = [], initialData, mo
   }, []);
 
   const handleFetchModels = useCallback(() => {
-    if (!precheckFetchModels()) return;
     const baseUrl = currentBaseUrl.trim();
-    const modelsUrl = matchedPresetModelsUrl(baseUrl);
     // Header 覆盖随请求发送（cc modelFetchRequestHeaders：解析失败静默回退不带覆盖）
     const requestHeaders = parseHeaderOverrideJson(metaRef.current.localProxyHeadersOverride).headers;
+    const draftApiKey = currentApiKey.trim() === PROXY_AUTH_PLACEHOLDER ? '' : currentApiKey.trim();
+    const hasCredential = Boolean(draftApiKey || selectedCredentialRef || savedKeyUsable || Object.keys(requestHeaders ?? {}).length);
+    if (!baseUrl || !hasCredential) {
+      toast.error(!baseUrl && !hasCredential ? '请先填写 API 端点和 API Key' : !baseUrl ? '请先填写 API 端点' : '请先填写 API Key');
+      return;
+    }
+    const modelsUrl = matchedPresetModelsUrl(baseUrl);
+    const customUserAgent = metaRef.current.customUserAgent.trim();
+    const apiFormat = fetchApiFormat();
     setIsFetchingModels(true);
-    const payload = savedKeyUsable
-      ? {
-          agent,
-          providerId: initialData!.id,
-          baseUrl,
-          ...(modelsUrl !== undefined ? { modelsUrl } : {}),
-          ...(metaRef.current.customUserAgent.trim() ? { customUserAgent: metaRef.current.customUserAgent.trim() } : {}),
-          ...(requestHeaders !== undefined ? { requestHeaders } : {}),
-        }
-      : {
-          agent,
-          baseUrl,
-          apiKey: currentApiKey,
-          isFullUrl: metaRef.current.isFullUrl,
-          ...(modelsUrl !== undefined ? { modelsUrl } : {}),
-          ...(metaRef.current.customUserAgent.trim() ? { customUserAgent: metaRef.current.customUserAgent.trim() } : {}),
-          ...(fetchApiFormat() !== undefined ? { apiFormat: fetchApiFormat() } : {}),
-          ...(requestHeaders !== undefined ? { requestHeaders } : {}),
-        };
+    const payload = {
+      agent,
+      baseUrl,
+      isFullUrl: metaRef.current.isFullUrl,
+      ...(apiFormat ? { apiFormat } : {}),
+      ...(modelsUrl ? { modelsUrl } : {}),
+      ...(customUserAgent ? { customUserAgent } : {}),
+      ...(requestHeaders ? { requestHeaders } : {}),
+      ...(savedKeyUsable ? { providerId: initialData!.id } : {
+        ...(selectedCredentialRef ? { credentialRef: selectedCredentialRef } : { apiKey: draftApiKey }),
+      }),
+    };
     const fetchSeq = ++fetchModelsSeqRef.current;
     runtime
-      .command<FetchedModel[]>(AGENT_PROXY.commands.fetchModels, payload, `agentProxy.fetchModels:${agent}:${baseUrl}`)
+      .command<FetchedModel[]>(AGENT_PROXY.commands.fetchModels, payload, crypto.randomUUID())
       .then(models => {
         // 请求身份已变：作废这次在途响应（cc runModelFetch 序号校验同款）
         if (fetchSeq !== fetchModelsSeqRef.current) return;
@@ -1021,13 +1007,12 @@ export function ProviderForm({ agent, runtime, credentials = [], initialData, mo
       })
       .catch(error => {
         if (fetchSeq !== fetchModelsSeqRef.current) return;
-        console.warn('[ModelFetch] Failed:', error);
         showFetchModelsError(error);
       })
       .finally(() => {
         if (fetchSeq === fetchModelsSeqRef.current) setIsFetchingModels(false);
       });
-  }, [agent, runtime, currentBaseUrl, currentApiKey, savedKeyUsable, initialData, precheckFetchModels, matchedPresetModelsUrl, fetchApiFormat, showFetchModelsError]);
+  }, [agent, runtime, currentBaseUrl, currentApiKey, selectedCredentialRef, savedKeyUsable, initialData, matchedPresetModelsUrl, fetchApiFormat, showFetchModelsError]);
 
   // ── 模型参数自动补全（cc useModelMetadataFill：同地址预设 → models.dev 同厂商 → 原厂；
   // 只补空着的字段，补了才提示核对；填充目标是目录里模型名相同的那一行，与 cc 的

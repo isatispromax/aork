@@ -1005,6 +1005,7 @@ export function registerAgentProxyProbeCommands(context: ServerPluginContext, st
     providerId: z.string().min(1).max(200).optional(),
     baseUrl: z.string().max(2048).optional(),
     apiKey: z.string().max(16000).optional(),
+    credentialRef: z.uuid().nullable().optional(),
     isFullUrl: z.boolean().optional(),
     modelsUrl: z.string().max(2048).optional(),
     customUserAgent: z.string().max(512).optional(),
@@ -1016,7 +1017,13 @@ export function registerAgentProxyProbeCommands(context: ServerPluginContext, st
     withMetadata: z.boolean().optional(),
   }).strict();
   context.command(AGENT_PROXY.commands.fetchModels, { access: 'authenticated', async execute(payload) {
-    const input = modelFetchPayloadSchema.parse(payload);
+    const parsed = modelFetchPayloadSchema.safeParse(payload);
+    if (!parsed.success) throw new AorkError('MODEL_FETCH_INVALID_INPUT', '模型列表请求参数无效', 400);
+    const input = parsed.data;
+    const credentialRef = input.credentialRef ?? undefined;
+    if (credentialRef !== undefined && (input.providerId !== undefined || input.apiKey !== undefined)) {
+      throw new AorkError('MODEL_FETCH_INVALID_INPUT', '所选凭据不能与已保存的供应商或新 API Key 同时用于模型列表请求', 400);
+    }
     const customUserAgent = input.customUserAgent ?? input.userAgent;
     // Gemini 只说原生协议（v1beta + x-goog-api-key，cc-switch GeminiFormFields.tsx:99-107
     // #8546）：载荷没带 apiFormat 时固定补 google-generative-ai，缺省的 Bearer +
@@ -1028,6 +1035,7 @@ export function registerAgentProxyProbeCommands(context: ServerPluginContext, st
       const upstreamProxyUrl = store.proxySettings().upstreamProxyUrl;
       const models = await fetchModelsForProvider(input.agent, row.provider, store.credentials, {
         ...(input.baseUrl !== undefined ? { baseUrlOverride: input.baseUrl } : {}),
+        ...(input.isFullUrl !== undefined ? { isFullUrl: input.isFullUrl } : {}),
         ...(input.modelsUrl !== undefined ? { modelsUrl: input.modelsUrl } : {}),
         ...(apiFormat !== undefined ? { apiFormat } : {}),
         ...(customUserAgent !== undefined ? { customUserAgent } : {}),
@@ -1041,10 +1049,11 @@ export function registerAgentProxyProbeCommands(context: ServerPluginContext, st
     if (input.baseUrl === undefined || !input.baseUrl.trim()) {
       throw new AorkError('MODEL_FETCH_INVALID_INPUT', '请指定供应商或直接给出 Base URL', 400);
     }
+    const apiKey = credentialRef === undefined ? input.apiKey : store.credentials.resolveKey(credentialRef, input.agent);
     const upstreamProxyUrl = store.proxySettings().upstreamProxyUrl;
     const models = await fetchModels({
       baseUrl: input.baseUrl,
-      ...(input.apiKey !== undefined ? { apiKey: input.apiKey } : {}),
+      ...(apiKey !== undefined ? { apiKey } : {}),
       ...(input.isFullUrl !== undefined ? { isFullUrl: input.isFullUrl } : {}),
       ...(input.modelsUrl !== undefined ? { modelsUrl: input.modelsUrl } : {}),
       ...(customUserAgent !== undefined ? { customUserAgent } : {}),

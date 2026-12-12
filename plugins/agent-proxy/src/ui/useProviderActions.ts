@@ -15,7 +15,7 @@ import type { AgentId } from '../contracts.js';
 import { AGENT_PROXY, PROXY_AUTH_PLACEHOLDER, upstreamFormatFor } from '../contracts.js';
 import type { Provider } from '../shared/types.js';
 import { deepClone } from '../shared/deepClone.js';
-import { getRoutingReason, supportsOfficialProxyTakeover } from '../shared/providerCapabilities.js';
+import { getRoutingReason, isOfficialDirectOnly } from '../shared/providerCapabilities.js';
 import { toast } from './shared.js';
 
 /** runtime.command 的失败一般是 Error；兼容字符串 reject（与服务端错误透传对齐）。 */
@@ -168,11 +168,8 @@ export function useProviderActions(agent: AgentId, runtime: UiRuntime, options?:
         toast.warning(`此供应商${proxyRequiredReason}，需要路由服务才能正常使用，请先启动路由`);
       }
 
-      // Codex 官方账号卡可复用客户端原生登录经本地路由；其他应用的官方供应商在路由下被拦。
-      const officialSupportsTakeover = supportsOfficialProxyTakeover(agent, provider);
-      if (routingReady && provider.category === 'official' && !officialSupportsTakeover) {
-        // cc-switch zh.json:421 officialBlockedByProxy 原文；持续 6000ms。
-        toast.error('本地路由模式下不能切换到官方供应商，使用路由访问官方 API 可能导致账号被封禁', { duration: 6000 });
+      if (switchOptions?.routeTarget && isOfficialDirectOnly(agent, provider)) {
+        toast.error('官方账号使用 Agent 自带的直连。请选择配置了请求地址的路由供应商。');
         return;
       }
 

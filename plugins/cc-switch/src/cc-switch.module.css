@@ -1,0 +1,59 @@
+.root {
+  min-width: 0;
+}
+
+.source {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.sourceActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.sourceHint, .sourceStatus {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.frame {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: max(540px, calc(100dvh - 128px));
+  border: 1px solid var(--aork-border);
+  border-radius: 10px;
+  background: var(--aork-surface);
+}
+
+.notice {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  padding: 18px 0;
+}
+
+.status {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.retry {
+  border: 1px solid var(--aork-border);
+  border-radius: 6px;
+  padding: 6px 12px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.retry:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

@@ -135,6 +135,25 @@ describe('resolveLaunchOverridesForBinding (shared/launchOverrides.ts)', () => {
     }
   });
 
+  it('requires a supplier credential for a supplier-specific direct connection', () => {
+    expect(() => resolveLaunchOverridesForBinding({
+      agent: 'claude',
+      authentication: 'api-key',
+      binding: { mode: 'provider', provider: claudeProvider() },
+      bindingId: 'abc',
+    })).toThrow(expect.objectContaining({ code: 'CREDENTIAL_UNREADABLE' }));
+  });
+
+  it('requires a supplier endpoint before injecting its credential into a direct connection', () => {
+    expect(() => resolveLaunchOverridesForBinding({
+      agent: 'claude',
+      authentication: 'api-key',
+      binding: { mode: 'provider', provider: claudeProvider({ settingsConfig: {} }) },
+      bindingId: 'abc',
+      apiKey: 'supplier-key',
+    })).toThrow(expect.objectContaining({ code: 'LAUNCH_OVERRIDE_INVALID' }));
+  });
+
   it('provider binding without a provider record fails closed as LAUNCH_OVERRIDE_INVALID', () => {
     try {
       resolveLaunchOverridesForBinding({ agent: 'codex', authentication: 'api-key', binding: { mode: 'provider' }, bindingId: 'abc', apiKey: 'sk-live' });
@@ -147,7 +166,8 @@ describe('resolveLaunchOverridesForBinding (shared/launchOverrides.ts)', () => {
   it('codex route injection targets the codex namespace with the OpenAI placeholder pair', async () => {
     const workspaceId = '11111111-1111-4111-8111-111111111111';
     const bindingId = await bindingIdFor(workspaceId, 'codex');
-    const overrides = resolveLaunchOverridesForBinding({ agent: 'codex', authentication: 'api-key', binding: { mode: 'route' }, bindingId, listenPort: 41234 });
+    const provider = claudeProvider({ settingsConfig: { env: { OPENAI_BASE_URL: 'https://supplier.example' } } });
+    const overrides = resolveLaunchOverridesForBinding({ agent: 'codex', authentication: 'api-key', binding: { mode: 'route', provider }, bindingId, listenPort: 41234 });
     expect(overrides.OPENAI_BASE_URL).toBe(proxyRouteUrl(41234, bindingId, 'codex'));
     expect(overrides.OPENAI_API_KEY).toBe('PROXY_MANAGED');
   });

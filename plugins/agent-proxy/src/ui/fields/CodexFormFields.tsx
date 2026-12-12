@@ -226,12 +226,20 @@ function GptContextWindowHint({ modelId, contextWindow }: { modelId: string | un
 
 /** 从拉取列表勾选增删（cc FetchedModelPicker 裁剪）：勾选状态就是「在不在列表里」，
  * 已配置的模型都勾着，取消勾选即移除；点「应用」才把增删交给调用方。无数据时按钮
- * 就是「获取模型列表」。 */
+ * 就是「获取模型列表」，成功后自动展开；在弹层中刷新时保留当前勾选。 */
 function FetchedModelPicker({ models, configuredModelIds, onApply, onFetch, isFetching }: { models: FetchedModel[]; configuredModelIds: string[]; onApply: (selection: { add: string[]; remove: string[] }) => void; onFetch: () => void; isFetching: boolean }): ReactNode {
   const [open, setOpen] = useState(false);
+  const [awaitingModels, setAwaitingModels] = useState<FetchedModel[] | null>(null);
   const rootRef = useRef<HTMLDetailsElement>(null);
   // 打开时按当时的列表重新起草勾选（弹窗内容只在打开时挂载，同 cc）
   const [draft, setDraft] = useState<string[]>([]);
+  useEffect(() => {
+    if (awaitingModels === null || isFetching) return;
+    setAwaitingModels(null);
+    // 预检失败、请求失败和返回空列表都不展开。
+    if (models !== awaitingModels && models.length > 0) setOpen(true);
+  }, [awaitingModels, isFetching, models]);
+
   useEffect(() => {
     if (!open) return;
     setDraft([...configuredModelIds]);
@@ -275,11 +283,17 @@ function FetchedModelPicker({ models, configuredModelIds, onApply, onFetch, isFe
       <summary
         role="button"
         aria-expanded={open}
+        aria-disabled={isFetching}
         className={joinClasses(styles.buttonNeutral, styles.buttonCompact, styles.catalogPickerTrigger)}
         onClick={event => {
           event.preventDefault();
-          if (hasModels) setOpen(previous => !previous);
-          else if (!isFetching) onFetch();
+          if (isFetching) return;
+          if (open || hasModels) {
+            setOpen(previous => !previous);
+          } else {
+            setAwaitingModels(models);
+            onFetch();
+          }
         }}
       >
         {isFetching ? (
@@ -298,7 +312,7 @@ function FetchedModelPicker({ models, configuredModelIds, onApply, onFetch, isFe
         {isFetching ? PROXY_UI_TEXT.form.fetchModels : hasModels ? TEXT.modelPickerTitle : PROXY_UI_TEXT.form.fetchModels}
       </summary>
       {open && (
-        <div className={joinClasses(styles.menuContent, styles.fetchedPickerPanel)} onClick={event => event.stopPropagation()}>
+        <div role="group" aria-label={TEXT.modelPickerTitle} className={joinClasses(styles.menuContent, styles.fetchedPickerPanel)} onClick={event => event.stopPropagation()}>
           <p className={styles.fieldHint}>{TEXT.modelPickerLead}</p>
           <div className={styles.fetchedPickerList}>
             {list.map(id => (
@@ -309,6 +323,9 @@ function FetchedModelPicker({ models, configuredModelIds, onApply, onFetch, isFe
             ))}
           </div>
           <div className={styles.fetchedPickerActions}>
+            <button type="button" className={joinClasses(styles.buttonNeutral, styles.buttonCompact)} disabled={isFetching} onClick={onFetch}>
+              {isFetching ? '正在刷新模型列表…' : '刷新模型列表'}
+            </button>
             <button type="button" className={joinClasses(styles.buttonPrimary, styles.buttonCompact)} onClick={apply}>
               {TEXT.modelPickerApply}
             </button>

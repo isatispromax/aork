@@ -105,9 +105,9 @@ test('profile validation rejects arbitrary commands and broken references; editi
   expect((await command(f, 'agents.editProfile', { ...input, id: created.result.id, expectedRevision: 1 })).status).toBe(409);
   const missing = await (await command(f, 'agents.createProfile', { ...input, name: 'Missing binary', providerId: 'missing.acp' })).json();
   expect((await (await query(f)).json()).profiles.find((row: { profile: { id: string } }) => row.profile.id === missing.result.id)).toMatchObject({ availability: 'unavailable', reason: 'binary-missing' });
-  const native = await (await command(f, 'agents.createProfile', { ...input, name: 'Native login pending', authentication: 'native-oauth' })).json();
+  const native = await (await command(f, 'agents.createProfile', { ...input, name: 'Native login status unknown', authentication: 'native-oauth' })).json();
   const { stat } = await import('node:fs/promises'); expect((await stat(native.result.stateDirectory)).mode & 0o077).toBe(0);
-  expect((await (await query(f)).json()).profiles.find((row: { profile: { id: string } }) => row.profile.id === native.result.id)).toMatchObject({ availability: 'unavailable', credentialStatus: 'native-directory-only', reason: 'native-authentication-required' });
+  expect((await (await query(f)).json()).profiles.find((row: { profile: { id: string } }) => row.profile.id === native.result.id)).toMatchObject({ availability: 'available', credentialStatus: 'native-login-unknown', reason: null });
 });
 
 test('server-only master key configuration is absent from bootstrap and maintenance diagnostics', async () => {

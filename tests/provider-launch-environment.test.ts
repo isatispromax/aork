@@ -7,6 +7,7 @@ import { startHost, maintainProfile } from '../apps/server/src/host.js';
 import type { Bootstrap } from '@aork/sdk';
 import { HOST_LAUNCH_ENVIRONMENT_NAMES, PROVIDER_LAUNCH_ENVIRONMENT_NAMES } from '@aork/contracts/agent';
 import { waitUntil } from './fixtures/wait-until.js';
+import { startFakeUpstream } from './fixtures/agent-proxy-engine.js';
 /** A managed child sees the Provider's names and the fixed host allowlist (the server account's
  * PATH, home, proxies and locale), never anything else of the Host environment. */
 const launchEnvironmentNames: readonly string[] = [...HOST_LAUNCH_ENVIRONMENT_NAMES, ...PROVIDER_LAUNCH_ENVIRONMENT_NAMES, '__CF_USER_TEXT_ENCODING'];
@@ -25,12 +26,12 @@ if (process.argv[2] === '--version') { console.log('1.2.0'); process.exit(0); }
 const lines = createInterface({ input: process.stdin });
 for await (const line of lines) { const request = JSON.parse(line); let result;
 if (request.method === 'initialize') result = { protocolVersion: 1, agentCapabilities: { loadSession: false }, agentInfo: { name: 'controlled-launch', version: '1.2.0' }, authMethods: [] };
-else if (request.method === 'session/new') { writeFileSync('launch-evidence.json', JSON.stringify({ cwd: process.cwd(), environment: Object.keys(process.env).sort(), home: process.env.HOME ?? null, configDir: process.env.CLAUDE_CONFIG_DIR ?? null, protocol: process.env.CLAUDE_AGENT_ACP_PROTOCOL ?? null, apiKeyDigest: process.env.ANTHROPIC_API_KEY === undefined ? null : createHash('sha256').update(process.env.ANTHROPIC_API_KEY).digest('hex') })); result = { sessionId: 'native-launch-controlled' }; }
+else if (request.method === 'session/new') { writeFileSync('launch-evidence.json', JSON.stringify({ cwd: process.cwd(), environment: Object.keys(process.env).sort(), home: process.env.HOME ?? null, configDir: process.env.CLAUDE_CONFIG_DIR ?? null, protocol: process.env.CLAUDE_AGENT_ACP_PROTOCOL ?? null, nativeExecutable: process.env.CLAUDE_CODE_EXECUTABLE ?? null, apiKeyDigest: process.env.ANTHROPIC_API_KEY === undefined ? null : createHash('sha256').update(process.env.ANTHROPIC_API_KEY).digest('hex'), authTokenDigest: process.env.ANTHROPIC_AUTH_TOKEN === undefined ? null : createHash('sha256').update(process.env.ANTHROPIC_AUTH_TOKEN).digest('hex'), baseUrl: process.env.ANTHROPIC_BASE_URL ?? null })); result = { sessionId: 'native-launch-controlled' }; }
 else { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'unsupported' } }) + '\\n'); continue; }
 process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n'); }
 `;
 
-interface FixtureOptions { planName?: string }
+interface FixtureOptions { planName?: string; proxyAgent?: boolean; nativeExecutable?: boolean }
 async function launchFixture(options: FixtureOptions = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'aork-launch-')); cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const distributionDir = join(directory, 'distribution'); await cp('dist', distributionDir, { recursive: true });
@@ -41,11 +42,15 @@ async function launchFixture(options: FixtureOptions = {}) {
   await writeFile(join(provider, 'server.js'), `import { execFileSync } from 'node:child_process'; import { existsSync } from 'node:fs'; export function activate(context) {
     const registry = context.service('aork.agent.providers@1');
     const common = { version: '1.2.0', parameters: [], parseParameters(value) { if (Object.keys(value).length) throw new Error('invalid parameters'); return value; }, launch: { executable: process.execPath, arguments: [${JSON.stringify(executable)}], protocol: 'acp-stdio' }, detect() { return { status: 'available', version: execFileSync(process.execPath, [${JSON.stringify(executable)}, '--version'], { encoding: 'utf8', timeout: 1000 }).trim() }; } };
-    const disposeAuth = registry.register({ ...common, id: 'launch.auth', label: 'Launch Auth Agent', authentication: ['none', 'api-key', 'native-oauth'],
+    const disposeAuth = registry.register({ ...common, id: ${JSON.stringify(options.proxyAgent ? 'claude' : 'launch.auth')}, label: 'Launch Auth Agent', authentication: ['none', 'api-key', 'native-oauth'],
       launchEnvironment: { 'api-key': { fixed: { ${JSON.stringify(fixedName)}: 'v1' }, stateDirectoryNames: ['CLAUDE_CONFIG_DIR'], homeChildDirectory: 'home', credentialName: 'ANTHROPIC_API_KEY' }, 'native-oauth': { fixed: { ${JSON.stringify(fixedName)}: 'v1' }, stateDirectoryNames: ['CLAUDE_CONFIG_DIR'], homeChildDirectory: 'home' } },
       observeNativeLogin(input) { return existsSync(input.stateDirectory + '/login-metadata.json') ? 'observed' : 'absent'; } }, context.owner);
     const disposePlain = registry.register({ ...common, id: 'launch.plain', label: 'Plain Agent', authentication: ['none', 'api-key'] }, context.owner);
-    context.effect(() => () => { disposeAuth(); disposePlain(); });
+    const disposeNative = ${options.nativeExecutable ? `registry.register({ ...common, id: 'launch.native', label: 'Native Agent', authentication: ['host-login'],
+      launch: { ...common.launch, nativeExecutable: { name: 'CLAUDE_CODE_EXECUTABLE', path: ${JSON.stringify(executable)} } },
+      launchEnvironment: { 'host-login': { fixed: { HOME: ${JSON.stringify(join(directory, 'cc-home'))} }, stateDirectoryNames: [] } }
+    }, context.owner)` : 'undefined'};
+    context.effect(() => () => { disposeAuth(); disposePlain(); disposeNative?.(); });
   }`);
   const foreign = join(distributionDir, 'plugins/launch-foreign/0.1.0'); await mkdir(foreign, { recursive: true });
   await writeFile(join(foreign, 'aork.plugin.json'), JSON.stringify({ manifestVersion: 1, id: 'launch-foreign', version: '0.1.0', sdkRange: '^0.1.0', server: 'server.js', requires: ['aork.agent.launch-environment@1'], ui: { providers: [] } }));
@@ -61,6 +66,11 @@ async function launchFixture(options: FixtureOptions = {}) {
   const masterKeyFile = join(directory, 'master.key'); await writeFile(masterKeyFile, randomBytes(32), { mode: 0o600 });
   const profile = JSON.parse(await readFile('profiles/personal-server.json', 'utf8'));
   profile.plugins.push({ id: 'launch-test-agent', version: '0.1.0', enabled: true }, { id: 'launch-foreign', version: '0.1.0', enabled: true });
+  if (options.proxyAgent) {
+    for (const plugin of profile.plugins) {
+      if (plugin.id === 'providers-acp' || plugin.id === 'agent-applications') plugin.enabled = false;
+    }
+  }
   profile.plugins.find((plugin: { id: string }) => plugin.id === 'agent-profiles').config = { masterKeyFile };
   const options_ = { dataDir: join(directory, 'data'), distributionDir, port: 0, insecureLoopback: true };
   await maintainProfile({ ...options_, profile });
@@ -79,7 +89,7 @@ async function launchFixture(options: FixtureOptions = {}) {
     const created = await (await command('workspace.create', { workspace: { name: 'Notes', directory: workspaceDirectory } })).json();
     return created.result;
   }
-  async function makeProfile(providerId: string, authentication: 'none' | 'api-key' | 'native-oauth', credentialRef: string | null = null, versionRequirement = '^1.0.0') {
+  async function makeProfile(providerId: string, authentication: 'none' | 'api-key' | 'native-oauth' | 'host-login', credentialRef: string | null = null, versionRequirement = '^1.0.0') {
     const response = await command('agents.createProfile', { name: `Profile ${authentication}`, providerId, parameters: {}, versionRequirement, authentication, credentialRef });
     expect(response.status).toBe(200);
     return (await response.json()).result;
@@ -139,6 +149,118 @@ test('API-key Profile injects its credential only into the managed child environ
   const events = await (await fetch(`${f.host.url}/api/events?after=0&limit=200`, { headers: { Cookie: f.cookie } })).text();
   expect(events).not.toContain(secret);
   expect(await scanFor(f.options.dataDir, secret)).toEqual([]);
+});
+
+test('a native CLI selected by the Provider reaches only that Profile’s ACP adapter', async () => {
+  const f = await launchFixture({ nativeExecutable: true });
+  const profile = await f.makeProfile('launch.native', 'host-login');
+  const workspace = await f.workspace();
+  const session = await f.createSession(workspace.id, profile.id);
+  expect((await f.startRun(session.id)).status).toBe(200);
+  const execution = await f.runState(session.id, 'ready');
+  const evidence = JSON.parse(await readFile(join(workspace.directory, 'launch-evidence.json'), 'utf8'));
+  expect(evidence).toMatchObject({
+    home: join(f.directory, 'cc-home'),
+    nativeExecutable: join(f.directory, 'controlled-agent.mjs'),
+    apiKeyDigest: null,
+  });
+  expect(execution.environment.names).toContain('CLAUDE_CODE_EXECUTABLE');
+  expect(JSON.stringify(execution)).not.toContain('controlled-agent.mjs');
+});
+
+test('supplier direct and local routing use the connection credential while official direct uses its own credential', async () => {
+  const upstream = await startFakeUpstream((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ type: 'message', content: [{ type: 'text', text: 'pong' }] }));
+  });
+  cleanup.push(() => upstream.close());
+  const upstreamUrl = `http://127.0.0.1:${upstream.port}`;
+  const f = await launchFixture({ proxyAgent: true });
+  const supplierKey = `supplier-test-${crypto.randomUUID()}`;
+  const officialKey = `official-test-${crypto.randomUUID()}`;
+  const supplierRef = (await (await f.command('agents.storeCredential', { providerId: 'claude', label: 'Supplier', secret: supplierKey })).json()).result.id;
+  const officialRef = (await (await f.command('agents.storeCredential', { providerId: 'claude', label: 'Official', secret: officialKey })).json()).result.id;
+  const connectionLogin = await f.makeProfile('claude', 'api-key');
+  const officialLogin = await f.makeProfile('claude', 'api-key', officialRef);
+  expect((await f.overview()).profiles).toContainEqual(expect.objectContaining({
+    profile: expect.objectContaining({ id: connectionLogin.id, credentialRef: null }),
+    availability: 'available',
+    credentialStatus: 'connection-managed',
+  }));
+  const supplier = {
+    id: 'test-supplier',
+    name: 'Test supplier',
+    category: 'custom',
+    apiKeyRef: supplierRef,
+    meta: { apiKeyField: 'ANTHROPIC_AUTH_TOKEN' },
+    settingsConfig: { env: { ANTHROPIC_BASE_URL: upstreamUrl } },
+  };
+  expect((await f.command('agentProxy.saveProvider', { agent: 'claude', provider: supplier })).status).toBe(200);
+  const supplierWorkspace = await f.workspace();
+  const officialWorkspace = await f.workspace();
+  const routedWorkspace = await f.workspace();
+  expect((await f.command('agentProxy.setWorkspaceBinding', {
+    workspaceId: supplierWorkspace.id,
+    agent: 'claude',
+    mode: 'provider',
+    providerId: supplier.id,
+  })).status).toBe(200);
+  expect((await f.command('agentProxy.setWorkspaceBinding', {
+    workspaceId: routedWorkspace.id,
+    agent: 'claude',
+    mode: 'route',
+    providerId: supplier.id,
+  })).status).toBe(200);
+  await waitUntil(async () => await (await f.query('agentProxy.status')).json(), status => status.running);
+  const supplierSession = (await (await f.command('sessions.create', { workspaceId: supplierWorkspace.id, providerId: 'claude' })).json()).result;
+  const officialSession = await f.createSession(officialWorkspace.id, officialLogin.id);
+  const routedSession = (await (await f.command('sessions.create', { workspaceId: routedWorkspace.id, providerId: 'claude' })).json()).result;
+  expect(supplierSession.profile).toMatchObject({ authentication: 'api-key', credentialRef: null, origin: 'connection' });
+  expect(routedSession.profile.id).toBe(supplierSession.profile.id);
+
+  expect((await f.startRun(supplierSession.id)).status).toBe(200);
+  await f.runState(supplierSession.id, 'ready');
+  expect(JSON.parse(await readFile(join(supplierWorkspace.directory, 'launch-evidence.json'), 'utf8'))).toMatchObject({
+    baseUrl: upstreamUrl,
+    apiKeyDigest: null,
+    authTokenDigest: createHash('sha256').update(supplierKey).digest('hex'),
+  });
+
+  expect((await f.startRun(officialSession.id)).status).toBe(200);
+  await f.runState(officialSession.id, 'ready');
+  expect(JSON.parse(await readFile(join(officialWorkspace.directory, 'launch-evidence.json'), 'utf8'))).toMatchObject({
+    baseUrl: null,
+    apiKeyDigest: createHash('sha256').update(officialKey).digest('hex'),
+    authTokenDigest: null,
+  });
+
+  expect((await f.startRun(routedSession.id)).status).toBe(200);
+  await f.runState(routedSession.id, 'ready');
+  const localRoute = JSON.parse(await readFile(join(routedWorkspace.directory, 'launch-evidence.json'), 'utf8'));
+  expect(localRoute).toMatchObject({
+    baseUrl: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/b\//),
+    apiKeyDigest: null,
+    authTokenDigest: createHash('sha256').update('PROXY_MANAGED').digest('hex'),
+  });
+
+  expect((await f.command('agentProxy.switchProvider', { agent: 'claude', mode: 'route', providerId: supplier.id })).status).toBe(200);
+  const inheritedWorkspace = await f.workspace();
+  const inheritedSession = await f.createSession(inheritedWorkspace.id, connectionLogin.id);
+  expect((await f.startRun(inheritedSession.id)).status).toBe(200);
+  await f.runState(inheritedSession.id, 'ready');
+  const inheritedRoute = JSON.parse(await readFile(join(inheritedWorkspace.directory, 'launch-evidence.json'), 'utf8'));
+  expect(inheritedRoute.baseUrl).not.toBe(localRoute.baseUrl);
+
+  for (const { baseUrl } of [localRoute, inheritedRoute]) {
+    const response = await fetch(`${baseUrl}/v1/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'test-model', max_tokens: 16, messages: [{ role: 'user', content: 'ping' }] }),
+    });
+    expect(await response.json()).toMatchObject({ type: 'message', content: [{ text: 'pong' }] });
+    expect(response.status).toBe(200);
+  }
+  expect(upstream.requests.map(request => request.headers.authorization)).toEqual([`Bearer ${supplierKey}`, `Bearer ${supplierKey}`]);
 });
 
 test('native OAuth Profiles distinguish observed local login metadata from a merely protected directory', async () => {

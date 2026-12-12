@@ -7,7 +7,7 @@ import { Terminal } from '@xterm/xterm';
 import type { ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import type { InspectorTabContext } from '@aork/contracts/workbench';
+import type { InspectorTabContext, OfficialLoginTerminalContext } from '@aork/contracts/workbench';
 import type { ClientPluginContext, UiRuntime, ViewProps } from '@aork/sdk/client';
 import { decodeBase64, encodeBase64, InputQueue } from './input.js';
 import { TERMINAL_COMMANDS, TERMINAL_LIMITS, TERMINAL_OUTPUT_RESOURCE, TERMINAL_QUERIES, type TerminalInfo, type TerminalOutput, type TerminalShells, type TerminalState } from './protocol.js';
@@ -15,6 +15,7 @@ import { forgetCreated, markCreated, wasCreated } from './store.js';
 import styles from './terminal.module.css';
 
 type Tab = InspectorTabContext['tab'];
+type TerminalTabIdentity = Pick<Tab, 'id' | 'sessionId' | 'content' | 'signal'> & Partial<Pick<Tab, 'setTitle'>>;
 /** What the body knows of its terminal. */
 type Phase = 'creating' | 'connected' | 'exited' | 'missing' | 'failed' | 'unsupported';
 
@@ -25,6 +26,10 @@ const delay = (milliseconds: number): Promise<void> => new Promise(resolve => { 
 const clamp = (value: number, [least, most]: readonly [number, number]): number => Math.max(least, Math.min(most, value));
 /** The code of a refused request, where the runtime gave one. */
 const codeOf = (failure: unknown): string | undefined => failure instanceof Error && 'code' in failure && typeof failure.code === 'string' ? failure.code : undefined;
+async function closeTerminal(runtime: UiRuntime, terminalId: string): Promise<void> {
+  try { await runtime.command(TERMINAL_COMMANDS.close, { terminalId }, crypto.randomUUID()); }
+  catch { /* a terminated or unloaded Host has already ended its terminals */ }
+}
 function messageOf(failure: unknown): string {
   const code = codeOf(failure);
   if (code === 'TERMINAL_LIMIT') return `同时运行的终端已达上限（${TERMINAL_LIMITS.concurrent} 个）；请先关闭其他终端。`;
@@ -68,7 +73,7 @@ function useHash(): string {
 const inputs = new Map<string, InputQueue>();
 const endings = new Map<string, () => void>();
 /** Ties a terminal to its tab: the queue of what is typed, and ending it when the tab closes. */
-function watch(tab: Tab, runtime: UiRuntime): InputQueue {
+function watch(tab: TerminalTabIdentity, runtime: UiRuntime): InputQueue {
   const id = tab.content ?? tab.id;
   let input = inputs.get(id);
   if (!input) {
@@ -86,8 +91,7 @@ function watch(tab: Tab, runtime: UiRuntime): InputQueue {
       inputs.get(id)?.stop();
       inputs.delete(id);
       forgetCreated(tab.sessionId, id);
-      try { void runtime.command(TERMINAL_COMMANDS.close, { terminalId: id }, crypto.randomUUID()).catch(() => { /* already gone */ }); }
-      catch { /* the page itself is going away; the Host ends the terminal when it stops */ }
+      void closeTerminal(runtime, id);
     };
     endings.set(id, end);
     tab.signal.addEventListener('abort', end, { once: true });
@@ -127,6 +131,11 @@ const DARK: ITheme = {
 };
 
 function TerminalBody({ runtime, context }: ViewProps) {
+  const login = context as OfficialLoginTerminalContext | undefined;
+  if (login?.kind === 'official-agent-login') {
+    const tab = { id: login.terminalId, sessionId: null, signal: login.signal };
+    return <TerminalTab key={tab.id} runtime={runtime} tab={tab} login={login} />;
+  }
   const tab = (context as InspectorTabContext | undefined)?.tab;
   // The chip keeps the type's label, or a title the shell reported; nothing here resets it.
   if (!tab || tab.content === undefined) return <p className={styles.orphan} role="status">终端面板只能显示在右侧栏的标签里。</p>;
@@ -134,11 +143,13 @@ function TerminalBody({ runtime, context }: ViewProps) {
   return <TerminalTab key={tab.id} runtime={runtime} tab={tab} />;
 }
 
-function TerminalTab({ runtime, tab }: { runtime: UiRuntime; tab: Tab }) {
+function TerminalTab({ runtime, tab, login }: { runtime: UiRuntime; tab: TerminalTabIdentity; login?: OfficialLoginTerminalContext }) {
   const id = tab.content ?? tab.id;
   const input = watch(tab, runtime);
   const hash = useHash();
-  const workspaceId = selectedWorkspace(hash);
+  const workspaceId = login ? undefined : selectedWorkspace(hash);
+  const loginCommand = login?.command;
+  const loginShell = login?.shell;
   // The Workspace a terminal starts in is the one selected as it starts.
   const workspace = useRef(workspaceId);
   workspace.current = workspaceId;
@@ -148,6 +159,8 @@ function TerminalTab({ runtime, tab }: { runtime: UiRuntime; tab: Tab }) {
   phaseNow.current = phase;
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [failure, setFailure] = useState('');
+  const [reauthStatus, setReauthStatus] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle');
+  const sendingReauth = useRef(false);
   const [shells, setShells] = useState<TerminalShells>();
   const [shell, setShell] = useState('');
   const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
@@ -165,7 +178,7 @@ function TerminalTab({ runtime, tab }: { runtime: UiRuntime; tab: Tab }) {
 
   /** Starts the terminal of this tab, in `chosen` or in the Host's default shell. */
   const start = useCallback(async (chosen: string): Promise<void> => {
-    if (starting.current) return;
+    if (starting.current || tab.signal.aborted) return;
     starting.current = true;
     setPhase('creating');
     phaseNow.current = 'creating';
@@ -177,15 +190,26 @@ function TerminalTab({ runtime, tab }: { runtime: UiRuntime; tab: Tab }) {
     try {
       const { cols, rows } = size.current;
       await runtime.command<TerminalInfo>(TERMINAL_COMMANDS.create, { terminalId: id, ...(chosen ? { shell: chosen } : {}), ...(cols && rows ? { cols, rows } : {}), ...(workspace.current ? { workspaceId: workspace.current } : {}) }, crypto.randomUUID());
+      if (tab.signal.aborted) {
+        await closeTerminal(runtime, id);
+        return;
+      }
+      if (loginCommand) {
+        // Replace the temporary shell so a completed login also ends the terminal.
+        // This is a one-shot command and an ambiguous write is never retried.
+        const data = encodeBase64(new TextEncoder().encode(`exec ${loginCommand}\r`));
+        await runtime.command(TERMINAL_COMMANDS.write, { terminalId: id, data }, crypto.randomUUID());
+      }
       if (!mounted.current) return;
-      markCreated(tab.sessionId, id);
+      if (!loginCommand) markCreated(tab.sessionId, id);
       setPhase('connected');
     } catch (error) {
+      if (loginCommand || tab.signal.aborted) await closeTerminal(runtime, id);
       if (!mounted.current) return;
       setFailure(messageOf(error));
       setPhase(codeOf(error) === 'TERMINAL_PLATFORM_UNSUPPORTED' ? 'unsupported' : 'failed');
     } finally { starting.current = false; }
-  }, [runtime, id, input, tab.sessionId]);
+  }, [runtime, id, input, loginCommand, tab.sessionId, tab.signal]);
 
   /* The screen. */
   useLayoutEffect(() => {
@@ -198,17 +222,21 @@ function TerminalTab({ runtime, tab }: { runtime: UiRuntime; tab: Tab }) {
     term.current = xterm;
     fit.current = addon;
     // A title the shell reports — the directory, the command running — names the tab.
-    const titles = xterm.onTitleChange((title) => { const name = title.trim(); if (name) tab.setTitle(name.slice(0, TITLE_LIMIT)); });
+    const titles = xterm.onTitleChange((title) => { const name = title.trim(); if (name) tab.setTitle?.(name.slice(0, TITLE_LIMIT)); });
     const typed = xterm.onData((data) => { if (phaseNow.current === 'connected') input.push(new TextEncoder().encode(data)); });
     cursor.current = 0;
     mounted.current = true;
     return () => { mounted.current = false; titles.dispose(); typed.dispose(); addon.dispose(); xterm.dispose(); term.current = undefined; fit.current = undefined; };
-  }, [input, tab]);
+  }, [input, tab.setTitle]);
 
   /* Finding the terminal: a tab restored with its layout returns to the terminal it had; a tab
    * just opened has none yet and starts one. A terminal this browser started and no longer exists
    * is not started again on its own. */
   useEffect(() => {
+    if (loginShell) {
+      void start(loginShell);
+      return;
+    }
     let live = true;
     void (async () => {
       try {
@@ -230,7 +258,7 @@ function TerminalTab({ runtime, tab }: { runtime: UiRuntime; tab: Tab }) {
       }
     })();
     return () => { live = false; };
-  }, [runtime, id, tab.sessionId, start]);
+  }, [runtime, id, tab.sessionId, start, loginShell]);
 
   /* Reading the terminal. Each read waits on the Host for output, so the loop is paced by the
    * reads themselves; it runs only while the screen can be seen, and picks up from where it
@@ -315,12 +343,28 @@ function TerminalTab({ runtime, tab }: { runtime: UiRuntime; tab: Tab }) {
 
   /* The shells the Host will start. */
   useEffect(() => {
+    if (loginShell) return;
     let live = true;
     void runtime.query<TerminalShells>(TERMINAL_QUERIES.shells).then((offered) => { if (live) { setShells(offered); setShell((current) => current || offered.default); } }, () => { if (live) setShells({ shells: [], default: '' }); });
     return () => { live = false; };
-  }, [runtime]);
+  }, [runtime, loginShell]);
 
   const running = phase === 'creating' || phase === 'connected';
+  async function reauthenticate() {
+    if (login?.reauthenticate !== '/login' || phaseNow.current !== 'connected' || tab.signal.aborted || sendingReauth.current) return;
+    sendingReauth.current = true;
+    setReauthStatus('sending');
+    try {
+      const data = encodeBase64(new TextEncoder().encode(`${login.reauthenticate}\r`));
+      await runtime.command(TERMINAL_COMMANDS.write, { terminalId: id, data }, crypto.randomUUID());
+      if (mounted.current) {
+        setReauthStatus('sent');
+        term.current?.focus();
+      }
+    } catch {
+      if (mounted.current) setReauthStatus('failed');
+    } finally { sendingReauth.current = false; }
+  }
   const status: string | undefined = phase === 'creating' ? '正在启动 shell…'
     : phase === 'exited' ? (exitCode === null ? '进程已结束' : `进程已退出（${exitCode}）`)
     : phase === 'missing' ? '此终端已不存在，请新建终端。'
@@ -329,7 +373,7 @@ function TerminalTab({ runtime, tab }: { runtime: UiRuntime; tab: Tab }) {
     : undefined;
   return (
     <div ref={root} className={styles.root} data-dock-fill data-terminal-phase={phase} data-terminal-id={id}>
-      <div className={styles.toolbar}>
+      {!login && <div className={styles.toolbar}>
         <label className={styles.shell}>Shell
           <select aria-label="Shell" value={shell} disabled={running || !shells?.shells.length} onChange={(event) => { setShell(event.currentTarget.value); }}>
             {shell === '' && <option value="">（不可用）</option>}
@@ -337,7 +381,13 @@ function TerminalTab({ runtime, tab }: { runtime: UiRuntime; tab: Tab }) {
           </select>
         </label>
         <button type="button" className={styles.restart} disabled={running || !shells?.shells.length} onClick={() => { void start(shell); }}>新建终端</button>
-      </div>
+      </div>}
+      {login?.reauthenticate === '/login' && <div className={styles.toolbar}>
+        <button type="button" className={styles.restart} disabled={!connected || reauthStatus === 'sending' || reauthStatus === 'sent'}
+          onClick={() => void reauthenticate()}>运行 /login</button>
+        {reauthStatus === 'sent' && <span role="status">已提交 /login，请按终端提示继续。</span>}
+        {reauthStatus === 'failed' && <span role="alert">无法发送 /login，请在终端输入框中手动运行。</span>}
+      </div>}
       {status !== undefined && <p className={styles.status} role="status">{status}</p>}
       <div ref={screen} className={styles.screen} data-terminal-screen />
     </div>

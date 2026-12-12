@@ -54,7 +54,8 @@ export function providerBaseUrl(agent: AgentId, provider: Provider): string | nu
     return (
       pick(settings.baseUrl) ??
       pick(settings.baseURL) ??
-      pick(settings.base_url)
+      pick(settings.base_url) ??
+      pick(env.OPENAI_BASE_URL)
     );
   }
   return pick(env.GOOGLE_GEMINI_BASE_URL);
@@ -134,7 +135,8 @@ export function resolveLaunchOverridesForBinding(
         503,
       );
     }
-    const overrides: Record<string, string | null> = {};
+    // Keep model hints from the selected supplier, then apply the local endpoint.
+    const overrides: Record<string, string | null> = binding.provider ? providerModelEnvironment(agent, binding.provider) : {};
     if (agent === "claude") {
       overrides.ANTHROPIC_BASE_URL = proxyRouteUrl(listenPort, bindingId, "claude", clientHost);
       // cc-switch claude.rs:1107-1129：用 AUTH_TOKEN 承载占位符，并清除 Profile 的 API Key，
@@ -148,8 +150,6 @@ export function resolveLaunchOverridesForBinding(
       overrides.GOOGLE_GEMINI_BASE_URL = proxyRouteUrl(listenPort, bindingId, "gemini", clientHost);
       overrides.GEMINI_API_KEY = PROXY_AUTH_PLACEHOLDER;
     }
-    // 路由态的模型名随请求进入代理后做映射，注入键仍来自队列头供应商（如有）。
-    if (binding.provider) Object.assign(overrides, providerModelEnvironment(agent, binding.provider));
     return overrides;
   }
 
@@ -163,6 +163,9 @@ export function resolveLaunchOverridesForBinding(
   }
   const overrides: Record<string, string | null> = providerModelEnvironment(agent, provider);
   const baseUrl = providerBaseUrl(agent, provider);
+  if (input.apiKey && !baseUrl && provider.category !== 'official') {
+    throw new LaunchOverrideError('LAUNCH_OVERRIDE_INVALID', '指定供应商直连需要供应商的请求地址');
+  }
   if (baseUrl) {
     if (agent === "claude") overrides.ANTHROPIC_BASE_URL = baseUrl;
     else if (agent === "codex") overrides.OPENAI_BASE_URL = baseUrl;
@@ -178,11 +181,10 @@ export function resolveLaunchOverridesForBinding(
     } else {
       overrides.GEMINI_API_KEY = input.apiKey;
     }
-  } else if (!baseUrl) {
-    // 既没有凭据也没有官方默认端点：这份直连绑定无法成立。
+  } else {
     throw new LaunchOverrideError(
       "CREDENTIAL_UNREADABLE",
-      "供应商凭据无法解析或未配置，请在「设置 → Agent 配置」重新选择凭据",
+      "指定供应商直连需要该供应商的凭据，请在供应商设置中选择 API Key",
       503,
     );
   }

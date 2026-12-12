@@ -5,7 +5,7 @@
  * 下拉照 cc ModelDropdown：按 ownedBy 分组（缺省 Other，组名排序），搜索同时匹配
  * 模型 ID 与厂商名，项只显示模型 ID，弹层宽 288px、列表最高 256px、右对齐锚点。
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { joinClasses } from '../shared.js';
 import styles from '../proxy.module.css';
@@ -128,7 +128,7 @@ function Spinner(): ReactNode {
 export function ModelDropdown({ models, onSelect }: { models: FetchedModel[]; onSelect: (modelId: string) => void }): ReactNode {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [rect, setRect] = useState<{ top: number; left: number } | null>(null);
+  const [position, setPosition] = useState<CSSProperties>();
   const anchorRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -152,25 +152,46 @@ export function ModelDropdown({ models, onSelect }: { models: FetchedModel[]; on
 
   useEffect(() => {
     if (!open) return;
-    const anchor = anchorRef.current;
-    if (anchor) {
+    const updatePosition = () => {
+      const anchor = anchorRef.current;
+      if (!anchor) return;
       const box = anchor.getBoundingClientRect();
-      const width = 288;
-      setRect({ top: box.bottom + 4, left: Math.max(8, box.right - width) });
-    }
+      const width = Math.min(288, window.innerWidth - 16);
+      const below = window.innerHeight - box.bottom - 12;
+      const above = box.top - 12;
+      const showAbove = below < 320 && above > below;
+      setPosition({
+        ...(showAbove ? { bottom: window.innerHeight - box.top + 4 } : { top: box.bottom + 4 }),
+        left: Math.min(Math.max(8, box.right - width), window.innerWidth - width - 8),
+        width,
+        maxHeight: Math.max(0, Math.min(320, showAbove ? above : below)),
+      });
+    };
+    updatePosition();
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
+      updatePosition();
+    };
     const onDocClick = (event: MouseEvent) => {
       if (panelRef.current && event.target instanceof Node && !panelRef.current.contains(event.target) && anchorRef.current && !anchorRef.current.contains(event.target)) {
         setOpen(false);
       }
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setOpen(false);
+      }
     };
     document.addEventListener('mousedown', onDocClick);
     document.addEventListener('keydown', onKey);
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       document.removeEventListener('mousedown', onDocClick);
       document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [open]);
 
@@ -195,9 +216,9 @@ export function ModelDropdown({ models, onSelect }: { models: FetchedModel[]; on
         </svg>
       </button>
       {open &&
-        rect &&
+        position &&
         createPortal(
-          <div ref={panelRef} role="listbox" aria-label="模型列表" className={styles.modelDropdown} style={{ top: rect.top, left: rect.left, width: 288 }}>
+          <div ref={panelRef} role="listbox" aria-label="模型列表" className={joinClasses(styles.modelDropdown, styles.apScope)} style={position}>
             <div className={styles.modelDropdownSearch}>
               <input autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索模型…" className={joinClasses(styles.textInput, styles.modelDropdownInput)} aria-label="搜索模型" />
             </div>

@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { AorkError } from '@aork/sdk';
 import type { ServerPluginContext, SyncTransaction } from '@aork/sdk/server';
-import { bindingIdFor, PROXY_AUTH_PLACEHOLDER, PROXY_ENGINE_SETTINGS_DEFAULTS, proxyRoutePrefix, proxyRouteUrl } from '../plugins/agent-proxy/src/contracts.js';
+import { bindingIdFor, failoverEnabledFor, PROXY_AUTH_PLACEHOLDER, PROXY_ENGINE_SETTINGS_DEFAULTS, proxyRoutePrefix, proxyRouteUrl } from '../plugins/agent-proxy/src/contracts.js';
 import { AGENT_PROXY_NAMESPACE, defaultProxySettings, persistence } from '../plugins/agent-proxy/src/persistence/repository.js';
 import { providerNeedsRouting } from '../plugins/agent-proxy/src/shared/providerCapabilities.js';
 import { createAgentProxyStore, type AgentProxyStore } from '../plugins/agent-proxy/src/server/store.js';
 import { providerModelFetchApiFormat } from '../plugins/agent-proxy/src/server/modelFetch.js';
+import { GLOBAL_WORKSPACE_ID } from '../plugins/agent-proxy/src/server/bindings.js';
 import { bindingIdForSync, createOverrides } from '../plugins/agent-proxy/src/server/overrides.js';
 import type { Provider } from '../plugins/agent-proxy/src/shared/types.js';
 
@@ -303,6 +304,34 @@ describe('agent-proxy 绑定两枚指针与放行规则', () => {
     expect(store.repository.binding('__global__', 'claude')).toMatchObject({ mode: 'provider', providerId: 'p1' });
   });
 
+  it('保留 Codex 官方账号卡直连，拒绝无请求地址的官方路由目标', () => {
+    const harness = createHarness();
+    const { store, tx } = harness;
+    const official = { id: 'codex-official-preset', name: 'Codex 官方', category: 'official', settingsConfig: { auth: {} } } satisfies Provider;
+    const legacyOfficial = { id: 'codex-official', name: 'Codex 官方旧配置', settingsConfig: { auth: {} } } satisfies Provider;
+    const supplier = {
+      id: 'codex-supplier',
+      name: 'Codex 供应商',
+      settingsConfig: { env: { OPENAI_BASE_URL: 'https://supplier.example' } },
+      apiKeyRef: 'ref-live',
+    } satisfies Provider;
+    store.saveProviderInTx(tx, store.prepareSaveProvider('codex', official));
+    store.saveProviderInTx(tx, store.prepareSaveProvider('codex', legacyOfficial));
+    store.saveProviderInTx(tx, store.prepareSaveProvider('codex', supplier));
+
+    for (const card of [official, legacyOfficial]) {
+      store.bindings.applyBinding(tx, store.prepareBinding({ agent: 'codex', mode: 'provider', providerId: card.id }));
+      expect(store.bindings.globalBinding('codex')).toMatchObject({ mode: 'provider', providerId: card.id });
+      expect(overridesOf(harness, 41234).resolveOverrides({
+        workspaceId: WORKSPACE_ID, providerId: 'codex', profileId: 'profile-1', authentication: 'api-key',
+      })).toEqual({});
+      expect(() => store.prepareBinding({ agent: 'codex', mode: 'route', providerId: card.id }))
+        .toThrow(expect.objectContaining({ code: 'ROUTE_PROVIDER_UNSUPPORTED' }));
+    }
+    store.bindings.applyBinding(tx, store.prepareBinding({ agent: 'codex', mode: 'route', providerId: supplier.id }));
+    expect(store.bindings.globalBinding('codex')).toMatchObject({ mode: 'route', providerId: supplier.id });
+  });
+
   it('setFailoverQueue 按新顺序写回成员 sortIndex（上移/下移后顺序持久化），非成员不动', () => {
     const { store, tx } = createHarness();
     const providers = ['p1', 'p2', 'p3'].map((id, index) => claudeProvider({ id, sortIndex: index, inFailoverQueue: true }));
@@ -390,7 +419,8 @@ describe('agent-proxy 红线：明文 API Key 永不入插件表', () => {
 
 function overridesOf(harness: TestHarness, listenPort?: number) {
   return createOverrides({
-    bindings: { resolveEffective: (workspaceId, agent) => harness.store.resolveEffective(workspaceId, agent) },
+    bindings: harness.store.bindings,
+    failoverQueue: agent => failoverEnabledFor(harness.store.proxySettings(), agent) ? harness.store.failoverQueue(agent) : [],
     credentials: {
       resolveApiKey: (reference: string, providerId: string) => {
         harness.brokerCalls.push({ reference, agentId: providerId });
@@ -412,8 +442,9 @@ describe('LAUNCH_OVERRIDES 项目级代理绑定端到端', () => {
     harness.store.bindings.applyBinding(harness.tx, harness.store.prepareBinding({ agent: 'claude', mode: 'route' }));
 
     const overrides = overridesOf(harness, 41234);
-    const result = overrides.resolveOverrides({ workspaceId: WORKSPACE_ID, providerId: 'claude', profileId: 'profile-1', authentication: 'api-key' });
-    const bindingId = bindingIdForSync(WORKSPACE_ID, 'claude');
+    const input = { workspaceId: WORKSPACE_ID, providerId: 'claude', profileId: 'profile-1', authentication: 'api-key' as const };
+    const result = overrides.resolveOverrides(input);
+    const bindingId = bindingIdForSync(GLOBAL_WORKSPACE_ID, 'claude');
     expect(result.ANTHROPIC_BASE_URL).toBe(proxyRouteUrl(41234, bindingId, 'claude'));
     expect(result.ANTHROPIC_BASE_URL).toBe(`http://127.0.0.1:41234${proxyRoutePrefix(bindingId, 'claude')}`);
     expect(result.ANTHROPIC_AUTH_TOKEN).toBe(PROXY_AUTH_PLACEHOLDER);
@@ -421,9 +452,16 @@ describe('LAUNCH_OVERRIDES 项目级代理绑定端到端', () => {
     expect(result.ANTHROPIC_API_KEY).toBeNull();
     expect(result.ANTHROPIC_MODEL).toBe('glm-5.3');
     // 同步派生与 contracts 异步派生逐字节一致（路由反解与注入共用同一 id）。
-    expect(bindingId).toBe(await bindingIdFor(WORKSPACE_ID, 'claude'));
+    expect(bindingId).toBe(await bindingIdFor(GLOBAL_WORKSPACE_ID, 'claude'));
     // route 态不取真凭据：broker 零调用（本用例没有任何 ref-live 供应商行）。
     expect(harness.brokerCalls).toHaveLength(0);
+
+    harness.store.bindings.applyBinding(harness.tx, harness.store.prepareBinding({
+      workspaceId: WORKSPACE_ID, agent: 'claude', mode: 'route', providerId: queueHead.id,
+    }));
+    expect(overrides.resolveOverrides(input).ANTHROPIC_BASE_URL).toBe(proxyRouteUrl(
+      41234, bindingIdForSync(WORKSPACE_ID, 'claude'), 'claude',
+    ));
   });
     // route 态不取真凭据：broker 零调用（存车头也不解密）。
 
@@ -470,6 +508,31 @@ describe('LAUNCH_OVERRIDES 项目级代理绑定端到端', () => {
       expect((error as AorkError).code).toBe('AGENT_PROXY_UNAVAILABLE');
       expect((error as AorkError).status).toBe(503);
     }
+  });
+
+  it('已保存的旧官方卡路由会提示切回官方直连', () => {
+    const harness = createHarness();
+    const official = { id: 'codex-official', name: 'Codex 官方账号', category: 'official' as const, settingsConfig: { auth: {}, config: '' } };
+    harness.store.saveProviderInTx(harness.tx, harness.store.prepareSaveProvider('codex', official));
+    const prepared = harness.store.bindings.prepareBinding({ agent: 'codex', mode: 'route' });
+    harness.store.bindings.applyBinding(harness.tx, { ...prepared, providerId: official.id, routeProviderId: official.id });
+
+    const input = { workspaceId: WORKSPACE_ID, providerId: 'codex', profileId: 'profile-1', authentication: 'api-key' as const };
+    const overrides = overridesOf(harness, 41234);
+    expect(() => overrides.resolveOverrides(input)).toThrow(expect.objectContaining({ code: 'ROUTE_PROVIDER_UNSUPPORTED' }));
+    harness.store.saveProxySettings({ ...harness.store.proxySettings(), failoverEnabledByAgent: { codex: true } });
+    expect(() => overrides.resolveOverrides(input)).toThrow(expect.objectContaining({ code: 'ROUTE_PROVIDER_UNSUPPORTED' }));
+
+    const fallback = {
+      id: 'fallback-codex', name: 'Codex 备用供应商', inFailoverQueue: true, settingsConfig: { baseUrl: 'https://fallback.example' }, apiKeyRef: 'ref-live',
+    } satisfies Provider;
+    harness.store.saveProviderInTx(harness.tx, harness.store.prepareSaveProvider('codex', fallback));
+    expect(overrides.resolveOverrides(input)).toMatchObject({
+      OPENAI_BASE_URL: proxyRouteUrl(41234, bindingIdForSync(GLOBAL_WORKSPACE_ID, 'codex'), 'codex'),
+      OPENAI_API_KEY: PROXY_AUTH_PLACEHOLDER,
+    });
+    harness.store.saveProxySettings({ ...harness.store.proxySettings(), failoverEnabledByAgent: { codex: false } });
+    expect(() => overrides.resolveOverrides(input)).toThrow(expect.objectContaining({ code: 'ROUTE_PROVIDER_UNSUPPORTED' }));
   });
 });
 

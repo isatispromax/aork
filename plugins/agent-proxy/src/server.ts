@@ -28,7 +28,7 @@ import type { ReadSnapshot, ServerPluginContext } from '@aork/sdk/server';
 import { CREDENTIAL_BROKER, LAUNCH_OVERRIDES } from '@aork/contracts/agent';
 import type { CredentialBroker } from '@aork/contracts/agent';
 import { z } from 'zod';
-import { AGENT_IDS, AGENT_PROXY, PROXY_ENGINE_SETTINGS_DEFAULTS, PROXY_TUNING_DEFAULTS_BY_AGENT, defaultClientHost, isAgentId, tuningFor } from './contracts.js';
+import { AGENT_IDS, AGENT_PROXY, PROXY_ENGINE_SETTINGS_DEFAULTS, PROXY_TUNING_DEFAULTS_BY_AGENT, defaultClientHost, failoverEnabledFor, isAgentId, tuningFor } from './contracts.js';
 import type {
   AgentId,
   GlobalBinding,
@@ -346,7 +346,8 @@ export function activate(context: ServerPluginContext): void {
 
   // ⑥ 绑定感知的 LaunchOverrides（骨架门面的替换物；provide 必须同步完成）。
   context.provide(LAUNCH_OVERRIDES, createOverrides({
-    bindings: { resolveEffective: (workspaceId, agent) => store.resolveEffective(workspaceId, agent) },
+    bindings: store.bindings,
+    failoverQueue: agent => failoverEnabledFor(store.proxySettings(), agent) ? store.failoverQueue(agent) : [],
     // 每次解析现取 broker（graph-hash 重取的轻量替代）：避免跨图缓存陈旧服务实例。
     credentials: {
       resolveApiKey(reference: string, providerId: string): string {

@@ -43,21 +43,22 @@ function resolveDisplayUrl(provider: Provider, fallbackText: string): string {
 
 export interface ProviderCardProps {
   provider: Provider;
-  agent: AgentId;
+  agent: AgentId | 'codebuddy';
+  subtitle?: string | undefined;
   /** 卡片怎么画：模式色、状态 / 按钮、徽标（由列表按模式算好）。 */
   presentation: CardPresentation;
   onEdit: (provider: Provider) => void;
-  onDelete: (provider: Provider) => void;
+  onDelete?: (provider: Provider) => void;
   onDuplicate?: (provider: Provider) => void;
   onTest?: (provider: Provider) => void;
   isTesting?: boolean;
   dragHandleProps?: DragHandleProps;
 }
 
-export function ProviderCard({ provider, agent, presentation, onEdit, onDelete, onDuplicate, onTest, isTesting, dragHandleProps }: ProviderCardProps) {
+export function ProviderCard({ provider, agent, subtitle, presentation, onEdit, onDelete, onDuplicate, onTest, isTesting, dragHandleProps }: ProviderCardProps) {
   const fallbackUrlText = '未配置接口地址';
-  const displayUrl = useMemo(() => resolveDisplayUrl(provider, fallbackUrlText), [provider]);
-  const codexIdentity = resolveCodexOfficialIdentity(agent, provider);
+  const displayUrl = useMemo(() => subtitle ?? resolveDisplayUrl(provider, fallbackUrlText), [provider, subtitle]);
+  const codexIdentity = agent === 'codebuddy' ? null : resolveCodexOfficialIdentity(agent, provider);
   // Codex 官方账号卡（无 category、按身份认）：副标题写「随 Codex CLI 当前登录变化」。
   const isCodexNativeLogin = codexIdentity === 'native_login';
 
@@ -135,9 +136,9 @@ export function ProviderCard({ provider, agent, presentation, onEdit, onDelete, 
             providerName={provider.name}
             presentation={presentation}
             onEdit={() => onEdit(provider)}
-            onDelete={() => onDelete(provider)}
+            onDelete={onDelete ? () => onDelete(provider) : undefined}
             onDuplicate={onDuplicate ? () => onDuplicate(provider) : undefined}
-            onTest={onTest && supportsConnectivityCheck(agent, provider) ? () => onTest(provider) : undefined}
+            onTest={onTest && agent !== 'codebuddy' && supportsConnectivityCheck(agent, provider) ? () => onTest(provider) : undefined}
             isTesting={Boolean(isTesting)}
           />
         </div>

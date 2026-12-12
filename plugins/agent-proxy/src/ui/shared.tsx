@@ -21,9 +21,9 @@ import { AGENT_LABELS } from '../contracts.js';
 import type { Provider } from '../shared/types.js';
 import {
   isOfficialAccount,
+  isOfficialDirectOnly,
   providerNeedsRouting,
   supportsFailover,
-  supportsOfficialProxyTakeover,
 } from '../shared/providerCapabilities.js';
 import {
   PRESET_FAMILIES,
@@ -338,9 +338,8 @@ export function queueMoveSortUpdates(
   return order.map((id, i) => ({ id, sortIndex: slots[i] ?? i }));
 }
 
-/** 走路由时不能用的卡：官方订阅（Codex 官方账号卡可以，靠客户端自己的登录）。 */
 export function blockedFromRouting(agent: AgentId, provider: Provider): boolean {
-  return isOfficialAccount(agent, provider) && !supportsOfficialProxyTakeover(agent, provider);
+  return isOfficialDirectOnly(agent, provider);
 }
 
 /** [`blockedFromRouting`] 的卡为什么不能路由。 */
@@ -350,13 +349,12 @@ export function noRouteReason(agent: AgentId, provider: Provider): string {
   return PROXY_UI_TEXT.cardReason.noRoute;
 }
 
-// ─── 切换式分区（buildSwitchSections 裁剪：direct / route 两视图）────────────
+// ─── 按生效模式投影供应商操作 ────────────────────────────────────────
 
 export interface SwitchModeInput {
   agent: AgentId;
   providers: Provider[];
   active: 'direct' | 'route';
-  view: 'direct' | 'route';
   directId: string | null;
   routeId: string | null;
   failoverOn: boolean;
@@ -377,9 +375,8 @@ export interface SwitchModeInput {
 }
 
 export function buildSwitchSections(input: SwitchModeInput): ProviderSection[] {
-  const { active, view, directId, routeId } = input;
+  const { active, agent, directId, routeId } = input;
   // 后端 is_referenced：直连指针指着的、路由模式下正在路由的，都删不掉。
-  // 不管当前看的是哪个视图都要标出来，否则确认后后端拒绝、确认框还卡在原地。
   const deleteBlockedReason = (id: string): string | undefined => {
     if (active !== 'direct' && id === routeId) return PROXY_UI_TEXT.cardReason.inUseCannotDelete;
     if (id === directId) {
@@ -389,17 +386,25 @@ export function buildSwitchSections(input: SwitchModeInput): ProviderSection[] {
     }
     return undefined;
   };
-  return buildSwitchSectionsByView(input).map(section => ({
+  return buildSwitchSectionsByMode(input).map(section => ({
     ...section,
     items: section.items.map(item => {
-      const reason = deleteBlockedReason(item.provider.id);
-      return reason ? { ...item, presentation: { ...item.presentation, deleteDisabledReason: reason } } : item;
+      const { provider, presentation } = item;
+      const chips = [...presentation.chips];
+      const menuItems = [...(presentation.menuItems ?? [])];
+      if (active === 'route' && provider.id === directId) {
+        chips.push({ key: 'direct', label: PROXY_UI_TEXT.cardChip.directWhenDirect, tone: 'direct', title: '已记住的直连供应商' });
+      }
+      if (active === 'route' && !providerNeedsRouting(agent, provider)) {
+        menuItems.push({ key: 'exitAndUse', label: PROXY_UI_TEXT.cardAction.switchDirect, onSelect: () => input.actions.exitAndUse(provider) });
+      }
+      return { provider, presentation: { ...presentation, chips, menuItems, deleteDisabledReason: deleteBlockedReason(provider.id) } };
     }),
   }));
 }
 
-function buildSwitchSectionsByView(input: SwitchModeInput): ProviderSection[] {
-  const { agent, providers, active, view, directId, routeId, failoverOn, queue, serviceRunning } = input;
+function buildSwitchSectionsByMode(input: SwitchModeInput): ProviderSection[] {
+  const { agent, providers, active, directId, routeId, failoverOn, queue, serviceRunning } = input;
   const official = (p: Provider) => isOfficialAccount(agent, p);
 
   const chip = {
@@ -410,20 +415,6 @@ function buildSwitchSectionsByView(input: SwitchModeInput): ProviderSection[] {
       tone: 'outline',
       title: input.routingReason(p),
     }),
-    // 只在直连页上标：不用点开「回到直连」的确认框，在列表里就看得出会落到哪家。
-    // 悬停提示 = cc-switch provider.directProviderHint 原文（zh.json:117）。
-    directWhenDirect: (): CardChip => ({
-      key: 'direct',
-      label: PROXY_UI_TEXT.cardChip.directWhenDirect,
-      tone: 'direct',
-      title: '退出路由后恢复为这个供应商',
-    }),
-  };
-  const base = (p: Provider) => {
-    const chips: CardChip[] = [];
-    if (official(p)) chips.push(chip.official());
-    if (providerNeedsRouting(agent, p)) chips.push(chip.needsRoute(p));
-    return chips;
   };
   const officialOnly = (p: Provider) => (official(p) ? [chip.official()] : []);
   const blocked = (p: Provider, label: string, reason: string) => ({
@@ -435,54 +426,35 @@ function buildSwitchSectionsByView(input: SwitchModeInput): ProviderSection[] {
     } satisfies CardPresentation,
   });
 
-  if (view === 'direct') {
+  if (active === 'direct') {
     return [
       {
         key: 'all',
         items: providers.map(p => {
-          const chips = base(p);
-          if (active === 'direct') {
-            if (p.id === directId) {
-              return {
-                provider: p,
-                presentation: {
-                  tone: 'direct',
-                  status: { label: PROXY_UI_TEXT.cardStatus.inUse, dot: 'direct' },
-                  chips,
-                  buttons: [],
-                  runtime: input.runtimeOf?.(p.id),
-                } satisfies CardPresentation,
-              };
-            }
+          const needsRouting = providerNeedsRouting(agent, p);
+          const chips = officialOnly(p);
+          if (needsRouting) chips.push(chip.needsRoute(p));
+          if (p.id === directId) {
             return {
               provider: p,
               presentation: {
+                tone: 'direct',
+                status: { label: PROXY_UI_TEXT.cardStatus.inUse, dot: 'direct' },
                 chips,
-                buttons: [
-                  {
-                    key: 'switch',
-                    label: PROXY_UI_TEXT.cardAction.switch,
-                    onClick: () => (providerNeedsRouting(agent, p) ? input.actions.needsRouteDialog(p) : input.actions.switchDirect(p)),
-                  },
-                ],
+                buttons: [],
                 runtime: input.runtimeOf?.(p.id),
               } satisfies CardPresentation,
             };
           }
-          // 实际在路由，正在查看直连
-          if (p.id === directId) chips.push(chip.directWhenDirect());
           return {
             provider: p,
             presentation: {
               chips,
               buttons: [
                 {
-                  key: 'exitAndUse',
-                  label: PROXY_UI_TEXT.cardAction.backToDirectAndUse,
-                  onClick: () => input.actions.exitAndUse(p),
-                  disabledReason: providerNeedsRouting(agent, p)
-                    ? `${PROXY_UI_TEXT.cardReason.needsRoutePrefix}${input.routingReason(p)}${PROXY_UI_TEXT.cardReason.needsRouteSuffix}`
-                    : undefined,
+                  key: 'switch',
+                  label: needsRouting ? PROXY_UI_TEXT.cardAction.useRoute : PROXY_UI_TEXT.cardAction.switchDirect,
+                  onClick: () => needsRouting ? input.actions.needsRouteDialog(p) : input.actions.switchDirect(p),
                 },
               ],
               runtime: input.runtimeOf?.(p.id),
@@ -493,8 +465,7 @@ function buildSwitchSectionsByView(input: SwitchModeInput): ProviderSection[] {
     ];
   }
 
-  // view === 'route'
-  if (active === 'route' && !failoverOn) {
+  if (!failoverOn) {
     return [
       {
         key: 'all',
@@ -526,95 +497,63 @@ function buildSwitchSectionsByView(input: SwitchModeInput): ProviderSection[] {
     ];
   }
 
-  if (active === 'route') {
-    // 故障转移开着：队列 + 不在队列。P 序号和上下移按完整队列算，`providers`
-    // 可能被搜索过滤过、只决定画哪些卡；「路由中」是后端记下的那家（转移成功后会换）。
-    const byId = new Map(providers.map(p => [p.id, p]));
-    const routing = routeId !== null && queue.includes(routeId) ? routeId : queue[0];
-    const queueItems = queue.flatMap((id, index) => {
-      const p = byId.get(id);
-      if (!p) return [];
-      const current = id === routing;
-      return [
-        {
-          provider: p,
-          presentation: {
-            tone: current ? ('route' as const) : undefined,
-            status: current ? { label: PROXY_UI_TEXT.cardStatus.routing, dot: 'route' as const } : undefined,
-            chips: [{ key: 'priority', label: `P${index + 1}`, tone: 'outline' as const }],
-            showHealth: serviceRunning,
-            runtime: input.runtimeOf?.(p.id),
-            buttons: [
-              { key: 'queueRemove', label: PROXY_UI_TEXT.cardAction.removeFromQueue, onClick: () => input.actions.queueRemove(p) },
-            ],
-            move: {
-              onUp: index > 0 ? () => input.actions.queueMove(p, -1) : undefined,
-              onDown: index < queue.length - 1 ? () => input.actions.queueMove(p, 1) : undefined,
-            },
-          } satisfies CardPresentation,
-        },
-      ];
-    });
-    const rest = providers
-      .filter(p => !queue.includes(p.id))
-      .map(p => {
-        if (blockedFromRouting(agent, p)) return blocked(p, PROXY_UI_TEXT.cardAction.addToQueue, noRouteReason(agent, p));
-        // Codex 官方账号卡能路由，但不能进队列（靠客户端自己的登录，不能和别家轮换）
-        if (!supportsFailover(agent, p)) return blocked(p, PROXY_UI_TEXT.cardAction.addToQueue, PROXY_UI_TEXT.cardReason.noFailover);
-        return {
-          provider: p,
-          presentation: {
-            chips: officialOnly(p),
-            runtime: input.runtimeOf?.(p.id),
-            buttons: [{ key: 'queueAdd', label: PROXY_UI_TEXT.cardAction.addToQueue, onClick: () => input.actions.queueAdd(p) }],
-          } satisfies CardPresentation,
-        };
-      });
+  // 故障转移开着：队列 + 不在队列。P 序号和上下移按完整队列算，`providers`
+  // 可能被搜索过滤过、只决定画哪些卡；「路由中」是后端记下的那家（转移成功后会换）。
+  const byId = new Map(providers.map(p => [p.id, p]));
+  const routing = routeId !== null && queue.includes(routeId) ? routeId : queue[0];
+  const queueItems = queue.flatMap((id, index) => {
+    const p = byId.get(id);
+    if (!p) return [];
+    const current = id === routing;
     return [
       {
-        key: 'queue',
-        title: PROXY_UI_TEXT.cardSection.queue(queueItems.length),
-        help: {
-          title: PROXY_UI_TEXT.cardSection.queueHelpTitle,
-          body: PROXY_UI_TEXT.cardSection.queueHelp,
-        },
-        emptyText: PROXY_UI_TEXT.cardSection.queueEmpty,
-        items: queueItems,
-      },
-      {
-        key: 'rest',
-        title: PROXY_UI_TEXT.cardSection.notInQueue(rest.length),
-        items: rest,
+        provider: p,
+        presentation: {
+          tone: current ? ('route' as const) : undefined,
+          status: current ? { label: PROXY_UI_TEXT.cardStatus.routing, dot: 'route' as const } : undefined,
+          chips: [{ key: 'priority', label: `P${index + 1}`, tone: 'outline' as const }],
+          showHealth: serviceRunning,
+          runtime: input.runtimeOf?.(p.id),
+          buttons: [
+            { key: 'queueRemove', label: PROXY_UI_TEXT.cardAction.removeFromQueue, onClick: () => input.actions.queueRemove(p) },
+          ],
+          move: {
+            onUp: index > 0 ? () => input.actions.queueMove(p, -1) : undefined,
+            onDown: index < queue.length - 1 ? () => input.actions.queueMove(p, 1) : undefined,
+          },
+        } satisfies CardPresentation,
       },
     ];
-  }
-
-  // 实际在直连，正在查看路由：行上没有主操作，要生效只有通知条的「开始路由」，
-  // 路由到哪家在确认框里选（预选上次那家）。不能路由的官方订阅置灰并说明原因。
+  });
+  const rest = providers
+    .filter(p => !queue.includes(p.id))
+    .map(p => {
+      if (blockedFromRouting(agent, p)) return blocked(p, PROXY_UI_TEXT.cardAction.addToQueue, noRouteReason(agent, p));
+      if (!supportsFailover(agent, p)) return blocked(p, PROXY_UI_TEXT.cardAction.addToQueue, PROXY_UI_TEXT.cardReason.noFailover);
+      return {
+        provider: p,
+        presentation: {
+          chips: officialOnly(p),
+          runtime: input.runtimeOf?.(p.id),
+          buttons: [{ key: 'queueAdd', label: PROXY_UI_TEXT.cardAction.addToQueue, onClick: () => input.actions.queueAdd(p) }],
+        } satisfies CardPresentation,
+      };
+    });
   return [
     {
-      key: 'all',
-      items: providers.map(p => {
-        if (blockedFromRouting(agent, p)) {
-          return {
-            provider: p,
-            presentation: {
-              chips: [{ ...chip.official(), title: noRouteReason(agent, p) }],
-              dim: true,
-              buttons: [],
-              runtime: input.runtimeOf?.(p.id),
-            } satisfies CardPresentation,
-          };
-        }
-        return {
-          provider: p,
-          presentation: {
-            chips: officialOnly(p),
-            buttons: [],
-            runtime: input.runtimeOf?.(p.id),
-          } satisfies CardPresentation,
-        };
-      }),
+      key: 'queue',
+      title: PROXY_UI_TEXT.cardSection.queue(queueItems.length),
+      help: {
+        title: PROXY_UI_TEXT.cardSection.queueHelpTitle,
+        body: PROXY_UI_TEXT.cardSection.queueHelp,
+      },
+      emptyText: PROXY_UI_TEXT.cardSection.queueEmpty,
+      items: queueItems,
+    },
+    {
+      key: 'rest',
+      title: PROXY_UI_TEXT.cardSection.notInQueue(rest.length),
+      items: rest,
     },
   ];
 }
@@ -1546,13 +1485,12 @@ export function MenuItem({ item }: { item: CardMenuItem & { detail?: string | un
 
 // ─── 模式页签集合（按 Agent 能力；cc-switch SwitchModePanel.modesFor 同规则）──────
 
-export type ProxyMode = 'direct' | 'route' | 'stack';
+export type AgentConnectionView = 'direct' | 'route';
+type ProxyMode = AgentConnectionView | 'stack';
 
-/** 页签集合按能力表：claude、codex=[直连,路由,聚合]，gemini 无聚合整格不画。
- * 聚合引擎落地前，claude/codex 的第三格保留为可见禁用（悬停「聚合模式暂未提供」）。 */
-export function modesForAgent(agent: AgentId): ProxyMode[] {
-  return agent === 'gemini' ? ['direct', 'route'] : ['direct', 'route', 'stack'];
-}
+const connectionViewLabels: Record<ProxyMode, string> = {
+  direct: '官方直连', route: '路由', stack: '聚合',
+};
 
 /** 模式页签的 14px 图标（lucide Plug / Route / Layers → 内联 SVG）。 */
 function ModeGlyph({ mode }: { mode: ProxyMode }): ReactNode {
@@ -1597,12 +1535,14 @@ export function ModeTabs({
   view,
   onView,
 }: {
-  agent: AgentId;
-  active: 'direct' | 'route';
-  view: 'direct' | 'route';
-  onView: (view: 'direct' | 'route') => void;
+  agent: AgentId | 'codebuddy';
+  active: AgentConnectionView | undefined;
+  view: AgentConnectionView;
+  onView: (view: AgentConnectionView) => void;
 }): ReactNode {
-  const modes = modesForAgent(agent);
+  const modes: ProxyMode[] = ['direct'];
+  if (agent !== 'codebuddy') modes.push('route');
+  if (agent === 'claude' || agent === 'codex') modes.push('stack');
   const indicator = useSlidingIndicator<HTMLDivElement>('[aria-pressed="true"]', view);
   return (
     <div ref={indicator.ref} role="group" aria-label="连接模式" className={joinClasses(styles.segmented, styles.segmentedMd, styles.modeTabs)}>
@@ -1611,6 +1551,7 @@ export function ModeTabs({
         const isActive = mode === active;
         const selected = mode === view;
         const stackPlaceholder = mode === 'stack';
+        const tone = mode === 'route' ? 'route' : 'direct';
         return (
           <button
             key={mode}
@@ -1618,18 +1559,17 @@ export function ModeTabs({
             aria-pressed={selected}
             disabled={stackPlaceholder}
             title={stackPlaceholder ? '聚合模式暂未提供' : undefined}
-            style={{ minWidth: 96 }}
             className={joinClasses(
               styles.segmentedItem,
               styles.segmentedItemMd,
-              isActive ? styles[`modeSegment_${mode}`] : selected ? styles.segmentedItemSelected : undefined,
+              isActive ? styles[`modeSegment_${tone}`] : selected ? styles.segmentedItemSelected : undefined,
               (selected || isActive) && styles.modeSegmentBold,
             )}
-            onClick={() => { if (!stackPlaceholder) onView(mode as 'direct' | 'route'); }}
+            onClick={() => { if (mode !== 'stack') onView(mode); }}
           >
             <ModeGlyph mode={mode} />
-            {stackPlaceholder ? '聚合' : PROXY_UI_TEXT.modeNames[mode]}
-            {isActive && <span role="img" aria-label="生效中" className={joinClasses(styles.modeDot, styles[`modeDot_${mode}`])} />}
+            {connectionViewLabels[mode]}
+            {isActive && <span role="img" aria-label="生效中" className={joinClasses(styles.modeDot, styles[`modeDot_${tone}`])} />}
           </button>
         );
       })}

@@ -1,8 +1,7 @@
 /**
  * agent-proxy 设置界面总装入口（骨架的最终重写）。
  *
- * 由 Agent 配置入口通过 aork.agent.settings.sections@1 挂载。限定扩展 ID
- * agent-proxy:agent-proxy 同时保留为连接视图的直达地址。
+ * 作为「Aork 连接与代理」设置页面挂载。连接视图的扩展 ID 是 agent-proxy:agent-proxy。
  *
  * 接线内容：
  * - registerExtension('agent-proxy', …) → <AgentProxySettings providersSection={…}/>，
@@ -26,6 +25,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { ClientPluginContext, UiRuntime, ViewProps } from '@aork/sdk/client';
+import type { CommandReceipt } from '@aork/sdk/durable';
 import { AGENT_LABELS, PROXY_AUTH_PLACEHOLDER } from './contracts.js';
 import type { AgentId, GlobalBinding } from './contracts.js';
 import type { Provider, ProviderCategory, ProviderMeta } from './shared/types.js';
@@ -325,12 +325,12 @@ async function buildProviderRecord(runtime: UiRuntime, agent: AgentId, values: P
   } else if (plaintext !== undefined) {
     // 凭据托管（agent-profiles durable command；payload 契约 = storeCredentialSchema）。
     // 写入托管前同样 trim（cc 三个 hooks 的写入前 trim 语义，#7593 与表单口径一致）。
-    const credential = await runtime.command<{ id: string }>('agents.storeCredential', {
+    const receipt = await runtime.command<CommandReceipt<{ id: string }>>('agents.storeCredential', {
       providerId: agent,
       label: values.name.trim() || `${AGENT_LABELS[agent]} 供应商凭据`,
       secret: plaintext.trim(),
     }, crypto.randomUUID());
-    apiKeyRef = credential.id;
+    apiKeyRef = receipt.result.id;
     for (const location of locations) {
       if (isPlaintextSecret(location.read())) location.write(PROXY_AUTH_PLACEHOLDER);
     }

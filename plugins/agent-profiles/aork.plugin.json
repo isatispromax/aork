@@ -23,14 +23,14 @@
         "id": "agents",
         "target": "aork.settings.sections@1",
         "order": 10,
-        "label": "Agent 配置",
+        "label": "Agent 选项",
         "icon": "session"
       },
       {
         "id": "profiles",
         "target": "aork.agent.settings.sections@1",
         "order": 10,
-        "label": "运行配置",
+        "label": "登录",
         "icon": "settings"
       }
     ]

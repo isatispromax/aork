@@ -20,10 +20,11 @@ import type { Workspace, WorkspaceOverview } from '@aork/contracts/workspace';
 import type { AuthenticationMethod } from '@aork/contracts/agent';
 import { AGENT_LABELS, AGENT_PROXY, bindingIdFor, proxyRoutePrefix, proxyRouteUrl } from '../contracts.js';
 import type { AgentId, BindingMode, GlobalBinding, WorkspaceBinding } from '../contracts.js';
+import { usesAgentDefaultConnection } from '../shared/providerCapabilities.js';
 import type { Provider } from '../shared/types.js';
 import { joinClasses } from './shared.js';
 import styles from './proxy.module.css';
-import { proxyStyles, usePolled, describeGlobalBinding } from './RoutingSection.js';
+import { proxyStyles, usePolled, describeDirectBinding, describeGlobalBinding } from './RoutingSection.js';
 
 const INHERIT_MODE: BindingMode = 'inherit';
 
@@ -82,8 +83,12 @@ export function WorkspaceBindings({ runtime, agent, bindings, providers, globalB
   useEffect(() => {
     setDraftMode(binding?.mode ?? INHERIT_MODE);
     setDraftProviderId(binding?.providerId ?? '');
-    setError(''); setNotice('');
   }, [selectedWorkspaceId, agent, binding?.updatedAt]);
+
+  useEffect(() => {
+    setError('');
+    setNotice('');
+  }, [selectedWorkspaceId, agent]);
 
   // route 态地址预览：确定性派生 bindingId（contracts.bindingIdFor）。
   useEffect(() => {
@@ -99,22 +104,22 @@ export function WorkspaceBindings({ runtime, agent, bindings, providers, globalB
     () => providers.find(item => item.id === draftProviderId),
     [providers, draftProviderId],
   );
+  const selectedUsesOfficialDirect = !draftProviderId || (selectedProvider && usesAgentDefaultConnection(agent, selectedProvider));
 
   async function saveBinding(mode: BindingMode, providerId: string) {
     if (!selectedWorkspaceId || busy) return;
-    if (mode === 'provider' && providerId) {
-      const target = providers.find(item => item.id === providerId);
-      if (!target) {
-        setError('所选供应商不在当前 Agent 的供应商池中，请重新选择');
-        return;
-      }
+    const target = mode === 'provider' ? providers.find(item => item.id === providerId) : undefined;
+    if (mode === 'provider' && providerId && !target) {
+      setError('所选供应商不在当前 Agent 的供应商池中，请重新选择');
+      return;
     }
     const payload = { workspaceId: selectedWorkspaceId, agent, mode, ...(mode === 'provider' && providerId ? { providerId } : {}) };
     setBusy(true); setError(''); setNotice('');
     try {
       await runtime.command(AGENT_PROXY.durableCommands.setWorkspaceBinding, payload, crypto.randomUUID());
       await onChanged();
-      setNotice(mode === 'inherit' ? '已恢复继承全局默认' : mode === 'route' ? '已切到本地路由' : `已指定供应商「${providers.find(item => item.id === providerId)?.name ?? providerId}」`);
+      const directNotice = target && !usesAgentDefaultConnection(agent, target) ? `已指定供应商「${target.name}」` : '已设为官方直连';
+      setNotice(mode === 'inherit' ? '已恢复继承全局默认' : mode === 'route' ? '已切到本地路由' : directNotice);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '项目绑定保存失败');
     } finally {
@@ -134,7 +139,7 @@ export function WorkspaceBindings({ runtime, agent, bindings, providers, globalB
 
   const modeOptions: { value: BindingMode; label: string; hint: string }[] = [
     { value: 'inherit', label: '继承全局', hint: `按全局默认生效：${resolvedLabel}` },
-    { value: 'provider', label: '指定供应商', hint: '该项目直接连到所选供应商（官方直连可选）' },
+    { value: 'provider', label: '直连', hint: 'API Key 会话直接连接下方选定的目标。' },
     { value: 'route', label: '使用本地路由', hint: '该项目经本机路由与故障转移链转发' },
   ];
 
@@ -144,7 +149,7 @@ export function WorkspaceBindings({ runtime, agent, bindings, providers, globalB
     <section className={styles.sectionCard} id="agent-proxy-workspace-bindings" aria-labelledby="agent-proxy-workspace-title">
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <h3 id="agent-proxy-workspace-title" className={styles.sectionTitle} style={{ margin: 0 }}>项目生效范围</h3>
-        <span className={styles.muted}>{AGENT_LABELS[agent]} · 工作区绑定按项目覆盖全局默认</span>
+        <span className={styles.muted}>{AGENT_LABELS[agent]} · API Key 会话优先使用工作区连接</span>
         <div style={{ flex: 1 }} />
         <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--aork-fs-body)', color: 'var(--aork-text)' }}>
           工作区
@@ -163,7 +168,7 @@ export function WorkspaceBindings({ runtime, agent, bindings, providers, globalB
 
       {hasOwnLoginProfile && (
         <p style={{ ...proxyStyles.bannerInfo, marginTop: 8 }}>
-          当前 Agent 存在使用自身登录态的配置（独立登录 / 服务器账号登录）：该配置使用自身登录态，供应商绑定不生效；只有手动 API 凭据（api-key）的配置会应用上述绑定与环境注入。
+          原生登录的会话使用 Agent 自己的连接。
         </p>
       )}
 
@@ -172,10 +177,11 @@ export function WorkspaceBindings({ runtime, agent, bindings, providers, globalB
         <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }} aria-label="已覆盖的工作区">
           {overriddenWorkspaces.map(item => {
             const name = workspaceList.find(workspace => workspace.id === item.workspaceId)?.name ?? `${item.workspaceId.slice(0, 8)}…`;
+            const label = item.mode === 'route' ? '本地路由' : describeDirectBinding(agent, item.providerId, providers);
             return (
               <button key={`${item.workspaceId}:${item.agent}`} type="button" style={{ ...proxyStyles.badge, cursor: 'pointer', textAlign: 'left' }}
                 title={`查看 ${name} 的绑定`} onClick={() => switchWorkspace(item.workspaceId)}>
-                {name} · {item.mode === 'route' ? '本地路由' : '指定供应商'}
+                {name} · {label}
               </button>
             );
           })}
@@ -217,13 +223,16 @@ export function WorkspaceBindings({ runtime, agent, bindings, providers, globalB
           {/* 指定供应商：下拉（含官方直连选项） */}
           {draftMode === 'provider' && (
             <label style={{ ...proxyStyles.fieldLabel, marginTop: 8, maxWidth: 420 }}>
-              供应商
+              直连目标
               <select style={proxyStyles.select} value={draftProviderId} disabled={busy}
-                onChange={event => { setDraftProviderId(event.target.value); setError(''); }} aria-label="选择该项目使用的供应商">
-                <option value="">官方直连（默认）</option>
-                {providers.map(provider => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
+                onChange={event => { setDraftProviderId(event.target.value); setError(''); }} aria-label="选择该项目的直连目标">
+                <option value="">官方直连</option>
+                {providers.map(provider => <option key={provider.id} value={provider.id}>
+                  {usesAgentDefaultConnection(agent, provider) ? `${provider.name}（官方直连）` : provider.name}
+                </option>)}
               </select>
-              {draftProviderId && selectedProvider && <span style={proxyStyles.hint}>该项目将直连「{selectedProvider.name}」并注入其凭据与模型配置。</span>}
+              {selectedProvider && !selectedUsesOfficialDirect && <span style={proxyStyles.hint}>使用「{selectedProvider.name}」的连接配置和凭据。</span>}
+              {selectedUsesOfficialDirect && <span style={proxyStyles.hint}>使用 Agent 默认地址和登录设置中的 API Key。</span>}
             </label>
           )}
 

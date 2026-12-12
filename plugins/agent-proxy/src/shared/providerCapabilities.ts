@@ -8,6 +8,7 @@
 import type { AgentId } from "../contracts.js";
 import type { Provider } from "./types.js";
 import { isOAuthProviderType } from "./constants.js";
+import { providerBaseUrl } from "./launchOverrides.js";
 import {
   extractCodexBaseUrl,
   extractCodexExperimentalBearerToken,
@@ -93,15 +94,20 @@ export function isOfficialAccount(
   );
 }
 
-/**
- * 能进故障转移队列（对应后端 `provider_router::provider_supports_failover`）：
- * Codex 官方账号卡靠客户端自己的登录走路由，不能和别家轮换。
- */
+/** 官方默认连接由 Agent 自己处理。本地路由需要供应商自己的请求地址。 */
+export function isOfficialDirectOnly(agent: AgentId, provider: Provider): boolean {
+  return isOfficialAccount(agent, provider) && providerBaseUrl(agent, provider) === null;
+}
+
+export function usesAgentDefaultConnection(agent: AgentId, provider: Provider): boolean {
+  return isOfficialDirectOnly(agent, provider) && !provider.apiKeyRef;
+}
+
 export function supportsFailover(
   agent: AgentId,
-  provider: Pick<Provider, "id" | "category" | "meta" | "settingsConfig">,
+  provider: Provider,
 ): boolean {
-  return !supportsOfficialProxyTakeover(agent, provider);
+  return !isOfficialDirectOnly(agent, provider) && resolveCodexOfficialIdentity(agent, provider) !== "native_login";
 }
 
 /**
@@ -120,16 +126,6 @@ export function supportsConnectivityCheck(
     provider.category !== "omo" &&
     provider.category !== "omo-slim"
   );
-}
-
-/** Keep the UI capability rule aligned with the proxy takeover policy. */
-export function supportsOfficialProxyTakeover(
-  agent: AgentId,
-  provider: Pick<Provider, "id" | "category" | "meta" | "settingsConfig">,
-): boolean {
-  const identity = resolveCodexOfficialIdentity(agent, provider);
-  if (!identity || identity === "api_key") return false;
-  return true;
 }
 
 /**

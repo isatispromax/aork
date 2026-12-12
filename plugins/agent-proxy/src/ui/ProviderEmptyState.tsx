@@ -8,9 +8,10 @@ import styles from './proxy.module.css';
 
 export interface ProviderEmptyStateProps {
   onCreate?: (() => void) | undefined;
+  hint?: string | undefined;
 }
 
-export function ProviderEmptyState({ onCreate }: ProviderEmptyStateProps): ReactNode {
+export function ProviderEmptyState({ onCreate, hint = '从预设添加一家，或直接填一份自定义配置。添加后可以直连使用，也可以加入本地路由与故障转移队列。' }: ProviderEmptyStateProps): ReactNode {
   return (
     <div className={styles.emptyState}>
       <div className={styles.emptyGlyph} aria-hidden="true">
@@ -21,7 +22,7 @@ export function ProviderEmptyState({ onCreate }: ProviderEmptyStateProps): React
         </svg>
       </div>
       <h2 className={styles.emptyTitle}>还没有供应商</h2>
-      <p className={styles.emptyHint}>从预设添加一家，或直接填一份自定义配置。添加后可以直连使用，也可以加入本地路由与故障转移队列。</p>
+      <p className={styles.emptyHint}>{hint}</p>
       {onCreate && (
         <div className={styles.emptyActions}>
           {/* v7「一个视图只有一个实心」：空状态入口走中性描边（cc-switch 同位按钮） */}

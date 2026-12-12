@@ -20,7 +20,9 @@ Principal 只选 Agent 类型而不指定 Profile 时，得到该类型的默认
 
 登录状态只读观察，不读文件内容：Claude 与 Codex 用适配器自己的状态命令（`--cli auth status`、`cli login status`），Gemini 看账号目录下的登录文件是否存在。观察到的只是本机登录元数据，不是远端授权证明。
 
-Agent 在 `session/new` 与原生恢复的 `session/load` 走同一条打开路径：两者以 `-32000` 要求先登录时，运行时按 Agent 自述的方式完成认证并各重试一次；重试后仍要求登录则停止运行并给出原因。只能由人在服务器上完成的登录则给出登录命令。
+Agent 在 `session/new` 与原生续接的 `session/load` 走同一条打开路径：两者以 `-32000` 要求先登录时，运行时按 Agent 自述的方式完成认证并各重试一次；重试后仍要求登录则停止运行并给出原因。只能由人在服务器上完成的登录则给出登录命令。
+
+如果 Agent 在 `session/prompt` 返回 `-32000`，Aork 将该轮标为认证失败，按认证方式给出恢复步骤，不保存原始错误内容，也不会自动重发。CodeBuddy 的本机登录记录无法证明授权仍有效。使用官方账号时，可在最近一条失败消息中点击「重新登录 CodeBuddy」，等终端出现输入框后点击「运行 /login」，完成授权再手动发送。使用 API Key 时，请检查所选配置的密钥和服务地址。
 
 ### 自带 ACP 模式的 CLI
 
@@ -29,7 +31,7 @@ Agent 在 `session/new` 与原生恢复的 `session/load` 走同一条打开路�
 | 类型 | 启动命令 | 认证方式（默认在前） | 登录观察 |
 | --- | --- | --- | --- |
 | `agy` Antigravity | `agy acp` | `none`、`api-key`（`GEMINI_API_KEY`） | 不观察：登录在系统钥匙串里 |
-| `codebuddy` CodeBuddy（WorkBuddy Code CLI 用同一个命令） | `codebuddy --acp` | `host-login`、`api-key`（`CODEBUDDY_API_KEY`） | `~/.codebuddy/CodeBuddyExtension/Data/Public/auth/` 下的登录文件 |
+| `codebuddy` CodeBuddy（WorkBuddy Code CLI 用同一个命令） | `codebuddy --acp` | `host-login`、`api-key`（`CODEBUDDY_API_KEY`） | 各平台的 `CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info`。macOS 位于 `~/Library/Application Support`，Windows 位于 `~/AppData/Local`，Linux 位于 `~/.local/share` |
 | `copilot` GitHub Copilot CLI | `copilot --acp --stdio` | `none`、`api-key`（`COPILOT_GITHUB_TOKEN`） | 不观察：OAuth 登录在系统钥匙串里 |
 | `dsh` DeepSeek Harness | `dsh --profile acp` | `host-login`、`api-key`（`DEEPSEEK_API_KEY`） | `~/.dsh/.credentials.yaml` |
 | `grokbuild` Grok Build | `grok agent stdio` | `host-login`、`api-key`（`XAI_API_KEY`） | `~/.grok/auth.json` |

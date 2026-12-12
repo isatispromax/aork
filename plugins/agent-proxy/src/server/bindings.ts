@@ -22,6 +22,8 @@ import { AorkError } from '@aork/sdk';
 import type { ReadSnapshot, SyncTransaction } from '@aork/sdk/server';
 import { isAgentId } from '../contracts.js';
 import type { AgentId, BindingMode, EffectiveBinding, GlobalBinding, WorkspaceBinding } from '../contracts.js';
+import { providerBaseUrl } from '../shared/launchOverrides.js';
+import { isOfficialDirectOnly, usesAgentDefaultConnection } from '../shared/providerCapabilities.js';
 import type { Provider } from '../shared/types.js';
 import type { AgentProxyRepository, RawBindingRow } from '../persistence/repository.js';
 import type { CredentialResolver } from './credentials.js';
@@ -73,6 +75,8 @@ export interface BindingService {
   globalBinding(agent: AgentId, tx?: ReadSnapshot): GlobalBinding | undefined;
   /** 工作区覆盖 → 全局默认回落；两端都没有时 = 直连官方（mode 'provider' 无 provider）。 */
   resolveEffective(workspaceId: string, agent: AgentId, tx?: ReadSnapshot): EffectiveBinding;
+  /** 代理地址取绑定记录所在的作用域，继承全局时使用哨兵。 */
+  resolveEffectiveScope(workspaceId: string, agent: AgentId, tx?: ReadSnapshot): { binding: EffectiveBinding; bindingWorkspaceId: string };
   /** 保存预检（凭据解析一次 + 直连路由资格）；返回 prepared 供 durable execute 使用。 */
   prepareBinding(input: WorkspaceBindingInput): PreparedBinding;
   /** prepare 之后的同步落库（durable execute / 概览内部调用）。 */
@@ -154,14 +158,20 @@ export function createBindingService(deps: BindingServiceDeps): BindingService {
     },
 
     resolveEffective(workspaceId, agent, tx) {
-      const override = service.workspaceBinding(workspaceId, agent, tx);
+      return service.resolveEffectiveScope(workspaceId, agent, tx).binding;
+    },
+
+    resolveEffectiveScope(workspaceId, agent, tx) {
+      const override = workspaceId === GLOBAL_WORKSPACE_ID ? undefined : service.workspaceBinding(workspaceId, agent, tx);
       if (override && override.mode !== 'inherit') {
-        return effectiveFromBinding(agent, override.mode, override.providerId);
+        return { binding: effectiveFromBinding(agent, override.mode, override.providerId), bindingWorkspaceId: override.workspaceId };
       }
       const global = service.globalBinding(agent, tx);
-      if (global) return effectiveFromBinding(agent, global.mode, global.providerId);
       // 双层都没有配置：直连官方端点（客户端自带的登录/默认端点）。
-      return { mode: 'provider' };
+      return {
+        binding: global ? effectiveFromBinding(agent, global.mode, global.providerId) : { mode: 'provider' },
+        bindingWorkspaceId: GLOBAL_WORKSPACE_ID,
+      };
     },
 
     prepareBinding(input) {
@@ -189,10 +199,15 @@ export function createBindingService(deps: BindingServiceDeps): BindingService {
         prepared.providerId = provider.id;
         // 需路由的供应商照常放行（cc-switch useProviderActions.ts:207-228 只警告不拦截；
         // 拦截会在确认框「仍然直连切换」后必失败）。警告由客户端 toast 承担。
-        // 凭据解析预检：仅在供应商声明了 apiKeyRef 时解密一次（归属粒度 = Agent id，
-        // agents.storeCredential 只对 ACP Provider 注册表发凭据）；失败由
-        // credentials.resolveKey 包装为 CREDENTIAL_UNREADABLE(503)。
-        if (provider.apiKeyRef) credentials.resolveKey(provider.apiKeyRef, agent);
+        if (!usesAgentDefaultConnection(agent, provider)) {
+          if (provider.category !== 'official' && !providerBaseUrl(agent, provider)) {
+            throw new AorkError('LAUNCH_OVERRIDE_INVALID', '指定供应商直连需要供应商的请求地址', 409);
+          }
+          if (!provider.apiKeyRef) {
+            throw new AorkError('CREDENTIAL_UNREADABLE', '指定供应商直连需要该供应商的凭据，请在供应商设置中选择 API Key', 409);
+          }
+          credentials.resolveKey(provider.apiKeyRef, agent);
+        }
         prepared.directProviderId = provider.id;
         return prepared;
       }
@@ -200,7 +215,10 @@ export function createBindingService(deps: BindingServiceDeps): BindingService {
       // mode='route'：providerId 可选（指定当前路由目标，即「路由到此」/「开始路由」；
       // 缺省保留旧目标——工作区 route 覆盖不带目标的写入不丢上次的路由目标）。
       if (input.providerId) {
-        requireProvider(agent, input.providerId, workspaceId);
+        const provider = requireProvider(agent, input.providerId, workspaceId);
+        if (isOfficialDirectOnly(agent, provider)) {
+          throw new AorkError('ROUTE_PROVIDER_UNSUPPORTED', '官方账号使用 Agent 自带的直连。请选择配置了请求地址的路由供应商。', 409);
+        }
         prepared.providerId = input.providerId;
         prepared.routeProviderId = input.providerId;
       }

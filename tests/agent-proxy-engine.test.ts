@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { PROXY_AUTH_PLACEHOLDER } from '../plugins/agent-proxy/src/contracts.js';
 import type { Provider } from '../plugins/agent-proxy/src/shared/types.js';
+import { fetchModels } from '../plugins/agent-proxy/src/server/modelFetch.js';
 import { LOOPBACK_PROBE_HEADER } from '../plugins/agent-proxy/src/server/proxy/server.js';
+import { fetchViaUpstream } from '../plugins/agent-proxy/src/server/proxy/upstream.js';
 import { startFakeUpstream, startTestEngine, type CapturedRequest, type FakeUpstream, type TestEngine, type TestEngineOptions } from './fixtures/agent-proxy-engine.js';
 import type { ServerResponse } from 'node:http';
 
@@ -82,6 +84,62 @@ function expectNoPlaceholderOutbound(request: CapturedRequest | undefined): void
 }
 
 describe('agent-proxy 本地代理引擎核心转发', () => {
+  it('fetches Anthropic and Gemini model catalogs with their native endpoints and headers', async () => {
+    const anthropicKey = 'fixture-anthropic-key';
+    const geminiKey = 'fixture-gemini-key';
+    const upstream = await startFakeUpstream(({ path }, response) => {
+      const body = path === '/v1/models' ? {
+        data: [{ id: 'claude-fixture', owned_by: 'Anthropic' }, { id: `echo-${anthropicKey}` }],
+      } : {
+        models: [{ name: 'models/gemini-prefixed' }, { name: 'gemini-bare' }],
+      };
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    });
+    try {
+      const baseUrl = `http://127.0.0.1:${upstream.port}`;
+      expect(await fetchModels({ baseUrl, apiKey: anthropicKey, apiFormat: 'anthropic-messages' }))
+        .toEqual([{ id: 'claude-fixture', ownedBy: 'Anthropic' }]);
+      expect(await fetchModels({ baseUrl: `${baseUrl}/v1beta/`, apiKey: geminiKey, apiFormat: 'google-generative-ai' }))
+        .toEqual([{ id: 'gemini-bare', ownedBy: null }, { id: 'gemini-prefixed', ownedBy: null }]);
+      expect(upstream.requests).toMatchObject([
+        { method: 'GET', path: '/v1/models', headers: { 'x-api-key': anthropicKey, 'anthropic-version': '2023-06-01' } },
+        { method: 'GET', path: '/v1beta/models?pageSize=1000', headers: { 'x-goog-api-key': geminiKey } },
+      ]);
+    } finally {
+      await upstream.close();
+    }
+  });
+
+  it('preserves model-fetch headers on same-origin redirects and strips them across origins', async () => {
+    const destination = await startFakeUpstream((_request, response) => {
+      response.end('models');
+    });
+    let supplier: FakeUpstream | undefined;
+    try {
+      supplier = await startFakeUpstream(({ path }, response) => {
+        const location = path === '/start' ? '/same-origin' : `http://127.0.0.1:${destination.port}/v1/models`;
+        response.writeHead(302, { location }).end();
+      });
+      const headers = { Authorization: 'Bearer fixture-token', 'X-Supplier-Key': 'fixture-api-key' };
+      const result = await fetchViaUpstream(undefined, `http://127.0.0.1:${supplier.port}/start`, {
+        headers,
+        signal: AbortSignal.timeout(5_000),
+      });
+      expect(result.status).toBe(200);
+      expect(await result.text()).toBe('models');
+      const supplierHeaders = { authorization: headers.Authorization, 'x-supplier-key': headers['X-Supplier-Key'] };
+      expect(supplier.requests).toMatchObject([
+        { path: '/start', headers: supplierHeaders },
+        { path: '/same-origin', headers: supplierHeaders },
+      ]);
+      expect(destination.requests).toMatchObject([{ path: '/v1/models' }]);
+      expect(destination.requests[0]!.headers).not.toHaveProperty('authorization');
+      expect(destination.requests[0]!.headers).not.toHaveProperty('x-supplier-key');
+    } finally {
+      await Promise.all([supplier?.close(), destination.close()]);
+    }
+  });
+
   it('native 透传：客户端无凭据头时在末尾注入真凭据，anthropic-version 缺省补齐并落库请求日志', async () => {
     await withFixture(
       {

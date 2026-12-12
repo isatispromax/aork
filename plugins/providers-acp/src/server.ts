@@ -1,5 +1,5 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { AorkError, isAorkError } from '@aork/sdk';
 import type { JsonValue } from '@aork/sdk';
 import { pickEnvironment, resolveLoginShellEnvironment } from '@aork/sdk/server';
@@ -199,10 +199,28 @@ function observeNames(state: FilesLogin | EntriesLogin, root: string | undefined
 function adapterProvider(spec: AdapterSpec, discovery: Discovery, installer: ManagedInstall): AgentProvider {
   const fetchable = isNpm(spec);
   const loginState = spec.loginState;
-  const commandName = spec.server.kind === 'command' ? spec.server.command : undefined;
+  const loginDelegate = spec.id === 'claude' ? '--cli' : spec.id === 'codex' ? 'cli' : undefined;
+  const commandName = loginDelegate ? spec.id : spec.server.kind === 'command' ? spec.server.command : undefined;
   const relocation = spec.launchEnvironment['native-oauth'];
   const plans: Partial<Record<AuthenticationMethod, ProviderLaunchEnvironmentPlan>> = {};
   for (const [method, plan] of Object.entries(spec.launchEnvironment) as [AuthenticationMethod, ProviderLaunchEnvironmentPlan][]) plans[method] = structuredClone(plan);
+
+  function parseParameters(value: AgentParameters, authentication?: AuthenticationMethod): AgentParameters {
+    if (spec.id !== 'codebuddy') {
+      if (Object.keys(value).length !== 0) throw new Error(`${spec.label} Profiles take no launch parameters`);
+      return {};
+    }
+    if (Object.keys(value).some(key => key !== 'baseUrl')) throw new Error('Unsupported CodeBuddy parameter');
+    if (value.baseUrl === undefined) return {};
+    if (typeof value.baseUrl !== 'string') throw new Error('The CodeBuddy gateway address must be text');
+    const baseUrl = value.baseUrl.trim();
+    if (!baseUrl) return {};
+    if (authentication !== undefined && authentication !== 'api-key') throw new Error('A CodeBuddy gateway requires API Key authentication');
+    if (!/^https?:\/\//i.test(baseUrl) || /[\u0000-\u0020\u007f]/.test(baseUrl)) throw new Error('The CodeBuddy gateway address must be an HTTP(S) URL');
+    const url = new URL(baseUrl);
+    if (url.username || url.password || url.search || url.hash) throw new Error('The CodeBuddy gateway address cannot include credentials or query parameters');
+    return { baseUrl };
+  }
 
   /** The directory a file observation is read under: the Profile's own directory for an isolated login,
    * else the account's home — or the CLI's data directory inside it. */
@@ -223,21 +241,36 @@ function adapterProvider(spec: AdapterSpec, discovery: Discovery, installer: Man
   const provider: AgentProvider = {
     id: spec.id, label: spec.label, version: definitionVersion,
     authentication: [...spec.authentication], defaultAuthentication: spec.defaultAuthentication,
-    parameters: [], description: spec.description,
+    parameters: spec.id === 'codebuddy' ? [{ name: 'baseUrl', label: '网关地址', type: 'string', optional: true }] : [],
+    description: spec.description,
     install: { ...spec.install },
-    login: spec.login.map(entry => ({ authentication: entry.authentication, command: [...entry.command] })),
+    login: spec.login.map(entry => ({ ...entry, command: [...entry.command] })),
     ...(commandName && spec.login.length ? {
       async resolveLoginCommands(options?: { signal: AbortSignal }) {
         const environment = await hostEnvironment();
         const first = await discoverAdapters(spec, discovery, installer, environment).next();
         throwIfAborted(options?.signal);
         const candidate = first.value;
-        if (first.done || candidate.source !== 'managed') return undefined;
+        if (first.done) return undefined;
+        // Interactive re-login needs the discovered executable even when only Host discovery
+        // can find it. Never return operator-supplied argv as browser-visible login metadata.
+        const interactiveLogin = spec.server.kind === 'command' && spec.login.some(entry => entry.reauthenticate !== undefined);
+        const isCodeBuddyExecutable = candidate.resolved.kind === 'command'
+          && /^codebuddy(?:\.exe)?$/i.test(basename(candidate.resolved.executable));
+        if (interactiveLogin && spec.server.kind === 'command'
+          && !isCodeBuddyExecutable && candidate.resolved.arguments.length !== spec.server.arguments.length) {
+          // A configured launcher may need private argv to start CodeBuddy. Let the maintainer
+          // use that launcher instead of starting the wrapper alone or switching to PATH.
+          return spec.login.map(entry => ({ ...entry, command: [] }));
+        }
+        if (!loginDelegate && candidate.source !== 'managed' && !interactiveLogin) return undefined;
         const command = candidate.resolved.kind === 'npm' ? [process.execPath, candidate.resolved.entry] : [candidate.resolved.executable];
+        // Login uses the adapter's CLI delegation rather than the separate upstream binary or ACP flags.
+        if (loginDelegate) command.push(loginDelegate);
         return spec.login.map(entry => {
           const index = entry.command.indexOf(commandName);
           return {
-            authentication: entry.authentication,
+            ...entry,
             command: index < 0 ? [...entry.command] : [...entry.command.slice(0, index), ...command, ...entry.command.slice(index + 1)],
           };
         });
@@ -245,11 +278,16 @@ function adapterProvider(spec: AdapterSpec, discovery: Discovery, installer: Man
     } : {}),
     // Only the plans for the methods this type supports; names and nonsecret values only.
     launchEnvironment: plans,
-    parseParameters(value) { if (Object.keys(value).length !== 0) throw new Error(`${spec.label} Profiles take no launch parameters`); return {}; },
+    parseParameters,
     async resolveLaunch({ parameters, environment, signal }) {
-      if (Object.keys(parameters).length !== 0) throw new Error(`${spec.label} Profiles take no launch parameters`);
+      const parsed = parseParameters(parameters);
       throwIfAborted(signal);
-      return launchOf(await resolveAdapter(spec, discovery, installer, await completeEnvironment(environment)));
+      const launch = launchOf(await resolveAdapter(spec, discovery, installer, await completeEnvironment(environment)));
+      // Gateway sessions load only the isolated user settings rooted at CODEBUDDY_CONFIG_DIR.
+      // The Host account's or the project's API key helper must not replace the gateway key.
+      return spec.id === 'codebuddy' && parsed.baseUrl
+        ? { ...launch, arguments: [...launch.arguments, '--setting-sources', 'user'] }
+        : launch;
     },
     async detect(options) {
       const signal = options?.signal;
