@@ -14,7 +14,7 @@ let mutations: MutationObserver | undefined;
 let frame: number | undefined;
 
 function semanticallyVisible(element: HTMLElement): boolean {
-    if (!element.isConnected || document.visibilityState !== 'visible') return false;
+    if (!element.isConnected || document.visibilityState !== 'visible' || !document.hasFocus()) return false;
     for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
         if (ancestor.inert || ancestor.hidden || ancestor.getAttribute('aria-hidden') === 'true'
             || ancestor.getAttribute(READ_VISIBILITY_ATTRIBUTE) === 'covered') return false;
@@ -79,6 +79,8 @@ function connect() {
     document.addEventListener('visibilitychange', schedule);
     document.addEventListener('scroll', schedule, true);
     window.addEventListener('resize', schedule);
+    window.addEventListener('focus', schedule);
+    window.addEventListener('blur', schedule);
     document.addEventListener('transitionend', schedule, true);
     document.addEventListener('animationend', schedule, true);
 }
@@ -90,6 +92,8 @@ function disconnectIfUnused() {
     document.removeEventListener('visibilitychange', schedule);
     document.removeEventListener('scroll', schedule, true);
     window.removeEventListener('resize', schedule);
+    window.removeEventListener('focus', schedule);
+    window.removeEventListener('blur', schedule);
     document.removeEventListener('transitionend', schedule, true);
     document.removeEventListener('animationend', schedule, true);
 }

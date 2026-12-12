@@ -4,7 +4,7 @@ import type { Disposer } from './server.js';
 import type { SnapshotEnvelope } from './durable.js';
 
 /** Versioned public surfaces. New business contracts are added by their owning packages. */
-export const UI_CONTRACTS = ['aork.tools.selection@1', 'aork.artifacts.registration@1', 'aork.artifacts.list@1', 'aork.artifacts.versions@1', 'aork.artifacts.preview@1', 'aork.artifacts.renderer@1', 'aork.sessions.recovery@1', 'aork.sessions.native-history@1', 'aork.sessions.input-options@1', 'aork.sessions.actions@1', 'aork.sessions.handoff@1', 'aork.workbench.sidebar@1', 'aork.workbench.header-view@1', 'aork.workbench.main@1', 'aork.workbench.inspector@1', 'aork.workbench.menu@1', 'aork.workbench.notifications@1', 'aork.workbench.pending@1', 'aork.workbench.unread@1', 'aork.workbench.read-tracker@1', 'aork.workspace.navigation@1', 'aork.workspace.page@1', 'aork.sessions.header@1', 'aork.interactions.input-cards@1', 'aork.interactions.form@1', 'aork.interactions.cards@1', 'aork.interactions.permission@1', 'aork.sessions.rows@1', 'aork.sessions.create@1', 'aork.sessions.detail@1', 'aork.sessions.composer@1', 'aork.sessions.messages@1', 'aork.sessions.tools@1', 'aork.workspace.files@1', 'aork.workspace.directory-picker@1', 'aork.auth.login@1', 'aork.auth.controls@1', 'aork.workbench.layout@1', 'aork.workbench.home@1', 'aork.ui.theme@1', 'aork.ui.icons@1', 'aork.plugins.diagnostics@1', 'aork.plugins.management@1', 'aork.settings@1'] as const;
+export const UI_CONTRACTS = ['aork.tools.selection@1', 'aork.artifacts.registration@1', 'aork.artifacts.list@1', 'aork.artifacts.versions@1', 'aork.artifacts.preview@1', 'aork.artifacts.renderer@1', 'aork.sessions.input-options@1', 'aork.sessions.actions@1', 'aork.sessions.handoff@1', 'aork.workbench.sidebar@1', 'aork.workbench.header-view@1', 'aork.workbench.main@1', 'aork.workbench.inspector@1', 'aork.workbench.menu@1', 'aork.workbench.notifications@1', 'aork.workbench.pending@1', 'aork.workbench.unread@1', 'aork.workbench.read-tracker@1', 'aork.workspace.navigation@1', 'aork.workspace.page@1', 'aork.sessions.header@1', 'aork.interactions.input-cards@1', 'aork.interactions.form@1', 'aork.interactions.cards@1', 'aork.interactions.permission@1', 'aork.sessions.rows@1', 'aork.sessions.create@1', 'aork.sessions.detail@1', 'aork.sessions.composer@1', 'aork.sessions.messages@1', 'aork.sessions.tools@1', 'aork.workspace.files@1', 'aork.workspace.directory-picker@1', 'aork.auth.login@1', 'aork.auth.controls@1', 'aork.workbench.layout@1', 'aork.workbench.home@1', 'aork.ui.theme@1', 'aork.ui.icons@1', 'aork.plugins.diagnostics@1', 'aork.plugins.management@1', 'aork.settings@1'] as const;
 /** Contracts selected per media type (renderer views). Providers must declare their media types; a sole candidate resolves automatically, competing candidates require an explicit profile selection. */
 export const MEDIA_TYPED_UI_CONTRACTS = ['aork.artifacts.renderer@1'] as const;
 /** Agent settings contributes one host entry and mounts optional Agent-specific sections inside it. */
@@ -17,12 +17,16 @@ export interface UiExtension {
   readonly label?: string;
   /** Semantic ID resolved by the selected icon provider. */
   readonly icon?: string;
-  /** Inspector tab types only: every open creates an independent tab instance. */
+  /** Inspector tab types only: can show different content in separate tab instances. */
   readonly multiple?: boolean;
   /** Inspector tab types only: one line under the type's name on the start page. */
   readonly description?: string;
   /** Inspector tab types only: the workbench selection key whose presence opens this type (e.g. `file`). */
   readonly opensWith?: string;
+  /** Inspector tab types only: omit from the start page and automatic default selection. */
+  readonly triggerOnly?: boolean;
+  /** The manual landing page. For a trigger-only type this identifies the retired page to discard on restore. */
+  readonly defaultContent?: string;
 }
 export interface UiRuntime {
   readonly bootstrap: Bootstrap;
@@ -30,7 +34,7 @@ export interface UiRuntime {
   snapshot<T>(name: string, parameters: Readonly<Record<string, string>>): Promise<SnapshotEnvelope<T>>;
   /** Durable invalidation is acknowledged only after a consistent replacement is applied. */
   observeSnapshot<T>(name: string, parameters: Readonly<Record<string, string>>, observer: { next(value: T): void | Promise<void>; error?(error: Error): void }, options?: { owners?: readonly string[]; eventTypes?: readonly string[] }): Disposer;
-  command<T>(name: string, payload: unknown, commandId: string, options?: { version?: number }): Promise<T>;
+  command<T>(name: string, payload: unknown, commandId: string, options?: { version?: number; signal?: AbortSignal }): Promise<T>;
   /** Authenticated bounded bytes. A supplied body is an explicit write; failures are never retried. */
   resource(name: string, parameters: Readonly<Record<string, string>>, bytes?: Uint8Array): Promise<{ bytes: Uint8Array; mediaType: string }>;
   refreshAccess(): Promise<AccessState>;

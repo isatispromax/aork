@@ -9,53 +9,31 @@
   white-space: nowrap;
 }
 
-/* A row's own action ("安装"): named apart from the row's status line. */
-.rowAction {
-  flex: none;
+.agentPicker {
   display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: 8px;
-  padding: 0 8px;
-  height: 22px;
-  border-radius: 999px;
-  background: var(--aork-primary-fill);
-  color: var(--aork-on-primary);
-  font-size: 12px;
-  line-height: 1;
-  white-space: nowrap;
+  min-width: 54px;
+  max-width: 100%;
 }
 
-.spinning {
-  animation: chip-spin 1s linear infinite;
+/* Reserve space for the chevron and a short label when a tool group shrinks. */
+.optionChip {
+  --chip-min-width: 50px;
 }
 
-@keyframes chip-spin {
-  to { transform: rotate(360deg); }
+.thoughtValue {
+  margin-inline-start: 8px;
+  color: var(--aork-text-secondary);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .spinning {
-    animation-duration: 2.4s;
-  }
-}
+.modelPopup { width: min(288px, calc(100vw - 16px)); }
 
-/* The read-only name of a Session's Agent type, shown where the chip can no longer change it. */
-.typeLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--aork-text-tertiary);
-  font-size: 12px;
-  line-height: 18px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.typeLabel svg {
+.reasoningStatus {
   flex: none;
+  margin: 3px 4px 0;
+  padding: 8px;
+  border-top: 1px solid var(--aork-border);
+  color: var(--aork-text-secondary);
+  font-size: 12px;
 }
 
 /* A plain toggle chip (boolean options): the seat's fill stays while it is on. */
@@ -63,7 +41,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-width: 0;
+  min-width: 35px;
   min-height: 28px;
   padding: 0 8px;
   border: 0;
@@ -77,6 +55,8 @@
   cursor: pointer;
   transition: background-color 100ms ease;
 }
+
+.toggle svg { flex: none; }
 
 .toggle[aria-pressed='true'] {
   background: var(--aork-selected);

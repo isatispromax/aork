@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'vitest';
 import { writeFile, readFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { turnSchema } from '@aork/contracts/session';
 import { sessionEnvironment, sessionHost } from './fixtures/session-host.js';
 import { waitUntil as waitFor } from './fixtures/wait-until.js';
 const cleanup:Array<()=>Promise<void>>=[];
@@ -12,7 +13,7 @@ createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line)
 if(r.method==='initialize')send({id:r.id,result:{protocolVersion:1,agentCapabilities:{},authMethods:[]}});
 if(r.method==='session/new')send({id:r.id,result:{sessionId:'native-turn'}});
 if(r.method==='session/prompt'){send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Hello 🌏'}}}});send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call',toolCallId:'display-only',title:'Read notes',status:'in_progress',kind:'read'}}});send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'tool_call_update',toolCallId:'display-only',status:'completed'}}});send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:' — saved'}}}});send({id:r.id,result:{stopReason:'end_turn'}});}});`;
-async function open(source=agent,augment?:Parameters<typeof sessionHost>[1]){const f=await sessionHost(false,augment);cleanup.push(()=>f.close());await writeFile(join(f.directory,'controlled-agent.mjs'),source);const env=await sessionEnvironment(f);const session=(await(await f.command('sessions.create',env.input)).json()).result;const run=(await(await f.command('sessions.startRun',{sessionId:session.id})).json()).result;await waitFor(async()=>await(await f.query()).json(),v=>v.sessions[0]?.execution.state==='ready');return{f,env,session,run};}
+async function open(source=agent,augment?:Parameters<typeof sessionHost>[1],providerId?:string){const f=await sessionHost(false,augment);cleanup.push(()=>f.close());await writeFile(join(f.directory,'controlled-agent.mjs'),source);const env=await sessionEnvironment(f,providerId);const session=(await(await f.command('sessions.create',env.input)).json()).result;const run=(await(await f.command('sessions.startRun',{sessionId:session.id})).json()).result;await waitFor(async()=>await(await f.query()).json(),v=>v.sessions[0]?.execution.state==='ready');return{f,env,session,run};}
 async function timeline(f:Awaited<ReturnType<typeof sessionHost>>,sessionId:string){return await(await fetch(`${f.host.url}/api/resources/sessions.timeline?sessionId=${sessionId}`,{headers:{Cookie:f.cookie}})).json();}
 test('text is accepted once with its whitespace, durable ordered chunks and display-only tools survive refresh and another Turn',async()=>{
  const {f,env,session}=await open();const commandId=crypto.randomUUID();const payload={sessionId:session.id,text:'  Research\n世界  '};
@@ -20,12 +21,118 @@ test('text is accepted once with its whitespace, durable ordered chunks and disp
  expect(await(await f.command('sessions.sendText',payload,commandId)).json()).toEqual(receipt);
  const value=await waitFor(()=>timeline(f,session.id),v=>v.turns?.[0]?.state==='completed');
  expect(value.messages.map((m:{text:string})=>m.text)).toEqual(['  Research\n世界  ','Hello 🌏',' — saved']);expect(value.tools).toEqual([expect.objectContaining({toolCallId:'display-only',title:'Read notes',status:'completed'})]);expect(value.turns[0].stopReason).toBe('end_turn');expect(value.turns[0].usage).toBeUndefined();
+ const { events } = await (await fetch(`${f.host.url}/api/events?after=0&limit=100`, { headers: { Cookie: f.cookie } })).json() as {
+   events: Array<{ type: string; entityId: string; payload: { state?: string } }>;
+ };
+ const completed = events.filter(event => event.entityId === receipt.result.id && (
+   event.type === 'sessions.replyCompleted' || (event.type === 'sessions.turnChanged' && event.payload.state === 'completed')
+ ));
+ expect(completed.map(event => event.type)).toEqual(['sessions.replyCompleted', 'sessions.turnChanged']);
+ expect(completed[0]?.payload).toEqual({ activityId: receipt.result.id, sessionId: session.id, turnId: receipt.result.id });
+ expect(turnSchema.safeParse(completed[1]?.payload).success).toBe(true);
  expect((await f.command('sessions.sendText',{...payload,text:'changed'},commandId)).status).toBe(409);
  const wire=(await readFile(join(env.workspace.directory,'turn-wire'),'utf8')).split('\n').filter(Boolean).map(x=>JSON.parse(x));expect(wire.filter(r=>r.method==='session/prompt').map(r=>r.params.prompt)).toEqual([[{type:'text',text:payload.text}]]);
  expect(await timeline(f,session.id)).toEqual(value);expect((await f.command('sessions.sendText',{sessionId:session.id,text:'next'})).status).toBe(200);await waitFor(()=>timeline(f,session.id),v=>v.turns?.length===2&&v.turns[1].state==='completed');
 });
 const waitingAgent=`import {createInterface} from 'node:readline';import{appendFileSync}from'node:fs';
 if(process.argv[2]==='--version'){console.log('1.2.3');process.exit(0);}let prompt;let last='';const send=x=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...x})+'\\n');createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);appendFileSync('turn-wire',JSON.stringify(r)+'\\n');if(r.method==='initialize')send({id:r.id,result:{protocolVersion:1,agentCapabilities:{},authMethods:[]}});else if(r.method==='session/new')send({id:r.id,result:{sessionId:'native-turn'}});else if(r.method==='session/prompt'){prompt=r;last=r.params.prompt[0].text;send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'May I read it?'}}}});if(last==='permission')send({id:'permission-1',method:'session/request_permission',params:{sessionId:'native-turn',toolCall:{toolCallId:'read-1',title:'Read controlled notes',status:'pending'},options:[{optionId:'once',name:'Allow once',kind:'allow_once'}]}});}else if(r.method==='session/cancel'&&last!=='ignore'){setTimeout(()=>{send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Cancelled safely'}}}});send({id:prompt.id,result:{stopReason:'cancelled'}});},300);}});`;
+test('a written prompt awaiting a silent Agent has distinct evidence from Agent progress', async () => {
+  const source = agent.replace("import {appendFileSync} from 'node:fs'", "import {appendFileSync, existsSync} from 'node:fs'")
+    .replace("if(r.method==='session/prompt'){", `if(r.method==='session/prompt'){
+      if (r.params.prompt[0].text === 'wait for Agent') {
+        const release = setInterval(() => {
+          if (!existsSync('release-silent-prompt')) return;
+          clearInterval(release);
+          send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'First Agent reply'}}}});
+          send({id:r.id,result:{stopReason:'end_turn'}});
+        }, 20);
+        return;
+      }`);
+  const { f, env, session } = await open(source);
+  const response = await f.command('sessions.sendText', { sessionId: session.id, text: 'wait for Agent' });
+  expect(response.status).toBe(200);
+  const { result } = await response.json();
+  expect(result.promptSentAt).toBeUndefined();
+  const awaiting = await waitFor(() => timeline(f, session.id), value => Boolean(value.turns[0]?.promptSentAt), 8_000);
+  expect(awaiting.turns[0]).toMatchObject({ id: result.id, state: 'dispatching' });
+  expect(awaiting.turns[0].hasAgentProgress).toBeUndefined();
+  expect(awaiting.messages.map((message: { role: string }) => message.role)).toEqual(['user']);
+  await writeFile(join(env.workspace.directory, 'release-silent-prompt'), 'reply');
+  const finished = await waitFor(() => timeline(f, session.id), value => value.turns[0]?.state === 'completed');
+  expect(finished.turns[0]).toMatchObject({ promptSentAt: awaiting.turns[0].promptSentAt, hasAgentProgress: true });
+  expect(finished.messages.map((message: { text: string }) => message.text)).toEqual(['wait for Agent', 'First Agent reply']);
+  await f.restart();
+  expect((await timeline(f, session.id)).turns[0]).toEqual(finished.turns[0]);
+});
+
+test('a Claude rate-limit retry is attributed once to its waiting prompt without publishing the native warning', async () => {
+  const source = agent.replace("import {appendFileSync} from 'node:fs'", "import {appendFileSync, existsSync} from 'node:fs'")
+    .replace("if(r.method==='session/prompt'){", `if(r.method==='session/prompt' && r.params.prompt[0].text === 'try provider') {
+      const notice = {
+        id: '514bdc61-8f46-4615-b8dd-6f4d29376558:error', revision: 1, category: 'limit', severity: 'warning',
+        title: 'Private native warning', details: 'HTTP 429 (rate limited). Next attempt in 8s. Private native data', actions: [],
+      };
+      const update = (update, sessionId = 'native-turn') => send({method:'session/update',params:{sessionId,update}});
+      const warning = (changes, sessionId) => update({sessionUpdate:'session_info_update',_meta:{jetbrains:{air:{version:1,sessionFailure:{...notice,...changes}}}}}, sessionId);
+      warning({}, 'unowned-native-session');
+      warning({id:'native-turn:session-error:workflow:1'});
+      warning({details:'HTTP 400 (output token limit). Next attempt now.'});
+      update({sessionUpdate:'usage_update',used:1,size:4096});
+      const retry = setInterval(() => {
+        if (!existsSync('release-provider-warning')) return;
+        clearInterval(retry);
+        warning({});
+        warning({revision:2});
+      }, 20);
+      const reply = setInterval(() => {
+        if (!existsSync('release-provider-reply')) return;
+        clearInterval(reply);
+        update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Provider replied'}});
+        send({id:r.id,result:{stopReason:'end_turn'}});
+      }, 20);
+      return;
+    }
+    if(r.method==='session/prompt' && r.params.prompt[0].text === 'provider terminal failure') {
+      send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'Thinking before provider failure'}}}});
+      send({id:r.id,result:{stopReason:'end_turn',_meta:{jetbrains:{air:{version:1,sessionFailure:{
+        id:'21112dc7-c66f-434d-8fe1-924b492c144e:error',revision:1,category:'service',severity:'error',title:'Private terminal error',actions:['retry'],
+      }}}}}});
+      return;
+    }
+    if(r.method==='session/prompt'){`);
+  const { f, env, session } = await open(source, async ({ distributionDir }) => {
+    const provider = join(distributionDir, 'plugins/session-test-agent/0.1.0/server.js');
+    await writeFile(provider, (await readFile(provider, 'utf8')).replace("id: 'session.test'", "id: 'claude'"));
+  }, 'claude');
+  const response = await f.command('sessions.sendText', { sessionId: session.id, text: 'try provider' });
+  expect(response.status).toBe(200);
+  const { result } = await response.json();
+  const before = await waitFor(() => timeline(f, session.id), value => value.turns[0]?.promptSentAt && value.turns[0]?.usage?.used === 1);
+  expect(before.turns[0].rateLimited).toBeUndefined();
+  await writeFile(join(env.workspace.directory, 'release-provider-warning'), 'retry');
+  const retrying = await waitFor(() => timeline(f, session.id), value => value.turns[0]?.rateLimited === true, 8_000);
+  expect(retrying.turns[0]).toMatchObject({ state: 'dispatching', rateLimited: true });
+  expect(retrying.turns[0].hasAgentProgress).toBeUndefined();
+  expect(JSON.stringify(retrying)).not.toContain('Private native');
+  await writeFile(join(env.workspace.directory, 'release-provider-reply'), 'reply');
+  const finished = await waitFor(() => timeline(f, session.id), value => value.turns[0]?.state === 'completed');
+  expect(finished.turns[0].hasAgentProgress).toBe(true);
+  const wire = (await readFile(join(env.workspace.directory, 'turn-wire'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  expect(wire.find(request => request.method === 'initialize').params.clientCapabilities._meta.jetbrains.air.capabilities).toContain('sessionFailure');
+  expect(wire.filter(request => request.method === 'session/prompt')).toHaveLength(1);
+  const { events } = await (await fetch(`${f.host.url}/api/events?after=0&limit=100`, { headers: { Cookie: f.cookie } })).json();
+  expect(events.filter((event: { entityId: string; type: string; payload: { state: string; rateLimited?: boolean } }) =>
+    event.entityId === result.id && event.type === 'sessions.turnChanged' && event.payload.state === 'dispatching' && event.payload.rateLimited
+  )).toHaveLength(1);
+  expect((await f.command('sessions.sendText', { sessionId: session.id, text: 'provider terminal failure' })).status).toBe(200);
+  const failed = await waitFor(() => timeline(f, session.id), value => ['completed', 'failed'].includes(value.turns[1]?.state));
+  expect(failed.turns[1]).toMatchObject({ state: 'failed', hasAgentProgress: true });
+  expect(failed.dispatchPaused).toBe(true);
+  expect(failed.completedReplies.map((reply: { turnId: string }) => reply.turnId)).toEqual([result.id]);
+  expect(failed.messages.some((message: { text: string }) => message.text === 'Thinking before provider failure')).toBe(true);
+  expect(JSON.stringify(failed)).not.toContain('Private terminal error');
+});
+
 test('pending permission does not block cancel; channels close before semantic cancel and the healthy Run keeps its Claim',async()=>{
  const {f,env,session,run}=await open(waitingAgent);const commandId=crypto.randomUUID();const payload={sessionId:session.id,text:'permission'};const receipt=await(await f.command('sessions.sendText',payload,commandId)).json();
  const pending=await waitFor(async()=>await(await f.query('interactions.pending')).json(),v=>v.pending?.length===1);expect(pending.pending[0]).toMatchObject({turnId:receipt.result.id,runId:run.runId,generation:1,requestId:'permission-1',title:'Read controlled notes'});
@@ -91,6 +198,79 @@ test('bounded ingestion overflow stops only its affected Run and leaves an unrel
 });
 test('reported tool text and actual context usage are retained as display values without executing reports or exposing raw metadata',async()=>{
  const source=agent.replace("toolCallId:'display-only',status:'completed'", "toolCallId:'display-only',status:'completed',content:[{type:'content',content:{type:'text',text:'Read 3 notes'}}],rawInput:{command:'touch reported-tool-must-not-run'},rawOutput:{secret:'private-tool-value'},_meta:{token:'private-meta-value'}").replace("send({id:r.id,result:{stopReason:'end_turn'}});", "send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpdate:'usage_update',used:120,size:4096,cost:{amount:0.025,currency:'USD'}}}});send({id:r.id,result:{stopReason:'end_turn'}});");const {f,env,session}=await open(source);await f.command('sessions.sendText',{sessionId:session.id,text:'report'});const value=await waitFor(()=>timeline(f,session.id),v=>v.turns[0]?.state==='completed');expect(value.tools[0].text).toBe('Read 3 notes');expect(value.turns[0].usage).toEqual({used:120,size:4096,cost:{amount:0.025,currency:'USD'}});expect(JSON.stringify(value)).not.toContain('private-tool-value');expect(JSON.stringify(value)).not.toContain('private-meta-value');await expect(readFile(join(env.workspace.directory,'reported-tool-must-not-run'))).rejects.toMatchObject({code:'ENOENT'});
+});
+test('a completed Edit reports numbered changes in the timeline and preserves them after restart', async () => {
+  const source = agent.replace("if(r.method==='session/prompt'){", `if(r.method==='session/prompt'){
+const report = update => send({method:'session/update',params:{sessionId:'native-turn',update}});
+report({sessionUpdate:'tool_call',toolCallId:'edit-1',title:'Edit config.ts',name:'Edit',kind:'edit',status:'in_progress',content:[
+  {type:'diff',path:'/workspace/config.ts',oldText:'export const config = {\\n  debug: false,\\n};\\n',newText:'export const config = {\\n  debug: true,\\n};\\n'},
+  {type:'content',content:{type:'text',text:'Updated settings'}},
+]});
+report({sessionUpdate:'tool_call_update',toolCallId:'edit-1',status:'completed'});
+`);
+  const { f, session } = await open(source);
+  expect((await f.command('sessions.sendText', { sessionId: session.id, text: 'edit config' })).status).toBe(200);
+  const value = await waitFor(() => timeline(f, session.id), result => result.turns?.[0]?.state === 'completed');
+  const edit = value.tools.find((tool: { toolCallId: string }) => tool.toolCallId === 'edit-1');
+  expect(edit).toMatchObject({
+    name: 'Edit', status: 'completed', text: 'Updated settings',
+    output: [{
+      type: 'diff', path: '/workspace/config.ts', additions: 1, deletions: 1,
+      lines: [
+        { kind: 'context', text: 'export const config = {', oldLine: 1, newLine: 1 },
+        { kind: 'remove', text: '  debug: false,', oldLine: 2 },
+        { kind: 'add', text: '  debug: true,', newLine: 2 },
+        { kind: 'context', text: '};', oldLine: 3, newLine: 3 },
+      ],
+    }],
+  });
+  await f.restart();
+  expect((await timeline(f, session.id)).tools).toContainEqual(edit);
+});
+test('tool output bounds escaped diffs, identifies media, and follows ACP content replacement', async () => {
+  const source = agent.replace("if(r.method==='session/prompt'){", `if(r.method==='session/prompt'){
+const report = update => send({method:'session/update',params:{sessionId:'native-turn',update}});
+const media = 'c3ludGhldGljLW1lZGlh';
+const before = Array.from({length:36}, (_, index) => 'before '+index+' '+(String.fromCharCode(0)+'🌏"').repeat(60)+'\\n').join('');
+const diff = {type:'diff',path:'/workspace/escaped.txt',oldText:before,newText:before.replaceAll('before','after')};
+const terminal = {type:'terminal',terminalId:'synthetic-terminal-id'};
+report({sessionUpdate:'tool_call',toolCallId:'mixed',title:'Mixed output',status:'completed',content:[
+  diff,
+  {type:'diff',path:'/workspace/ending.txt',oldText:'same\\r\\n',newText:'same'},
+  terminal,
+  {type:'content',content:{type:'image',mimeType:'image/png',data:media}},
+  {type:'content',content:{type:'audio',mimeType:'audio/wav',data:media}},
+  {type:'content',content:{type:'resource_link',name:'Build log',uri:'file:///synthetic-resource-uri'}},
+  terminal, terminal, terminal,
+]});
+report({sessionUpdate:'tool_call',toolCallId:'cleared',title:'Replaced output',content:[diff,{type:'content',content:{type:'text',text:'Old text'}}]});
+report({sessionUpdate:'tool_call_update',toolCallId:'cleared',status:'completed',content:[]});
+`);
+  const { f, session } = await open(source);
+  expect((await f.command('sessions.sendText', { sessionId: session.id, text: 'report mixed content' })).status).toBe(200);
+  const value = await waitFor(() => timeline(f, session.id), result => result.turns?.[0]?.state === 'completed');
+  const tools = new Map<string, { toolCallId: string; text?: string; output?: unknown[]; outputTruncated?: true }>(
+    value.tools.map((tool: { toolCallId: string }) => [tool.toolCallId, tool]),
+  );
+  const mixed = tools.get('mixed');
+  expect(mixed?.outputTruncated).toBe(true);
+  expect(mixed?.output).toEqual([
+    expect.objectContaining({ type: 'diff', path: '/workspace/escaped.txt', additions: 36, deletions: 36, truncated: true }),
+    {
+      type: 'diff', path: '/workspace/ending.txt', additions: 1, deletions: 1,
+      lines: [
+        { kind: 'remove', text: 'same', oldLine: 1, ending: 'crlf' },
+        { kind: 'add', text: 'same', newLine: 1, ending: 'none' },
+      ],
+    },
+    { type: 'terminal' }, { type: 'image' }, { type: 'audio' }, { type: 'resource', name: 'Build log' },
+    { type: 'terminal' }, { type: 'terminal' },
+  ]);
+  expect(Buffer.byteLength(JSON.stringify(mixed?.output))).toBeLessThanOrEqual(8000);
+  expect(JSON.stringify(value)).not.toMatch(/c3ludGhldGljLW1lZGlh|synthetic-terminal-id|synthetic-resource-uri|Old text/);
+  expect(tools.get('cleared')).toBeDefined();
+  expect(tools.get('cleared')).not.toHaveProperty('output');
+  expect(tools.get('cleared')).not.toHaveProperty('text');
 });
 test('a read tool\'s path input is distilled into a bounded display value while its command key never projects',async()=>{
  const source=agent.replace("toolCallId:'display-only',title:'Read notes',status:'in_progress',kind:'read'","toolCallId:'display-only',title:'Read notes',status:'in_progress',kind:'read',name:'Read',rawInput:{file_path:'/tmp/notes/契约.md',command:'rm -rf reported-tool-must-not-run'}");const {f,session}=await open(source);await f.command('sessions.sendText',{sessionId:session.id,text:'read'});const value=await waitFor(()=>timeline(f,session.id),v=>v.turns[0]?.state==='completed');expect(value.tools[0].input).toContain('/tmp/notes/契约.md');expect(value.tools[0].input).not.toContain('rm -rf');expect(JSON.stringify(value)).not.toContain('reported-tool-must-not-run');
@@ -274,6 +454,65 @@ send({method:'session/update',params:{sessionId:'native-turn',update:{sessionUpd
   const foreground = tool('fg-1');
   expect(foreground.detail).toMatchObject({ kind: 'subagent', name: 'researcher', prompt: '前台调研', result: '完成' });
   expect(foreground.detail).not.toHaveProperty('background');
+}, 30_000);
+
+test('a background subagent keeps updating its first Turn after the reply and during another prompt', async () => {
+  const source = agent.replace("import {appendFileSync} from 'node:fs'", "import {appendFileSync, existsSync} from 'node:fs'")
+    .replace("if(r.method==='session/prompt'){", `if(r.method==='session/prompt'){
+      const update = (entry, sessionId = 'native-turn') => send({method:'session/update',params:{sessionId,update:entry}});
+      const patch = (toolCallId, status, result, sessionId) => update({sessionUpdate:'tool_call_update',toolCallId,status,rawOutput:{result}},sessionId);
+      if (r.params.prompt[0].text === 'launch') {
+        update({sessionUpdate:'tool_call',toolCallId:'background-review',title:'Review notes',status:'in_progress',name:'Task',rawInput:{subagent_type:'reviewer',prompt:'Review the notes',run_in_background:true}});
+        update({sessionUpdate:'tool_call',toolCallId:'reused-review',title:'Original review',status:'in_progress',name:'Task',rawInput:{subagent_type:'reviewer',prompt:'Original review',run_in_background:true}});
+        for (let index = 0; index < 127; index++) {
+          update({sessionUpdate:'tool_call',toolCallId:'parallel-' + index,title:'Parallel review',status:'in_progress',name:'Task',rawInput:{subagent_type:'reviewer',run_in_background:true}});
+        }
+        update({sessionUpdate:'tool_call',toolCallId:'foreground-review',title:'Check title',status:'in_progress',name:'Task',rawInput:{subagent_type:'reviewer',prompt:'Check the title'}});
+        update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Background work started'}});
+        send({id:r.id,result:{stopReason:'end_turn'}});
+        const timer = setInterval(() => {
+          if (!existsSync('release-background-review')) return;
+          clearInterval(timer);
+          patch('background-review','in_progress','Read the notes');
+        },20);
+        return;
+      }
+      patch('background-review','completed','Wrong session report','different-native-session');
+      patch('foreground-review','completed','Late foreground report');
+      patch('background-review','completed','Finished reviewing');
+      patch('background-review','in_progress','Late progress report');
+      patch('background-review','failed','Conflicting terminal report');
+      update({sessionUpdate:'tool_call',toolCallId:'reused-review',title:'Read new notes',status:'in_progress',name:'Read'});
+      patch('reused-review','completed','Unattributed report');
+      patch('update-only-call','completed','The adapter did not report a separate launch');
+    `);
+  const { f, env, session } = await open(source);
+  await f.command('sessions.sendText', { sessionId: session.id, text: 'launch' });
+  const first = await waitFor(() => timeline(f, session.id), value => value.turns[0]?.state === 'completed');
+  const report = (value: typeof first) => value.tools.find((tool: { toolCallId: string }) => tool.toolCallId === 'background-review');
+  expect(report(first)).toMatchObject({ turnId: first.turns[0].id, status: 'in_progress' });
+  expect(first.tools.find((tool: { toolCallId: string }) => tool.toolCallId === 'parallel-126')).toMatchObject({
+    status: 'in_progress', detail: { kind: 'subagent', background: true, trackingUnavailable: true },
+  });
+  await writeFile(join(env.workspace.directory, 'release-background-review'), 'continue');
+  await waitFor(() => timeline(f, session.id), value => report(value)?.detail?.result === 'Read the notes');
+  await f.command('sessions.sendText', { sessionId: session.id, text: 'next prompt' });
+  const latest = await waitFor(() => timeline(f, session.id), value => value.turns[1]?.state === 'completed');
+  expect(report(latest)).toMatchObject({
+    turnId: first.turns[0].id, order: report(first).order, status: 'completed',
+    detail: { kind: 'subagent', background: true, prompt: 'Review the notes', result: 'Finished reviewing' },
+  });
+  expect(latest.tools.filter((tool: { turnId: string }) => tool.turnId === latest.turns[1].id)).toEqual([
+    expect.objectContaining({ toolCallId: 'reused-review', title: 'Read new notes', status: 'in_progress' }),
+    expect.objectContaining({ toolCallId: 'update-only-call', status: 'completed' }),
+    expect.objectContaining({ toolCallId: 'display-only', status: 'completed' }),
+  ]);
+  expect(latest.tools.find((tool: { toolCallId: string }) => tool.toolCallId === 'reused-review')).toMatchObject({
+    turnId: first.turns[0].id, title: 'Original review', status: 'in_progress', detail: { trackingUnavailable: true },
+  });
+  expect(latest.tools.find((tool: { toolCallId: string }) => tool.toolCallId === 'foreground-review')).toMatchObject({
+    turnId: first.turns[0].id, status: 'in_progress',
+  });
 }, 30_000);
 
 test('subagent_update creates and updates a subagent report in place while mapping terminal states without altering the contract', async () => {

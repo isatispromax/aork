@@ -147,6 +147,8 @@
    clicks back, so dragging works from the bare header and never steals a press from a
    control. Browsers ignore both properties. */
 .header { position: relative; z-index: 1; -webkit-app-region: drag; }
+/* On short screens the notification panel overlaps the sticky composer or new-session controls. */
+.header:has([data-notification-panel]) { z-index: 11; }
 .header :is(button, a, input, select, textarea, summary, label, [role="button"], [role="menuitem"], [role="combobox"], [role="tab"], [contenteditable]:not([contenteditable="false"]), [data-no-drag]) { -webkit-app-region: no-drag; }
 .heading { min-width: 0; flex: 1; }
 .heading > header { height: auto; border: 0; padding: 0; gap: 8px; }
@@ -365,8 +367,8 @@
     background: #11182766;
 }
 
-.notifications { flex: none; }
-.notifications button {
+.notifications { display: flex; flex: none; align-items: center; gap: 4px; }
+.notifications > button {
     padding: 4px 8px;
     border-color: transparent;
     background: transparent;
@@ -400,7 +402,7 @@
 @media (hover: hover) {
     .layout .iconButton:hover:not(:disabled), .menu summary:hover,
     .navigation > button:hover:not(:disabled), .railFooter > button:hover:not(:disabled),
-    .notifications button:hover:not(:disabled), .menu [role=menu] > button:hover:not(:disabled) {
+    .notifications > button:hover:not(:disabled), .menu [role=menu] > button:hover:not(:disabled) {
         background: var(--workbench-hover);
         color: var(--aork-text);
     }
@@ -408,6 +410,7 @@
 
 .overview { max-width: 780px; margin: 0 auto; padding: 28px 32px; }
 .overview h1 { font-size: 20px; font-weight: 550; }
+.overviewSummary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 .overview article { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; border-bottom: 1px solid var(--aork-border); padding: 16px 0; }
 .overview article strong { flex: 1; min-width: 120px; overflow-wrap: anywhere; }
 .overview article span { color: var(--aork-muted); font-size: 12px; }
@@ -419,9 +422,18 @@
     z-index: 70;
     display: grid;
     grid-template-columns: 268px minmax(0, 1fr);
+    padding-top: var(--aork-window-inset-top, 0px);
     background: var(--aork-background);
     color: var(--aork-text);
     font: 14px/1.5 var(--aork-font);
+}
+/* The full-window layer covers the workbench's usual desktop drag surface. */
+.settingsLayer::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto;
+    height: var(--aork-window-inset-top, 0px);
+    -webkit-app-region: drag;
 }
 .settingsLayer button { box-sizing: border-box; }
 .settingsNav {
@@ -649,6 +661,22 @@
 .settingsRowText { display: grid; gap: 2px; flex: 1; min-width: 0; }
 .settingsRowText strong { font-weight: 550; }
 .settingsRowText span { font-size: 12px; color: var(--aork-muted); }
+.settingsSelect {
+    flex: none;
+    max-width: 100%;
+    min-width: 104px;
+    min-height: 32px;
+    padding: 4px 8px;
+    border: 1px solid var(--aork-border);
+    border-radius: var(--aork-radius-md);
+    background: var(--aork-surface);
+    color: var(--aork-text);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+.settingsSelect:focus-visible { outline: 2px solid var(--aork-accent); outline-offset: 2px; }
+.settingsSelect:disabled { cursor: default; }
 .settingsSegmented {
     flex: none;
     display: inline-flex;
@@ -707,6 +735,6 @@
     .inspector { width: 100vw; }
     .header { padding-inline: 8px; gap: 3px; }
     .heading > header span { display: none; }
-    .notifications button { padding: 4px; }
+    .notifications > button { padding: 4px; }
     .overview { padding: 20px 16px; }
 }

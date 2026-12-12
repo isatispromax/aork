@@ -6,7 +6,7 @@ import { resolve, join, extname } from 'node:path';
 import { z } from 'zod';
 import { API_VERSION, SDK_VERSION, AorkError, distributionProfileSchema } from '@aork/sdk';
 import type { Bootstrap, Diagnostic, DistributionProfile } from '@aork/sdk';
-import { activateGraph, affectedPluginClosure, validateConfiguration, preflightRepositories, inspectCatalog, inspectGraph, inspectPackageManifest, maintainPlugin } from '@aork/kernel';
+import { activateGraph, affectedPluginClosure, validateConfiguration, preflightRepositories, readRepositoryDeclaration, inspectCatalog, inspectGraph, inspectPackageManifest, maintainPlugin } from '@aork/kernel';
 import type { ActiveGraph, PluginGraph } from '@aork/kernel';
 import { openStorage } from '@aork/storage';
 import { createHttpTransport } from '@aork/transport-http';
@@ -14,7 +14,7 @@ import type { PublicAsset } from '@aork/transport-http';
 import { AUTHORIZATION_SERVICE, PLUGIN_DIAGNOSTICS_SERVICE, PLUGIN_MANAGEMENT_SERVICE } from '@aork/sdk/server';
 import type { AuthorizationService, PluginManagementService } from '@aork/sdk/server';
 
-export interface HostOptions { dataDir: string; host?: string; port?: number; distributionDir?: string; insecureLoopback?: boolean; publicOrigin?: string }
+export interface HostOptions { dataDir: string; host?: string; port?: number; distributionDir?: string; insecureLoopback?: boolean; publicOrigin?: string; devReload?: boolean }
 const startupSchema = z.object({ version: z.literal(1), host: z.string().min(1), port: z.number().int().min(0).max(65535), insecureLoopback: z.boolean().default(false), publicOrigin: z.string().nullable().default(null) }).strict();
 const contentType = (path: string) => ({ '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.woff2': 'font/woff2' })[extname(path)] ?? 'application/octet-stream';
 
@@ -50,7 +50,7 @@ export async function startHost(options: HostOptions) {
         const next = await inspectGraph(candidate, join(distributionDir, 'plugins'), join(storage.dataDir, 'plugins'));
         if (next.diagnostics.length) throw new GraphPreflightError(next.diagnostics[0]!);
         for(const pkg of next.packages){const before=graph.packages.find(item=>item.manifest.id===pkg.manifest.id);if(before&&before.hash!==pkg.hash)throw new AorkError('PLUGIN_MAINTENANCE_REQUIRED','Replacing loaded package files requires maintenance and a restart',409);}
-        await preflightRepositories(next,storage.durable.bind);
+        await preflightRepositories(next.packages,storage.durable.bind);
         const nextAssets = await distributionAssets(distributionDir, next);
         if (!active) throw new AorkError('PLUGIN_GRAPH_UNAVAILABLE', 'Use local profile repair before changing plugins', 503);
         await active.reconfigure(next,()=>{
@@ -113,7 +113,8 @@ export async function startHost(options: HostOptions) {
     if(active)storage.scope('@host/lifecycle').set('started',true);
     if (!persistedProfile) storage.saveProfile(graph.profile);
     const importMap = await readFile(join(distributionDir, 'runtime/import-map.json'), 'utf8');
-    const html = (await readFile(join(distributionDir, 'web/index.html'), 'utf8')).replace('<!--AORK_IMPORT_MAP-->', `<script type="importmap">${importMap.replaceAll('<', '\\u003c')}</script>`);
+    const devReload = options.devReload ? `<meta name="aork-dev-epoch" content="${hostEpoch}" />` : '';
+    const html = (await readFile(join(distributionDir, 'web/index.html'), 'utf8')).replace('<!--AORK_IMPORT_MAP-->', `${devReload}<script type="importmap">${importMap.replaceAll('<', '\\u003c')}</script>`);
     const bootstrap = (access: Bootstrap['access']): Bootstrap => ({
       apiVersion: API_VERSION, sdkVersion: SDK_VERSION, hostEpoch, pluginGraphHash: graph.hash,
       profile: publicProfile(graph.profile), access, diagnostics:[...diagnostics,...(active?.lifecycleDiagnostics??[])], ui: { ...graph.profile.ui, renderers: graph.renderers },
@@ -204,7 +205,7 @@ export async function maintainProfile(options: { dataDir: string; distributionDi
     const profile: DistributionProfile = distributionProfileSchema.parse(options.profile ?? storage.loadProfile() ?? await loadInitialProfile(storage.dataDir) ?? JSON.parse(await readFile(join(distributionDir, 'profiles/personal-server.json'), 'utf8')));
     const graph = await inspectGraph(profile, join(distributionDir, 'plugins'), join(storage.dataDir, 'plugins'));
     if (options.profile && graph.diagnostics.length) throw new GraphPreflightError(graph.diagnostics[0]!);
-    if(options.profile){storage.checkProfile(profile);if(storage.scope('@host/lifecycle').get('started')===true)await preflightRepositories(graph,storage.durable.bind);}
+    if(options.profile){storage.checkProfile(profile);if(storage.scope('@host/lifecycle').get('started')===true)await preflightRepositories(graph.packages,storage.durable.bind);}
     if (options.profile) storage.saveProfile(profile);
     const catalog = [];
     for (const [source, directory] of [['distribution', join(distributionDir, 'plugins')], ['installed', join(storage.dataDir, 'plugins')]] as const) {
@@ -212,4 +213,47 @@ export async function maintainProfile(options: { dataDir: string; distributionDi
     }
     return { profile: publicProfile(profile), rejected: await loadRejection(storage.dataDir), startup: storage.loadStartup(), pluginGraphHash: graph.hash, diagnostics: graph.diagnostics, catalog, plugins: graph.packages.map(pkg => ({ id: pkg.manifest.id, version: pkg.manifest.version })) };
   } catch (error) { if (options.profile) await recordRejection(storage.dataDir, error); throw error; } finally { await storage.close(); }
+}
+
+/** Local maintenance for an installed exact version whose repository has never been initialized. */
+export async function enablePluginWithInitialSchema(options: { dataDir: string; distributionDir?: string; pluginId: string; version: string; grants?: string[] }) {
+  const { pluginId, version } = options;
+  const storage = await openStorage(options.dataDir, { fileMustExist: true });
+  try {
+    const savedProfile = storage.loadProfile();
+    if (!savedProfile || storage.scope('@host/lifecycle').get('started') !== true) {
+      throw new AorkError('PLUGIN_INSTANCE_NOT_INITIALIZED', 'Start the Host successfully before using offline plugin enable', 409);
+    }
+    const profile = distributionProfileSchema.parse(savedProfile);
+    const selection = profile.plugins.find(plugin => plugin.id === pluginId);
+    if (selection) {
+      if (selection.version !== version) throw new AorkError('PLUGIN_VERSION_CHANGE_REQUIRES_MAINTENANCE', 'Replacing a previously selected version requires upgrade maintenance', 409);
+      selection.enabled = true;
+      if (options.grants?.length) selection.grants = [...new Set([...(selection.grants ?? []), ...options.grants])];
+    } else {
+      profile.plugins.push({ id: pluginId, version, enabled: true, ...(options.grants?.length ? { grants: [...new Set(options.grants)] } : {}) });
+    }
+
+    const distributionDir = resolve(options.distributionDir ?? 'dist');
+    const graph = await inspectGraph(profile, join(distributionDir, 'plugins'), join(storage.dataDir, 'plugins'));
+    if (graph.diagnostics.length) throw new GraphPreflightError(graph.diagnostics[0]!);
+    storage.checkProfile(graph.profile);
+    const target = graph.packages.find(pkg => pkg.manifest.id === pluginId);
+    if (!target) throw new AorkError('PLUGIN_NOT_INSTALLED', `${pluginId}@${version} is not installed`, 404);
+    await preflightRepositories(graph.packages.filter(pkg => pkg !== target), storage.durable.bind);
+
+    try {
+      const declaration = await readRepositoryDeclaration(target);
+      storage.saveProfileWithInitialRepository(graph.profile, pluginId, declaration);
+    } catch (error) {
+      if (error instanceof AorkError) throw error;
+      throw new AorkError('PLUGIN_INITIAL_SCHEMA_FAILED', `${pluginId}@${version} could not initialize or validate its repository`, 409);
+    }
+    return { enabled: { id: pluginId, version }, pluginGraphHash: graph.hash };
+  } catch (error) {
+    await recordRejection(storage.dataDir, error);
+    throw error;
+  } finally {
+    await storage.close();
+  }
 }

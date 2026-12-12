@@ -1,14 +1,15 @@
-/* A Turn and its rows, after deepseek-harness's ui-chat (MessageItem, ChatGroupSeat, ReasoningRow,
-   TurnTailNodeView) and ui-tool (ToolRow) stylesheets, MIT. Process rows are 24px lines of
-   tertiary text; the reader's message is a right-aligned bubble; the reply is plain body text. */
+/* Conversation bubbles and work summaries follow ZCode (Apache-2.0). The tool disclosures
+   retain Aork's DeepSeek Harness styles (MIT). */
 
 .turn {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 20px;
   min-width: 0;
-  padding: 14px 0 6px;
+  padding: 20px 0;
 }
+
+.turn + .turn { padding-top: 40px; }
 
 .hidden {
   position: absolute;
@@ -25,25 +26,41 @@
   display: flex;
   align-items: flex-end;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 8px;
 }
 
 .userStack {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 6px;
-  max-width: min(82%, 640px);
+  gap: 4px;
+  max-width: 100%;
   min-width: 0;
 }
 
+@container (min-width: 624px) {
+  .userStack { max-width: min(36rem, calc(100% - 48px)); }
+}
+
 .userBubble {
+  box-sizing: border-box;
   min-width: 0;
-  padding: 10px 16px;
-  border-radius: var(--aork-radius-xl);
-  background: var(--aork-user);
+  max-width: 100%;
+  padding: 12px 16px;
+  border: 1px solid var(--aork-border);
+  border-radius: 12px 2px 12px 12px;
+  background: var(--aork-surface);
   color: var(--aork-text);
 }
+
+.userBody { position: relative; }
+
+.userPreview {
+  overflow: hidden;
+  transition: max-height 240ms ease-out;
+}
+
+.userPreview[data-faded] { mask-image: linear-gradient(black 68%, transparent); }
 
 .userText {
   font-size: 14px;
@@ -52,30 +69,88 @@
   overflow-wrap: anywhere;
 }
 
+.userToggle { display: flex; justify-content: center; padding-top: 8px; }
+
+.userBody:not([data-expanded]) .userToggle {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 0;
+}
+
+.userToggle button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--aork-border);
+  border-radius: 999px;
+  background: var(--aork-background);
+  color: var(--aork-text-secondary);
+  cursor: pointer;
+}
+
+.userToggle button:hover { background: var(--aork-surface); color: var(--aork-text); }
+.userToggle button:focus-visible { outline: 2px solid var(--aork-accent); outline-offset: 2px; }
+
 /* ── The reply ───────────────────────────────────────────────────────────────────────── */
 
 .agentColumn {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 20px;
   min-width: 0;
+}
+
+.blockSeat { min-width: 0; }
+.blockSeat[hidden], .groupTitle[hidden] { display: none; }
+
+.agentColumn:empty { display: none; }
+
+.workHeader {
+  padding-block-end: 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--aork-border) 55%, transparent);
+}
+
+.workHeader .groupTitle { min-height: 20px; }
+
+.workDuration {
+  margin: 0;
+  color: var(--aork-text-tertiary);
+  font-size: 14px;
+  line-height: 20px;
 }
 
 .agent {
   min-width: 0;
-  padding: 0 4px;
   color: var(--aork-text);
   font-size: 14px;
   line-height: 24px;
 }
 
-/* A reply keeps the line breaks its own text carries, as the reader's message does: agents write
-   line-oriented output, and Markdown folds single newlines into one run-on paragraph that measures
-   far shorter than what the Agent actually sent. */
-.agent p { white-space: pre-wrap; }
+.running {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
 
-/* While the reply streams, the kit's Markdown caret rides the reply's last block; this sheet no
-   longer draws one of its own, which used to blink on a second line outside the Markdown body. */
+.runningLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--aork-text-secondary);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.runningDuration {
+  color: var(--aork-text-tertiary);
+  font: 11px/20px var(--aork-font-code);
+  font-variant-numeric: tabular-nums;
+}
+
+.runningLabel > [data-activity-indicator] { margin-inline: 1px 0; }
 
 /* The Turn's own line: its state when it is not simply done, its usage, and hover-revealed actions. */
 .tail {
@@ -83,30 +158,30 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 4px 12px;
-  min-height: 28px;
+  min-height: 24px;
   color: var(--aork-text-caption);
   font-size: 12px;
   line-height: 18px;
 }
 
-.tail[data-reveal='hover'] > :not(:first-child) {
-  opacity: 0;
-  transition: opacity 80ms ease;
+.contextUsage { margin-inline-start: auto; color: var(--aork-text-caption); font-size: 12px; line-height: 18px; }
+
+.userActions, .replyActions, .forkAction { display: flex; align-items: center; gap: 4px; }
+
+@media (hover: hover) {
+  .userActions, .replyActions {
+    opacity: 0;
+    transition: opacity 100ms ease;
+  }
+
+  .userStack:hover .userActions,
+  .userActions:focus-within,
+  .agentColumn:hover .replyActions,
+  .replyActions:focus-within,
+  .replyActions:has([role='alert']) { opacity: 1; }
 }
 
-/* The reveal follows the whole message's hover, not just the tail's own line, so the copy button
-   appears while the reader is over the reply body too (dsh MessageIconActions). */
-.turn:hover .tail[data-reveal='hover'] > :not(:first-child),
-.turn:hover .tail[data-reveal='hover']:focus-within > :not(:first-child),
-.tail[data-reveal='hover']:focus-within > :not(:first-child) {
-  opacity: 1;
-}
-
-@media (hover: none) {
-  .tail[data-reveal='hover'] > :not(:first-child) { opacity: 1; }
-}
-
-.copy {
+.copy, .replyButton {
   display: inline-grid;
   place-items: center;
   width: 24px;
@@ -125,10 +200,12 @@
 .failedMark { color: var(--aork-error); }
 
 @media (hover: hover) {
-  .copy:hover { background: var(--aork-hover); color: var(--aork-text); }
+  :is(.copy, .replyButton):hover { background: var(--aork-hover); color: var(--aork-text); }
 }
 
-.copy:focus-visible { outline: 2px solid var(--aork-accent); outline-offset: 2px; }
+:is(.copy, .replyButton):focus-visible { outline: 2px solid var(--aork-accent); outline-offset: 2px; }
+.replyButton:disabled { cursor: progress; opacity: 0.6; }
+.forkAction { flex-wrap: wrap; }
 
 .turnError,
 .turnNote {
@@ -147,18 +224,24 @@
 
 .group { min-width: 0; }
 
+.group:not([data-bundled], [data-running], [data-flat]) {
+  padding-bottom: 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--aork-border) 72%, transparent);
+}
+
 .groupTitle {
   display: flex;
+  min-width: 0;
   max-width: 100%;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   padding: 0;
   border: 0;
   background: none;
   color: var(--aork-text-tertiary);
   font: inherit;
-  font-size: 13px;
-  line-height: 24px;
+  font-size: 14px;
+  line-height: 20px;
   text-align: left;
   cursor: pointer;
   transition: color 100ms ease;
@@ -170,35 +253,24 @@
 
 .groupTitle:focus-visible { outline: 2px solid var(--aork-accent); outline-offset: 2px; }
 
-.groupLeading {
-  position: relative;
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-}
-
-.groupIcon,
 .groupChevron {
-  position: absolute;
-  inset: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: opacity 100ms ease;
+  flex: none;
+  color: var(--aork-text-caption);
+  transition: rotate 120ms ease;
 }
 
-.groupChevron { opacity: 0; }
-.groupTitle:hover .groupIcon,
-.groupTitle:focus-visible .groupIcon,
-.groupTitle[aria-expanded='true'] .groupIcon { opacity: 0; }
-.groupTitle:hover .groupChevron,
-.groupTitle:focus-visible .groupChevron,
-.groupTitle[aria-expanded='true'] .groupChevron { opacity: 1; }
+.groupTitle[aria-expanded='true'] .groupChevron { rotate: 90deg; }
+
+.groupIcon {
+  display: grid;
+  flex: 0 0 16px;
+  place-items: center;
+}
+
+.group[data-bundled] .groupTitle[aria-expanded='false']:not(:hover, :focus-visible) .groupChevron { opacity: 0; }
 
 .groupLabel {
+  display: block;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -206,12 +278,13 @@
 }
 
 .groupDetail { color: var(--aork-text-caption); }
+.groupLabel[data-failed] { color: var(--aork-error); }
 
-.groupCount {
-  flex: none;
-  margin-left: 4px;
-  color: var(--aork-text-caption);
-  font-size: 12px;
+.processBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
 }
 
 /* The group body stays mounted and folds on a grid track (dsh flow-motion's cadence): the track
@@ -248,15 +321,26 @@
 .groupContent {
   display: flex;
   flex-direction: column;
-  max-height: min(520px, 60vh);
   margin: 2px 0 6px;
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
 }
 
 .groupContent > * { flex-shrink: 0; }
 
 .groupContent > :not([hidden]):not(:empty) ~ :not([hidden]):not(:empty) { margin-top: 2px; }
+
+.group[data-flat] :is(.groupBody, .groupItem, .groupContent) { overflow: visible; }
+.group[data-flat] .groupBody { display: block; }
+.group[data-flat] .groupContent { margin-block: 0; }
+
+.group[data-bundled]:not([data-flat]) .groupContent {
+  gap: 8px;
+  margin: 8px 0 0 7px;
+  padding-inline-start: 16px;
+  border-inline-start: 1px solid var(--aork-border);
+  overflow: visible;
+}
+
+.group[data-bundled]:not([data-flat]) .groupContent > * { margin-top: 0; }
 
 /* ── Process rows (dsh DisclosureRow + ToolRow) ──────────────────────────────────────── */
 
@@ -265,7 +349,7 @@
   min-width: 0;
 }
 
-.report[data-state='error'] .weakTitle { color: var(--aork-error); }
+.report[data-state='error'] .toolTitle { color: var(--aork-error); }
 
 /* The reasoning row and the question row carry their own marks beside the glyph. */
 .thought .weakTitle { color: var(--aork-text-tertiary); }
@@ -293,10 +377,11 @@
 /* The disclosure row's own geometry lives in the kit; these place its parts on the line. */
 .row { overflow: hidden; }
 .leading { flex-shrink: 0; }
+.processBlock .row .leading { margin-inline-end: 8px; }
+.group[data-bundled]:not([data-flat]) .row .leading { display: none; }
+.group[data-bundled]:not([data-flat]) :is(.thought, [data-tool-kind='think']) .row .leading { display: inline-flex; }
 
 .weakTitle { font-weight: 400; }
-.subagentTitle { font-weight: 500; color: var(--aork-text-secondary); }
-
 .dot {
   flex: none;
   width: 2px;
@@ -324,61 +409,46 @@
 
 .errorSummary { color: var(--aork-error); }
 
-/* The accessory slot's own gap (8px) already separates the check from the row; no extra margin. */
-.done { flex: none; color: var(--aork-success); }
-
-/* The subagent: a tinted avatar stands in for the tool glyph, and its report opens below. */
-.subagent .avatar {
-  display: inline-grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--aork-primary) 14%, transparent);
-  color: var(--aork-primary);
+.toolTitle {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.subagentBody,
+.toolSummary { flex-shrink: 3; }
+
+.toolStatus {
+  flex: none;
+  padding: 0 6px;
+  border-radius: var(--aork-radius-sm);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  color: var(--aork-text-secondary);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.toolStatus[data-status='in_progress'] { color: color-mix(in srgb, var(--aork-primary) 76%, var(--aork-text)); }
+.toolStatus[data-status='failed'] { color: color-mix(in srgb, var(--aork-error) 76%, var(--aork-text)); }
+
+.toolContent {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  margin: 4px 0 6px 22px;
+}
+
+.group[data-bundled]:not([data-flat]) .toolContent { margin-inline-start: 0; }
+
 .thoughtBody {
   margin: 2px 0 8px 4px;
+  padding-left: 18px;
   font-size: 13px;
   line-height: 22px;
   color: var(--aork-text-secondary);
 }
-
-.thoughtBody { padding-left: 18px; }
-
-.card {
-  padding: 10px 14px;
-  border: 0.5px solid var(--aork-border);
-  border-radius: var(--aork-radius-lg);
-  background: var(--aork-surface);
-  color: var(--aork-text-secondary);
-}
-
-.card + .card { margin-top: 6px; }
-
-.card h4 {
-  margin: 0 0 4px;
-  color: var(--aork-text-tertiary);
-  font-size: 11px;
-  line-height: 16px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-}
-
-/* A tool call's input/output text inside its titled card: as it came, scrollable when long. */
-.io {
-  max-height: 300px;
-  margin: 0;
-  overflow: auto;
-  color: var(--aork-text-secondary);
-  font: 12px/18px var(--aork-font-code);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.io[data-error] { color: var(--aork-error); }
 
 /* ── The task list (dsh TodoPanel rows, ZCode todo block) ────────────────────────────── */
 
@@ -455,8 +525,6 @@
 /* A Turn that has not been answered yet: the reader's message is on screen but not sent. */
 .pending { opacity: 0.9; }
 
-.pendingBubble { opacity: 0.85; }
-
 .pendingStatus {
   display: flex;
   align-items: center;
@@ -490,14 +558,11 @@
 }
 
 @media (max-width: 640px) {
-  .turn { gap: 12px; padding-block: 12px 4px; }
-  .userStack { max-width: 92%; }
+  .turn { gap: 12px; padding-block: 16px 8px; }
+  .turn + .turn { padding-top: 20px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  /* The reveal rule is re-stated at .turn specificity so it out-ranks the (0,3,0) hover-reveal
-     transition above; the fold items are named open and closed alike. */
-  .groupTitle, .groupIcon, .groupChevron, .copy { transition: none; }
-  .turn .tail > *, .turn .tail[data-reveal='hover'] > :not(:first-child) { transition: none; }
+  .groupTitle, .groupChevron, .copy, .userActions, .replyActions, .userPreview { transition: none; }
   .groupBody, .groupItem, .groupBody[data-open] > .groupItem { transition: none; }
 }

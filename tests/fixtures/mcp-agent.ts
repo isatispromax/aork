@@ -80,7 +80,10 @@ createInterface({ input: process.stdin }).on('line', line => {
             send({ id: request.id, result: { configOptions: configuration.configOptions } });
         }
         if (request.method === 'session/prompt') {
-            const input = JSON.parse(request.params.prompt[0].text);
+            // A later Run that continued no native session carries recent conversation ahead of the input.
+            const text = request.params.prompt[0].text as string;
+            const marker = text.lastIndexOf('\nNew user message:\n');
+            const input = JSON.parse(marker < 0 ? text : text.slice(marker + '\nNew user message:\n'.length));
             if (input.disconnectBridge) {
                 await client.close();
                 return;

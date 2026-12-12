@@ -59,7 +59,9 @@ test('public composer preserves IME and multiline text, and persisted messages a
   test.setTimeout(120_000);
   const f = await sessionHost();
   try {
-    await writeFile(join(f.directory, 'controlled-agent.mjs'), agent);
+    const usageAgent = agent.replace("await sleep(150);\nsend({id:request.id,result:{stopReason:'end_turn'}});", update =>
+      `send({method:'session/update',params:{sessionId:'browser-turn-native',update:{sessionUpdate:'usage_update',used:12500,size:1500000}}});\n${update}`);
+    await writeFile(join(f.directory, 'controlled-agent.mjs'), usageAgent);
     const env = await sessionEnvironment(f);
     const session = (await (await f.command('sessions.create', env.input)).json()).result;
     await page.goto(f.host.accessUrl);
@@ -93,18 +95,170 @@ test('public composer preserves IME and multiline text, and persisted messages a
     // folds to its summary once the Turn has finished and is no longer the latest one.
     const turn = await openProcessGroup(page, 1);
     await expect(turn.locator("[data-tool-kind='read']").getByText('Read source notes', { exact: true })).toBeVisible();
-    // The finished tail carries a 复制 button for the reply (there is no 用量未知 · 费用未知 line).
     await expect(turn.getByRole('button', { name: '复制', exact: true })).toBeVisible();
+    const contextUsage = turn.getByText('上下文 12.5k / 1.5M', { exact: true });
+    await expect(contextUsage).toBeVisible();
     await page.reload();
     await expect(messages.getByText('  研究\n世界  ', { exact: true })).toBeVisible();
     await expect(messages.getByText('A saved answer 🌏', { exact: true })).toBeVisible();
+    await expect(contextUsage).toBeVisible();
     await page.screenshot({ path: '/tmp/aork-ticket12-turns-desktop.png', fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 }); expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: '/tmp/aork-ticket12-turns-mobile.png', fullPage: true });
   } finally { await page.goto('about:blank').catch(() => {}); await f.close(); }
 });
 
-test('an uncertain accepted send keeps its original command identity and draft through reload', async ({ page }) => {
+test('streamed Markdown staggers complete prose, keeps highlighted code in place, and follows only at the bottom', async ({ page }) => {
+  test.setTimeout(120_000);
+  const f = await sessionHost();
+  const initialCode = 'const answer = 42;\n' + '// An example line\n'.repeat(65);
+  const appendedCode = 'console.log(answer);\n' + '// Another example line\n'.repeat(12);
+  const heading = '编码示例 👩🏽‍💻 Live example';
+  const explanation = 'The code now prints the answer.';
+  const lastParagraph = 'The example is complete.';
+  const progressiveAgent = `import { existsSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+if (process.argv[2] === '--version') { console.log('1.2.3'); process.exit(0); }
+const sessionId = 'progressive-markdown';
+const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\\n');
+const chunk = text => send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
+async function waitForStage(stage) {
+  const gate = new URL('./markdown-' + stage, import.meta.url);
+  while (!existsSync(gate)) await delay(20);
+}
+createInterface({ input: process.stdin }).on('line', async line => {
+  const request = JSON.parse(line);
+  if (request.method === 'initialize') send({ id: request.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } });
+  if (request.method === 'session/new') send({ id: request.id, result: { sessionId } });
+  if (request.method !== 'session/prompt') return;
+  chunk(${JSON.stringify(`**${heading}**\n\n\`\`\`js\n${initialCode}`)});
+  await waitForStage('append');
+  chunk(${JSON.stringify(`${appendedCode}\`\`\`\n\n${explanation}`)});
+  await waitForStage('extend');
+  chunk(${JSON.stringify(`${'\n\nA short note about the example.'.repeat(12)}\n\n_${lastParagraph}_`)});
+  await waitForStage('finish');
+  send({ id: request.id, result: { stopReason: 'end_turn' } });
+});`;
+  const advance = (stage: string) => writeFile(join(f.directory, `markdown-${stage}`), '');
+  try {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await openTurn(page, f, progressiveAgent);
+    await expect(page.getByText('Enter 发送 · Shift+Enter 换行', { exact: true })).toBeVisible({ timeout: 30_000 });
+    const input = page.getByRole('textbox', { name: '消息输入', exact: true });
+    await input.fill('Show me a Markdown example');
+    await expect(page.getByRole('button', { name: '发送消息', exact: true })).toBeEnabled();
+    const column = page.getByRole('region', { name: '会话记录', exact: true });
+    const prose = await column.evaluateHandle(node => {
+      const sample = (element: Element) => {
+        const units = [...element.querySelectorAll('[data-md-reveal]')].map(unit => {
+          const opacity = Number(getComputedStyle(unit).opacity);
+          const delay = unit.getAnimations()[0]?.effect?.getTiming().delay ?? null;
+          return { text: unit.textContent, opacity, delay };
+        });
+        return {
+          text: element.textContent,
+          opacity: Number(getComputedStyle(element).opacity),
+          units,
+          animations: element.getAnimations({ subtree: true }).length,
+        };
+      };
+      const samples = new Map<string, ReturnType<typeof sample>>();
+      const observeText = (key: string, element: Element | null | undefined) => {
+        if (element?.textContent && !samples.has(key)) samples.set(key, sample(element));
+      };
+      const observer = new MutationObserver(() => {
+        const reply = node.querySelector('[aria-label="Agent 回复"]');
+        observeText('heading', reply?.querySelector('strong'));
+        observeText('explanation', reply?.querySelectorAll('p')[1]);
+        observeText('reducedMotion', reply?.querySelector('em'));
+      });
+      observer.observe(node, { childList: true, characterData: true, subtree: true });
+      return { samples, observer };
+    });
+    const expectStaggeredProse = async (key: string, text: string, units: string[]) => {
+      const firstPaint = await prose.evaluate(({ samples }, target) => samples.get(target), key);
+      expect(firstPaint?.text).toBe(text);
+      expect(firstPaint?.units.map(unit => unit.text)).toEqual(units);
+      expect(firstPaint?.units.at(-1)?.opacity).toBeLessThan(1);
+      const delays = firstPaint?.units.map(unit => unit.delay) ?? [];
+      expect(delays.every(delay => delay !== null && delay >= 0 && delay <= 250)).toBe(true);
+      expect(delays.slice(1).every((delay, index) => delay! > delays[index]!)).toBe(true);
+    };
+    await input.press('Enter');
+
+    const bottomDistance = () => column.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop);
+    const reply = page.locator('[aria-label="Agent 回复"]');
+    const code = reply.locator('pre code');
+    await expect(reply).toHaveAttribute('data-streaming', 'true');
+    await expect(reply.locator('strong')).toHaveText(heading);
+    await expectStaggeredProse('heading', heading, ['编', '码', '示', '例', '👩🏽‍💻', 'Live', 'example']);
+    await expect(code.locator('.hljs-keyword')).toHaveText('const');
+    await expect(reply.getByRole('button', { name: '复制代码' })).toBeVisible();
+    await expect.poll(() => column.evaluate(node => node.scrollHeight - node.clientHeight)).toBeGreaterThan(100);
+    await expect.poll(bottomDistance).toBeLessThan(24);
+    const headingAnimations = () => reply.locator('strong').evaluate(node => node.getAnimations({ subtree: true }).length);
+    await expect.poll(headingAnimations).toBe(0);
+
+    const restored = await page.context().newPage();
+    try {
+      await restored.goto(page.url());
+      const restoredReply = restored.locator('[aria-label="Agent 回复"]');
+      await expect(restoredReply).toHaveAttribute('data-streaming', 'true');
+      await expect(restoredReply.locator('strong')).toHaveText(heading);
+      await expect(restoredReply.locator('[data-md-reveal]')).toHaveCount(0);
+    } finally { await restored.close(); }
+
+    const before = await reply.evaluateHandle(node => ({
+      card: node.querySelector('[data-md-code]'),
+      pre: node.querySelector('pre'),
+      code: node.querySelector('pre code'),
+      firstToken: node.querySelector('pre .hljs-keyword'),
+    }));
+    const retainsCode = () => reply.evaluate((node, original) =>
+      node.querySelector('[data-md-code]') === original.card
+      && node.querySelector('pre') === original.pre
+      && node.querySelector('pre code') === original.code
+      && node.querySelector('pre .hljs-keyword') === original.firstToken, before);
+
+    await advance('append');
+    await expect.poll(() => code.textContent()).toBe(initialCode + appendedCode);
+    await expect(reply.getByText(explanation, { exact: true })).toBeVisible();
+    expect(await retainsCode()).toBe(true);
+    await expect.poll(bottomDistance).toBeLessThan(24);
+    await expectStaggeredProse('explanation', explanation, ['The', 'code', 'now', 'prints', 'the', 'answer', '.']);
+    expect(await headingAnimations()).toBe(0);
+
+    await column.evaluate(node => { node.scrollTop = 0; });
+    const jump = page.getByRole('button', { name: '回到底部', exact: true });
+    await expect(jump).toBeVisible();
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await advance('extend');
+    await expect(reply.getByText(lastParagraph, { exact: true })).toBeVisible();
+    await expect(reply).toHaveAttribute('data-streaming', 'true');
+    const reduced = await prose.evaluate(({ samples, observer }) => {
+      observer.disconnect();
+      return samples.get('reducedMotion');
+    });
+    expect(reduced).toMatchObject({ text: lastParagraph, opacity: 1, animations: 0 });
+    expect(reduced?.units.every(unit => unit.opacity === 1)).toBe(true);
+    await prose.dispose();
+    await expect(jump).toBeVisible();
+    expect(await column.evaluate(node => node.scrollTop)).toBeLessThan(24);
+    await jump.click();
+    await expect.poll(bottomDistance).toBeLessThan(24);
+
+    await advance('finish');
+    await expect(completedTurn(page, 1)).toBeVisible();
+    await expect(reply).not.toHaveAttribute('data-streaming', 'true');
+    await expect(reply.locator('[data-md-reveal]')).toHaveCount(0);
+    await expect(reply.getByText(lastParagraph, { exact: true })).toBeVisible();
+    expect(await retainsCode()).toBe(true);
+    await before.dispose();
+  } finally { await page.goto('about:blank').catch(() => {}); await f.close(); }
+});
+
+test('an uncertain accepted send keeps its original command identity and draft after the Run stops', async ({ page }) => {
   test.setTimeout(120_000);
   const f = await sessionHost(); const commandIds: string[] = [];
   try {
@@ -120,16 +274,14 @@ test('an uncertain accepted send keeps its original command identity and draft t
     // The aborted transport carries no failure code, so the composer keeps the draft as its
     // uncertain attempt and offers the retry under it (session-composer.tsx submit's catch).
     await expect(page.getByRole('button', { name: '重试原输入', exact: true })).toBeVisible({ timeout: 30_000 });
+    await f.restart();
     await page.reload();
     await expect(input).toHaveValue('  keep this original input  ');
-    // The uncertain attempt keeps its composer locked, so the reader cannot type over it: the
-    // draft edits only after the retry lands, and the retry carries the original command identity.
-    // The retry also waits for the composer's own ready view — clicking it against a still-loading
-    // projection would divert the attempt to a first send under a fresh command identity.
-    await expect(page.getByText('Enter 发送 · Shift+Enter 换行', { exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole('button', { name: '重新连接 Agent', exact: true })).toBeVisible();
     await page.getByRole('button', { name: '重试原输入', exact: true }).click();
     await expect(input).toHaveValue('', { timeout: 30_000 });
     expect(commandIds).toHaveLength(2); expect(commandIds[1]).toBe(commandIds[0]);
+    expect((await (await f.query()).json()).sessions[0].execution).toMatchObject({ generation: 1, state: 'stopped' });
     const timeline = await (await page.request.get(`${f.host.url}/api/resources/sessions.timeline?sessionId=${session.id}`)).json();
     expect(timeline.turns).toHaveLength(1);
     expect(timeline.messages.filter((message: { role: string }) => message.role === 'user').map((message: { text: string }) => message.text)).toEqual(['  keep this original input  ']);

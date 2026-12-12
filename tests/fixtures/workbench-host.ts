@@ -38,7 +38,7 @@ export async function independentWorkbench(hiddenPending = false) {
 }
 
 /** Installs the inspector probe plugin, whose panel types report the tab identity the right region
- * handed them. With `keep`, every other declared panel type is hidden, so the region has exactly one. */
+ * handed them. With `keep`, hide all other manual choices and leave trigger-only types installed. */
 export async function inspectorProbes(keep?: string) {
     const { execFile } = await import('node:child_process');
     const { promisify } = await import('node:util');
@@ -53,12 +53,12 @@ export async function inspectorProbes(keep?: string) {
             // Hiding is a profile preference over an existing declaration, so it can only name
             // types that are already in the distribution.
             for (const selection of profile.plugins) {
-                let manifest: { ui?: { extensions?: Array<{ id: string; target: string; order?: number }> } };
+                let manifest: { ui?: { extensions?: Array<{ id: string; target: string; order?: number; triggerOnly?: boolean }> } };
                 try { manifest = JSON.parse(await readFile(join(distributionDir, 'plugins', selection.id, selection.version, 'aork.plugin.json'), 'utf8')); }
                 catch { continue; }
                 for (const extension of manifest.ui?.extensions ?? []) {
                     const id = `${selection.id}:${extension.id}`;
-                    if (extension.target === 'aork.workbench.inspector-tabs@1' && id !== keep) profile.ui.extensions.push({ id, order: extension.order ?? 0, hidden: true });
+                    if (extension.target === 'aork.workbench.inspector-tabs@1' && !extension.triggerOnly && id !== keep) profile.ui.extensions.push({ id, order: extension.order ?? 0, hidden: true });
                 }
             }
         }

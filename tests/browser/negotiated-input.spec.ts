@@ -1,5 +1,5 @@
 import { openPanel } from '../fixtures/right-region.js';
-import { addWorkspaceFile, chooseRunOption, expectNoHorizontalOverflow, openAddContext, startRun } from '../fixtures/session-ui.js';
+import { addWorkspaceFile, chooseRunOption, completedTurn, expectNoHorizontalOverflow, openAddContext, startRun } from '../fixtures/session-ui.js';
 import { expect, test } from '@playwright/test';
 import { writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -12,6 +12,100 @@ test('the public input view shows each Agent choices and captures a Workspace at
  await page.setViewportSize({width:390,height:844});expect(await expectNoHorizontalOverflow(page)).toBe(true);await page.getByRole('textbox',{name:'消息输入',exact:true}).fill('browser capability input');await page.getByRole('button',{name:'发送消息',exact:true}).click();await expect(page.getByText('Negotiated answer',{exact:true})).toBeVisible();const wire=(await readFile(join(env.workspace.directory,'negotiated-wire'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));expect(wire.find(r=>r.method==='session/prompt').params.prompt).toHaveLength(rich?2:1);if(rich)await page.screenshot({path:'/tmp/aork-ticket17-mobile.png',fullPage:true});
  }finally{await page.goto('about:blank').catch(() => {});await f.close();}}
 });
+
+test('live mode, options, model and reasoning changes reach the Agent during a running reply', async ({ page }) => {
+  test.setTimeout(60_000);
+  const source = negotiatedAgent(true, [], [
+    { value: 'research-small', name: 'Research Small', reasoning: {
+      id: 'small-effort', name: 'Small effort', type: 'select', currentValue: 'low',
+      options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }],
+    } },
+    { value: 'research-large', name: 'Research Large', reasoning: {
+      id: 'large-effort', name: 'Large effort', type: 'select', currentValue: 'medium',
+      options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }],
+    } },
+  ])
+    .replace("import{appendFileSync}from'node:fs'", "import{appendFileSync,existsSync}from'node:fs'")
+    .replace("if(r.method==='session/prompt'){", `
+if(r.method==='session/prompt' && r.params.prompt[0].text==='Hold reply for live settings'){
+  send({method:'session/update',params:{sessionId:'native-negotiated',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Still generating'}}}});
+  function finishWhenReleased(){
+    if(!existsSync('release-live-reply')){setTimeout(finishWhenReleased,20).unref();return;}
+    send({id:r.id,result:{stopReason:'end_turn'}});
+  }
+  finishWhenReleased();
+  return;
+}
+if(r.method==='session/prompt'){`);
+
+  const f = await sessionHost();
+  try {
+    const { env, session } = await open(page, f, true, source);
+    const input = page.getByRole('textbox', { name: '消息输入', exact: true });
+    const send = page.getByRole('button', { name: '发送消息', exact: true });
+    await input.fill('Hold reply for live settings');
+    await send.click();
+    const first = page.getByRole('article', { name: '轮次 1', exact: true });
+    await expect(first.getByText('Still generating', { exact: true })).toBeVisible();
+    await expect(first).toHaveAttribute('data-state', 'running');
+
+    await chooseRunOption(page, '运行模式', 'Write');
+    await expect(page.getByRole('button', { name: '运行模式', exact: true })).toHaveText('Write');
+
+    const more = page.getByRole('button', { name: '更多运行选项', exact: true });
+    const careful = page.getByRole('menu', { name: '更多运行选项', exact: true })
+      .getByRole('menuitem', { name: /Careful reasoning/ });
+    await more.click();
+    await expect(careful).toContainText('已关闭');
+    const carefulChange = page.waitForResponse(response => response.url().endsWith('/api/commands/sessions.configureRun'));
+    await careful.click();
+    expect((await carefulChange).status()).toBe(200);
+    await more.click();
+    await expect(careful).toContainText('已开启');
+    await page.keyboard.press('Escape');
+
+    await chooseRunOption(page, 'Research model', 'Research Large');
+    const slider = page.getByRole('slider', { name: 'Large effort', exact: true });
+    await expect(slider).toHaveAttribute('aria-valuetext', 'Medium');
+    await expect(slider).toBeEnabled();
+    await slider.press('End');
+    await expect(page.getByRole('button', { name: 'Research model', exact: true }))
+      .toHaveAttribute('aria-description', 'Research Large · High');
+    await expect(first).toHaveAttribute('data-state', 'running');
+
+    const wire = (await readFile(join(env.workspace.directory, 'negotiated-wire'), 'utf8')).trim().split('\n')
+      .map(line => JSON.parse(line) as { method: string; params: unknown });
+    const calls = wire.filter(({ method }) => ['session/prompt', 'session/set_mode', 'session/set_config_option'].includes(method));
+    const sessionId = 'native-negotiated';
+    expect(calls.map(({ method, params }) => ({ method, params }))).toEqual([
+      { method: 'session/prompt', params: expect.objectContaining({ sessionId }) },
+      { method: 'session/set_mode', params: { sessionId, modeId: 'write' } },
+      { method: 'session/set_config_option', params: { sessionId, configId: 'careful', type: 'boolean', value: true } },
+      { method: 'session/set_config_option', params: { sessionId, configId: 'engine', value: 'research-large' } },
+      { method: 'session/set_config_option', params: { sessionId, configId: 'large-effort', value: 'high' } },
+    ]);
+
+    await page.keyboard.press('Escape');
+    await writeFile(join(env.workspace.directory, 'release-live-reply'), '');
+    await expect(completedTurn(page, 1)).toBeVisible();
+    await input.fill('Follow-up after live settings');
+    await send.click();
+    await expect(completedTurn(page, 2)).toContainText('Negotiated answer');
+    const timeline = await (await page.request.get(`${f.host.url}/api/resources/sessions.timeline?sessionId=${session.id}`)).json();
+    expect(timeline.turns[1].configuration).toMatchObject({
+      modes: { currentModeId: 'write' },
+      configOptions: expect.arrayContaining([
+        expect.objectContaining({ id: 'careful', currentValue: true }),
+        expect.objectContaining({ id: 'engine', currentValue: 'research-large' }),
+        expect.objectContaining({ id: 'large-effort', currentValue: 'high' }),
+      ]),
+    });
+  } finally {
+    await page.goto('about:blank').catch(() => {});
+    await f.close();
+  }
+});
+
 test('configuration accepted in this tab releases its latch when another tab supersedes it before observation',async({page})=>{
  const f=await sessionHost();let release:()=>void=()=>{};const held=new Promise<void>(resolve=>{release=resolve;});let holding=true;
  try{const{session}=await open(page,f);const model=page.getByRole('button',{name:'Research model',exact:true});

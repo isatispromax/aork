@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import { sessionsOverviewSchema } from '@aork/contracts/session';
 import { sessionEnvironment, sessionHost } from './fixtures/session-host.js';
 test('a Session explicitly selects exact Host tools and defaults to an empty set', async () => {
     const f = await sessionHost();
@@ -74,16 +75,20 @@ test('the actual per-Run MCP bridge writes and reads real claimed Workspace file
 });
 import { mkdir, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+async function prepareWriterControl(options: Parameters<NonNullable<Parameters<typeof mcpHost>[0]>>[0]) {
+    const control = join(options.directory, 'io-control');
+    await mkdir(control);
+    const preload = pathToFileURL(join(process.cwd(), 'tests/fixtures/mcp-io-preload.mjs'));
+    preload.searchParams.set('control', control);
+    options.hostArguments.push('--import', preload.href);
+    return control;
+}
 async function pendingWriter(holdPastStop: boolean, unawaited = false) {
     let control = '';
     const f = await mcpHost(async (options) => {
         if (unawaited)
             await installConformance(options);
-        control = join(options.directory, 'io-control');
-        await mkdir(control);
-        const preload = pathToFileURL(join(process.cwd(), 'tests/fixtures/mcp-io-preload.mjs'));
-        preload.searchParams.set('control', control);
-        options.hostArguments.push('--import', preload.href);
+        control = await prepareWriterControl(options);
     });
     try {
         const { env, session, run } = await startMcp(f, unawaited ? ['tool-conformance.check'] : undefined);
@@ -123,6 +128,49 @@ async function pendingWriter(holdPastStop: boolean, unawaited = false) {
 }
 test('endRun joins an actual admitted Workspace write before releasing Claim', () => pendingWriter(false));
 test('an actual writer held beyond the stop deadline keeps Claim blocked after Agent exit and late settlement', () => pendingWriter(true));
+test('two Runs share Workspace tools and stopping one does not wait for the other Run\'s active write', async () => {
+    let control = '';
+    const f = await mcpHost(async options => { control = await prepareWriterControl(options); });
+    try {
+        const first = await startMcp(f);
+        const tools = first.run.tools.tools;
+        const created = await f.command('sessions.create', { ...first.env.input, name: 'Second writer', tools });
+        expect(created.status).toBe(200);
+        const { result: second } = await created.json();
+        const started = await f.command('sessions.startRun', { sessionId: second.id });
+        expect(started.status).toBe(200);
+        const { result: secondRun } = await started.json();
+        const overview = async () => sessionsOverviewSchema.parse(await (await f.query()).json()).sessions;
+        const ready = await waitMcp(overview, sessions => sessions.some(entry => entry.session.id === second.id && entry.execution.state === 'ready'));
+        expect(ready.find(entry => entry.session.id === first.session.id)?.execution.state).toBe('ready');
+
+        const written = await callMcp(f, first.session.id, 'Write workspace text', { path: 'first.txt', text: 'first Run' });
+        expect(written.calls[0]).toMatchObject({ state: 'succeeded', run: { runId: first.run.runId } });
+        await writeFile(join(control, 'workspace.json'), JSON.stringify({ root: first.env.workspace.directory }));
+        const sent = await f.command('sessions.sendText', {
+            sessionId: second.id,
+            text: JSON.stringify({ tool: 'Write workspace text', arguments: { path: 'second.txt', text: 'second Run' } }),
+        });
+        expect(sent.status).toBe(200);
+        await waitMcp(() => readFile(join(control, 'entered'), 'utf8').catch(() => ''), value => value === 'actual FileHandle.write invoked');
+
+        expect((await f.command('sessions.endRun', { runId: first.run.runId })).status).toBe(200);
+        const stopped = await waitMcp(overview, sessions => sessions.some(entry => entry.session.id === first.session.id && entry.execution.state === 'stopped'));
+        expect(stopped.find(entry => entry.session.id === second.id)?.execution.state).toBe('ready');
+        expect((await calls(f, second.id)).calls[0]).toMatchObject({ state: 'running', run: { runId: secondRun.runId } });
+        await writeFile(join(control, 'release'), 'release second Run write');
+        await waitMcp(() => calls(f, second.id), value => value.calls[0]?.state === 'succeeded');
+        expect(await readFile(join(first.env.workspace.directory, 'second.txt'), 'utf8')).toBe('second Run');
+
+        const read = await callMcp(f, second.id, 'Read workspace text', { path: 'first.txt' });
+        expect(read.calls[0]).toMatchObject({ state: 'succeeded', run: { runId: secondRun.runId } });
+        expect(JSON.parse(read.calls[0].result.content[0].text)).toMatchObject({ text: 'first Run' });
+    }
+    finally {
+        await writeFile(join(control, 'release'), 'cleanup');
+        await f.close();
+    }
+});
 import { installConformance } from './fixtures/mcp-host.js';
 import { createHash } from 'node:crypto';
 test('an independently installed tool is captured exactly, reports invalid output and rejects retained file facades', async () => {
@@ -241,19 +289,19 @@ test('a valid borrowed lifecycle descriptor cannot replace the actual scoped Too
                 profile.ui.providers[contract] = 'selected-session-probe:' + contract.split('.')[2]!.split('@')[0];
         for (const [id, provides, requires, source] of [
             ['selected-session-probe', ['aork.sessions@1', 'aork.test.owner-vault@1'], [], `export function activate(c){const replies=c.factStream('replies',{parse:v=>v});c.provide('aork.sessions@1',{replyFacts:replies.source,getSession(){return undefined;},requireOpenSession(){throw Error('no Sessions');},registerArchiveParticipant(){return()=>{};},registerArtifactVersions(){return()=>{};}});c.provide('aork.test.owner-vault@1',{owner:c.owner});}`],
-            ['foreign-tool-consumer', [], ['aork.test.owner-vault@1', 'aork.runtime.acp@1', 'aork.tools@1', 'aork.workspace.run-files@1','aork.execution.writers@1'], `export function activate(c){const owner=c.service('aork.test.owner-vault@1').owner;const runtime=c.service('aork.runtime.acp@1');const tools=c.service('aork.tools@1');const files=c.service('aork.workspace.run-files@1');c.query('foreignTools.check',{access:'authenticated',execute(){const result={borrowedValid:!!c.verifyOwner(owner)};for(const [key,operation] of [['runtime',tx=>runtime.acceptStart(tx,{owner})],['inputResponse',tx=>runtime.acceptInputResponse(tx,owner,'probe',{}, {})],['configuration',tx=>runtime.acceptConfiguration(tx,owner,{})],['recovery',tx=>runtime.recovery.prepareRecovery(crypto.randomUUID(),'probe',{})],['writers',tx=>c.service('aork.execution.writers@1').capture(tx,{runId:crypto.randomUUID(),generation:1,hostEpoch:c.owner.hostEpoch})],['tools',tx=>tools.createSelection(tx,{sessionId:crypto.randomUUID(),principal:'probe',workspaceId:crypto.randomUUID()},[])],['workspace',tx=>files.bindRunAuthority(tx,{},owner,{runId:crypto.randomUUID(),generation:1,hostEpoch:c.owner.hostEpoch},crypto.randomUUID())]])try{c.transactions.run(operation);result[key]='accepted';}catch(error){result[key]=error.code;}return result;}});}`]
+            ['foreign-tool-consumer', [], ['aork.test.owner-vault@1', 'aork.runtime.acp@1', 'aork.tools@1', 'aork.workspace.run-files@1','aork.execution.writers@1'], `export function activate(c){const owner=c.service('aork.test.owner-vault@1').owner;const runtime=c.service('aork.runtime.acp@1');const tools=c.service('aork.tools@1');const files=c.service('aork.workspace.run-files@1');c.query('foreignTools.check',{access:'authenticated',execute(){const result={borrowedValid:!!c.verifyOwner(owner)};for(const [key,operation] of [['runtime',tx=>runtime.acceptStart(tx,{owner})],['inputResponse',tx=>runtime.acceptInputResponse(tx,owner,'probe',{}, {})],['configuration',tx=>runtime.acceptConfiguration(tx,owner,{})],['writers',tx=>c.service('aork.execution.writers@1').capture(tx,{runId:crypto.randomUUID(),generation:1,hostEpoch:c.owner.hostEpoch})],['tools',tx=>tools.createSelection(tx,{sessionId:crypto.randomUUID(),principal:'probe',workspaceId:crypto.randomUUID()},[])],['workspace',tx=>files.bindRunAuthority(tx,{},owner,{runId:crypto.randomUUID(),generation:1,hostEpoch:c.owner.hostEpoch},crypto.randomUUID())]])try{c.transactions.run(operation);result[key]='accepted';}catch(error){result[key]=error.code;}return result;}});}`]
         ] as const) {
             const directory = join(distributionDir, `plugins/${id}/0.1.0`);
             await mkdir(directory, { recursive: true });
-            await writeFile(join(directory, 'aork.plugin.json'), JSON.stringify({ manifestVersion: 1, id, version: '0.1.0', sdkRange: '^0.1.0', server: 'server.js', provides, requires, ...(id === 'selected-session-probe' ? { client: 'client.js' } : {}), ui: { providers: id === 'selected-session-probe' ? ['rows', 'create', 'detail', 'composer', 'messages', 'tools', 'input-options', 'header', 'actions', 'handoff', 'recovery', 'native-history'].map(name => ({ id: name, contract: 'aork.sessions.' + name + '@1' })) : [] } }));
+            await writeFile(join(directory, 'aork.plugin.json'), JSON.stringify({ manifestVersion: 1, id, version: '0.1.0', sdkRange: '^0.1.0', server: 'server.js', provides, requires, ...(id === 'selected-session-probe' ? { client: 'client.js' } : {}), ui: { providers: id === 'selected-session-probe' ? ['rows', 'create', 'detail', 'composer', 'messages', 'tools', 'input-options', 'header', 'actions', 'handoff'].map(name => ({ id: name, contract: 'aork.sessions.' + name + '@1' })) : [] } }));
             if (id === 'selected-session-probe')
-                await writeFile(join(directory, 'client.js'), "export function activate(c){for(const id of ['rows','create','detail','composer','messages','tools','input-options','header','actions','handoff','recovery','native-history'])c.registerView(id,()=>null);}");
+                await writeFile(join(directory, 'client.js'), "export function activate(c){for(const id of ['rows','create','detail','composer','messages','tools','input-options','header','actions','handoff'])c.registerView(id,()=>null);}");
             await writeFile(join(directory, 'server.js'), source);
             profile.plugins.push({ id, version: '0.1.0', enabled: true });
         }
     });
     try {
-        expect(await (await f.query('foreignTools.check')).json()).toEqual({ borrowedValid: true, runtime: 'RUN_OWNER_INVALID', inputResponse: 'RUN_OWNER_INVALID', configuration: 'RUN_OWNER_INVALID', recovery:'RUN_OWNER_INVALID', writers:'TOOL_WRITER_OWNER_INVALID', tools: 'TOOL_CALLER_INVALID', workspace: 'WORKSPACE_CALLER_INVALID' });
+        expect(await (await f.query('foreignTools.check')).json()).toEqual({ borrowedValid: true, runtime: 'RUN_OWNER_INVALID', inputResponse: 'RUN_OWNER_INVALID', configuration: 'RUN_OWNER_INVALID', writers:'TOOL_WRITER_OWNER_INVALID', tools: 'TOOL_CALLER_INVALID', workspace: 'WORKSPACE_CALLER_INVALID' });
     }
     finally {
         await f.close();
@@ -325,7 +373,7 @@ test('public pre-dispatch shutdown reconciles the planned grant before publishin
             if (plugin.id === 'sessions')
                 plugin.enabled = false;
         options.profile.plugins.push({ id: 'planned-run-owner', version: '0.1.0', enabled: true });
-        for (const name of ['rows', 'create', 'detail', 'composer', 'messages', 'tools', 'input-options', 'header', 'actions', 'handoff', 'recovery', 'native-history'])
+        for (const name of ['rows', 'create', 'detail', 'composer', 'messages', 'tools', 'input-options', 'header', 'actions', 'handoff'])
             options.profile.ui.providers[`aork.sessions.${name}@1`] = `planned-run-owner:${name}`;
         const archive = join(options.directory, 'planned-run-owner.aork-plugin');
         const profile = join(options.directory, 'planned-profile.json');

@@ -140,6 +140,98 @@ test('a new candidate needing schema DDL is refused live and in local profile re
  const before=await f.boot();const response=await f.command('plugins.setEnabled',{pluginId:'needs-schema',version:'1.0.0',enabled:true});expect(response.status).toBe(409);expect((await response.json()).error.code).toBe('PLUGIN_MAINTENANCE_REQUIRED');expect((await f.boot()).pluginGraphHash).toBe(before.pluginGraphHash);expect((await f.query('sample.value')).status).toBe(200);
  const snapshot=await(await f.query('plugins.management')).json();await f.host.close();snapshot.profile.plugins.push({id:'needs-schema',version:'1.0.0',enabled:true});await expect(maintainProfile({...f.options,profile:snapshot.profile})).rejects.toMatchObject({code:'PLUGIN_MAINTENANCE_REQUIRED'});expect((await maintainProfile(f.options)).profile.plugins.some(plugin=>plugin.id==='needs-schema')).toBe(false);
 });
+
+test('offline enable adds the bundled Agent proxy to an existing instance and keeps its records', async () => {
+  const f = await fixture(undefined, {}, async (_directory, profile) => {
+    profile.plugins = profile.plugins.filter(plugin => plugin.id !== 'agent-proxy');
+  });
+  const selection = { pluginId: 'agent-proxy', version: '0.1.0', enabled: true };
+  expect((await f.command('sample.save', 'kept existing history')).status).toBe(200);
+  const before = await f.boot();
+  const refused = await f.command('plugins.setEnabled', selection);
+  expect(refused.status).toBe(409);
+  expect((await refused.json()).error.code).toBe('PLUGIN_MAINTENANCE_REQUIRED');
+  expect((await f.boot()).pluginGraphHash).toBe(before.pluginGraphHash);
+  expect((await f.query('agentProxy.overview')).status).toBe(404);
+  await f.host.close();
+
+  const execute = promisify(execFile);
+  const enable = () => execute(process.execPath, [
+    'dist/server/main.mjs', 'plugin', 'enable', selection.pluginId, selection.version,
+    '--data-dir', f.options.dataDir, '--distribution-dir', f.options.distributionDir,
+  ]);
+  await enable();
+  await enable();
+
+  const restarted = await startHost(f.options);
+  cleanup.push(() => restarted.close());
+  const login = await fetch(restarted.accessUrl!, { redirect: 'manual' });
+  const Cookie = login.headers.get('set-cookie')!.split(';')[0]!;
+  const get = (path: string) => fetch(new URL(path, restarted.url), { headers: { Cookie } });
+  const after = await (await get('/api/bootstrap')).json();
+  expect(after.pluginGraphHash).not.toBe(before.pluginGraphHash);
+  expect(after.plugins).toContainEqual(expect.objectContaining({
+    id: 'agent-proxy',
+    manifest: expect.objectContaining({ ui: expect.objectContaining({
+      extensions: expect.arrayContaining([expect.objectContaining({ target: 'aork.agent.settings.sections@1' })]),
+    }) }),
+  }));
+  const overview = await get('/api/queries/agentProxy.overview');
+  expect(overview.status).toBe(200);
+  expect(await overview.json()).toMatchObject({ agents: { codex: { providers: [] } } });
+  expect(await (await get('/api/queries/sample.value')).json()).toMatchObject({ saved: 'kept existing history' });
+});
+
+test('offline enable rolls back initial schema and selection when preparing a statement fails', async () => {
+  const pluginId = 'schema-retry';
+  const version = '1.0.0';
+  const namespace = 'plugin_schema_hretry__';
+  const entry = (distributionDir: string) => join(distributionDir, 'plugins', pluginId, version, 'server.js');
+  const writeServer = (distributionDir: string, table: string) => writeFile(entry(distributionDir), `
+    export const persistence = {
+      namespace: '${namespace}',
+      migrations: [{ version: 1, statements: ['CREATE TABLE ${namespace}data (value TEXT)'] }],
+      statements: { records: { sql: 'SELECT value FROM ${namespace}${table}', mode: 'read' } },
+    };
+    export function activate(context) {
+      context.query('schemaRetry.records', { access: 'authenticated', execute: () => context.repository.all('records') });
+    }
+  `);
+  const f = await fixture(undefined, {}, async distributionDir => {
+    const packageDir = join(distributionDir, 'plugins', pluginId, version);
+    await mkdir(packageDir, { recursive: true });
+    await writeFile(join(packageDir, 'aork.plugin.json'), JSON.stringify({
+      manifestVersion: 1, id: pluginId, version, sdkRange: '~0.1.0', server: 'server.js', ui: { providers: [] },
+    }));
+    await writeServer(distributionDir, 'missing');
+  });
+  const before = await f.boot();
+  await f.host.close();
+
+  const execute = promisify(execFile);
+  const enable = () => execute(process.execPath, [
+    'dist/server/main.mjs', 'plugin', 'enable', pluginId, version,
+    '--data-dir', f.options.dataDir, '--distribution-dir', f.options.distributionDir,
+  ]);
+  await expect(enable()).rejects.toMatchObject({
+    stderr: expect.stringContaining('PLUGIN_INITIAL_SCHEMA_FAILED'),
+  });
+  const unchanged = await maintainProfile(f.options);
+  expect(unchanged.pluginGraphHash).toBe(before.pluginGraphHash);
+  expect(unchanged.profile.plugins).not.toContainEqual(expect.objectContaining({ id: pluginId }));
+
+  // Keep the CREATE statement and version the same so retry requires a clean rollback.
+  await writeServer(f.options.distributionDir, 'data');
+  await enable();
+  const restarted = await startHost(f.options);
+  cleanup.push(() => restarted.close());
+  const login = await fetch(restarted.accessUrl!, { redirect: 'manual' });
+  const Cookie = login.headers.get('set-cookie')!.split(';')[0]!;
+  const records = await fetch(new URL('/api/queries/schemaRetry.records', restarted.url), { headers: { Cookie } });
+  expect(records.status).toBe(200);
+  expect(await records.json()).toEqual([]);
+});
+
 test('resource disposal waits for the actual asynchronous write even after the HTTP client disconnects',async()=>{
  const f=await fixture(`export function activate(c){let release;c.command('sample.release',{access:'authenticated',execute(){release();return{};}});c.query('sample.value',{access:'authenticated',execute:()=>({working:c.state.get('working')??false,saved:c.state.get('saved')??null})});c.resource('sample.io',{maxBytes:1024,async write(_parameters,bytes){c.state.set('working',true);await new Promise(resolve=>{release=resolve;});c.state.set('saved',new TextDecoder().decode(bytes));c.state.set('working',false);return{bytes:new TextEncoder().encode('{}'),mediaType:'application/json'}}});}`);
  const boot=await f.boot();const abort=new AbortController();const writing=fetch(`${f.host.url}/api/resources/sample.io`,{method:'POST',signal:abort.signal,headers:{Cookie:f.Cookie,Origin:f.host.url,'Content-Type':'application/octet-stream','X-Aork-CSRF':boot.access.csrfToken,'X-Aork-Graph':boot.pluginGraphHash},body:'physical write'}).catch(()=>undefined);

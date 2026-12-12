@@ -18,6 +18,8 @@ export interface DisclosureRowProps {
   expandOnRowClick?: boolean | undefined;
   /** Replaces the collapsed icon with a chevron while the row is hovered. */
   previewChevron?: boolean | undefined;
+  /** Keeps the leading icon visible through hover and expansion. */
+  keepLeadingIcon?: boolean | undefined;
   /** Keeps `collapsedContent` inline while open. */
   keepContentWhenOpen?: boolean | undefined;
   collapsedContent?: ReactNode;
@@ -46,6 +48,7 @@ export const DisclosureRow = memo(function DisclosureRow({
   running = false,
   expandOnRowClick = false,
   previewChevron = expandable,
+  keepLeadingIcon = false,
   keepContentWhenOpen = false,
   collapsedContent,
   headerAccessory,
@@ -82,9 +85,7 @@ export const DisclosureRow = memo(function DisclosureRow({
       </>
     )
     : icon;
-  const leading = open
-    ? <ChevronUpIcon className={chevronClassName} />
-    : collapsedLeading;
+  const leading = keepLeadingIcon ? icon : open ? <ChevronUpIcon className={chevronClassName} /> : collapsedLeading;
 
   return (
     <div className={cx(css.root, className)} data-open={open || undefined}>

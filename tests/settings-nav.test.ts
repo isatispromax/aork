@@ -12,7 +12,7 @@ const PROXY = 'agent-proxy:agent-proxy';
 const DIAGNOSTICS = 'plugin-diagnostics:section';
 const entries = [
   entry(APPEARANCE, '外观'),
-  entry(AGENTS, 'Agent 配置', AGENTS),
+  entry(AGENTS, 'Agent 选项', AGENTS),
   entry(PLUGINS, '插件', PLUGINS),
   entry(PROXY, 'Agent 代理', PROXY),
   entry(DIAGNOSTICS, '诊断', DIAGNOSTICS),
@@ -33,12 +33,12 @@ test('entries an order does not name keep the default order after the ones it do
 });
 
 test('by name orders each group on its label, the saved manual order notwithstanding', () => {
-  // Agent 代理 before Agent 配置 (dai before pei), Latin names before 插件 (cha) and 诊断 (zhen).
+  // Agent 代理 before Agent 选项 (dai before xuan), Latin names before 插件 (cha) and 诊断 (zhen).
   expect(keys(orderSettingsEntries(entries, { sort: 'name', order: [DIAGNOSTICS] }, []))).toEqual([APPEARANCE, PROXY, AGENTS, PLUGINS, DIAGNOSTICS]);
 });
 
 test('a drop moves an entry beside a sibling of its own group and leaves every other entry where it was', () => {
-  // 扩展 in default order: Agent 配置, 插件, Agent 代理, 诊断.
+  // 扩展 in default order: Agent 选项, 插件, Agent 代理, 诊断.
   expect(movedSettingsOrder(entries, DIAGNOSTICS, { key: AGENTS, half: 'before' })).toEqual([APPEARANCE, DIAGNOSTICS, AGENTS, PLUGINS, PROXY]);
   expect(movedSettingsOrder(entries, AGENTS, { key: DIAGNOSTICS, half: 'after' })).toEqual([APPEARANCE, PLUGINS, PROXY, DIAGNOSTICS, AGENTS]);
   // Dropping an entry where it already is changes nothing, and says so rather than saving an order.

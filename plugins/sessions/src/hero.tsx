@@ -5,6 +5,7 @@
  * message as soon as the Agent is ready. Until a Workspace is chosen the card is that picker. */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ViewProps } from '@aork/sdk/client';
+import { isAgentProxyProvider } from '@aork/contracts/agent';
 import type { CommandReceipt } from '@aork/sdk/durable';
 import { readWorkbenchSelection, withWorkbenchSelection } from '@aork/contracts/workspace';
 import type { Session } from '@aork/contracts/session';
@@ -13,15 +14,15 @@ import type { AttachmentReference, ConfigurationChange, SessionInputContext } fr
 import { TOOL_SELECTION } from '@aork/contracts/tools';
 import type { ToolRef, ToolSelectionDraftContext } from '@aork/contracts/tools';
 import { Composer } from './composer.js';
-import { AgentTypeChip } from './agent-type.js';
-import { ConfigChips } from './config-chips.js';
-import type { CurrentConfiguration } from './config-chips.js';
+import { AGENT_OPTIONS_MENU_LABEL, AgentTypeChip, useSessionAgents } from './agent-type.js';
+import { ConfigChips, PermissionChip } from './config-chips.js';
 import { WorkspaceChip } from './workspace-chip.js';
 import { AddContext, AttachmentList } from './attachments.js';
-import { useAgents, useAgentOptions, useSelection, useWorkspaces } from './data.js';
-import { clearFirstSend, readAgentChoice, readAgentConfiguration, offeredAgentOptions, writeAgentChoice, writeAgentConfiguration, writeFirstSend } from './first-send.js';
-import type { AgentChoice, FirstSend } from './first-send.js';
-import { agentTypeEntries, chosenEntry } from './agent-types.js';
+import { useAgentOptions, useSelection, useWorkspaces } from './data.js';
+import { clearFirstSend, matchingAgentOptionRecord, readAgentChoice, readAgentConfiguration, offeredAgentOptions, rememberModelReasoning, savedAgentConfiguration, writeAgentChoice, writeAgentConfiguration, writeFirstSend } from './first-send.js';
+import type { AgentChoice, FirstSend, SavedAgentConfiguration } from './first-send.js';
+import { chosenEntry, isAutomaticProfile } from './agent-types.js';
+import { draftModelOptions, primaryModel, reasoningOption, selectedValue } from './model-options.js';
 import css from './hero.module.css';
 import dialogStyles from './sessions.module.css';
 
@@ -35,12 +36,12 @@ export function greeting(date = new Date()): string {
   if (hour < 18) return '下午好';
   return '晚上好';
 }
-interface HeroDraft { text: string; attachments: AttachmentReference[]; tools: ToolRef[]; configuration: CurrentConfiguration }
+interface HeroDraft { text: string; attachments: AttachmentReference[]; tools: ToolRef[]; configuration: SavedAgentConfiguration }
 const draftKey = (identity: string) => `aork.heroDraft:${identity}`;
 function readDraft(identity: string): HeroDraft {
   try {
     const saved = JSON.parse(sessionStorage.getItem(draftKey(identity)) ?? 'null') as Partial<HeroDraft> | null;
-    if (saved && typeof saved.text === 'string') return { text: saved.text, attachments: Array.isArray(saved.attachments) ? saved.attachments : [], tools: Array.isArray(saved.tools) ? saved.tools : [], configuration: { modeId: saved.configuration?.modeId, options: saved.configuration?.options ?? {} } };
+    if (saved && typeof saved.text === 'string') return { text: saved.text, attachments: Array.isArray(saved.attachments) ? saved.attachments : [], tools: Array.isArray(saved.tools) ? saved.tools : [], configuration: savedAgentConfiguration(saved.configuration) };
   } catch { /* the draft stays in memory when browser storage is disabled */ }
   return { text: '', attachments: [], tools: [], configuration: { options: {} } };
 }
@@ -56,12 +57,12 @@ function Hero({ runtime, chosen, close, inline }: ViewProps & { chosen: ReturnTy
   const mounted = useRef(false);
   const restoreFocus = useRef(false);
   const { workspaces, error: workspaceError } = useWorkspaces(runtime);
-  const { overview } = useAgents(runtime);
+  const { overview, error: agentError, followsProxyConnection, entries, hasDetectedAgents, emptyText: emptyAgentText } = useSessionAgents(runtime);
   const kept = useAgentOptions(runtime);
-  const [choice, setChoice] = useState<AgentChoice | undefined>(() => readAgentChoice(identity));
+  const [rememberedChoice, setChoice] = useState<AgentChoice | undefined>(() => readAgentChoice(identity));
   const [draft, setDraft] = useState<HeroDraft>(() => {
     const saved = readDraft(identity);
-    return choice ? restoredDraft(identity, choice.providerId, saved) : saved;
+    return rememberedChoice ? restoredDraft(identity, rememberedChoice.providerId, saved) : saved;
   });
   const [workspaceId, setWorkspaceId] = useState(chosen.workspaceId ?? '');
   const [busy, setBusy] = useState(false);
@@ -86,31 +87,66 @@ function Hero({ runtime, chosen, close, inline }: ViewProps & { chosen: ReturnTy
     };
   }, [inline, headingId]);
   useEffect(() => { if (chosen.workspaceId) setWorkspaceId(chosen.workspaceId); }, [chosen.workspaceId]);
-  // The first Agent type that can run now is offered when nothing was picked yet; a type with
-  // several saved Profiles offers its first usable one.
+  const chosenEntryValue = chosenEntry(entries, rememberedChoice);
+  const rememberedProfile = overview?.profiles.find(({ profile }) => profile.id === rememberedChoice?.profileId)?.profile;
+  const automaticConnection = followsProxyConnection && rememberedProfile
+    && isAgentProxyProvider(rememberedProfile.providerId) && isAutomaticProfile(rememberedProfile);
+  const candidate = automaticConnection && rememberedChoice ? { providerId: rememberedChoice.providerId } : rememberedChoice;
+  const chosenProfile = chosenEntryValue?.children?.find(item => item.profileId === candidate?.profileId);
+  const availableChoice = chosenProfile ?? ((!candidate?.profileId || chosenEntryValue?.profileId === candidate.profileId) ? chosenEntryValue : undefined);
+  const choice = availableChoice?.usable ? candidate : undefined;
+  // Default to the first usable Profile only when there is no remembered choice. If the
+  // remembered Agent is gone, retain the draft and let the reader choose where to send it.
   useEffect(() => {
-    if (choice || !overview) return;
-    const first = agentTypeEntries(overview).find(entry => entry.usable || entry.children?.some(item => item.usable));
+    if (rememberedChoice || !entries) return;
+    const first = entries.find(entry => entry.usable || entry.children?.some(item => item.usable));
     if (!first) return;
     const child = first.children?.find(item => item.usable);
-    const picked = child ? { providerId: first.providerId, profileId: child.profileId } : first.profileId !== undefined ? { providerId: first.providerId, profileId: first.profileId } : { providerId: first.providerId };
+    const profileId = child ? child.profileId : first.profileId;
+    const picked = profileId === undefined ? { providerId: first.providerId } : { providerId: first.providerId, profileId };
     setChoice(picked);
     setDraft(current => restoredDraft(identity, picked.providerId, current));
-  }, [overview, choice, identity]);
+  }, [entries, rememberedChoice, identity]);
   const workspace = workspaces?.find(item => item.id === workspaceId);
-  const entries = agentTypeEntries(overview);
-  const chosenEntryValue = chosenEntry(entries, choice);
-  // The type's choices come from what the Sessions owner kept of its latest Run; this tab's own cache serves until that reading lands.
-  const negotiated = offeredAgentOptions(identity, choice, kept?.options, overview?.providers.find(item => item.id === choice?.providerId)?.detection);
+  const detection = overview?.providers.find(item => item.id === choice?.providerId)?.detection;
+  const history = matchingAgentOptionRecord(choice, kept?.options, detection)?.modelReasoning;
+  const profile = overview?.profiles.find(item => item.profile.id === choice?.profileId)?.profile;
+  const { negotiated, configuration, modelReasoning, reasoningUnconfirmed } = draftModelOptions(
+    offeredAgentOptions(identity, choice, kept?.options, detection), draft.configuration, history, profile, workspace?.id,
+  );
   const inputId = `hero-input-${headingId}`;
   const save = (next: HeroDraft) => { setDraft(next); try { sessionStorage.setItem(draftKey(identity), JSON.stringify(next)); } catch { /* the draft stays in memory */ } };
   function configure(change: ConfigurationChange) {
     if (!choice) return;
-    const configuration: CurrentConfiguration = change.kind === 'mode' ? { ...draft.configuration, modeId: change.modeId } : { ...draft.configuration, options: { ...draft.configuration.options, [change.configId]: String(change.value) } };
-    save({ ...draft, configuration });
-    writeAgentConfiguration(identity, choice.providerId, configuration);
+    const model = primaryModel(negotiated);
+    const thought = reasoningOption(negotiated);
+    let updated: SavedAgentConfiguration = { ...draft.configuration, ...configuration };
+    if (change.kind === 'mode') updated.modeId = change.modeId;
+    else {
+      const { configId, value } = change;
+      const options = { ...configuration.options };
+      if (model && thought && configId === thought.id && typeof value === 'string') {
+        const modelId = selectedValue(model, options[model.id]);
+        updated = rememberModelReasoning(updated, { modelId, optionId: configId, value });
+        options[model.id] = modelId;
+        delete options[configId];
+      } else {
+        if (configId === model?.id && thought) delete options[thought.id];
+        options[configId] = String(value);
+      }
+      updated.options = options;
+    }
+    save({ ...draft, configuration: updated });
+    writeAgentConfiguration(identity, choice.providerId, updated);
   }
-  function pickAgent(next: AgentChoice) { setChoice(next); writeAgentChoice(identity, next); save(restoredDraft(identity, next.providerId, draft)); }
+  function pickAgent(next: AgentChoice) {
+    if (!choice) setError('');
+    setChoice(next);
+    writeAgentChoice(identity, next);
+    if (!choice || choice.providerId !== next.providerId || choice.profileId !== next.profileId) {
+      save({ ...draft, configuration: readAgentConfiguration(identity, next.providerId) });
+    }
+  }
   function pickWorkspace(id: string) {
     setWorkspaceId(id);
     // The address names the Workspace, so cancelling, reloading and linking mean the same thing.
@@ -128,7 +164,10 @@ function Hero({ runtime, chosen, close, inline }: ViewProps & { chosen: ReturnTy
       // No name: the Session takes its title from this first message.
       const receipt = await runtime.command<CommandReceipt<Session>>('sessions.create', payload, createAttempt.current.commandId, { version: 1 });
       const session = receipt.result;
-      const first: FirstSend = { text: draft.text, attachments: draft.attachments, configuration: draft.configuration, startCommandId: crypto.randomUUID(), sendCommandId: crypto.randomUUID() };
+      const options = { ...configuration.options };
+      if (modelReasoning) delete options[modelReasoning.optionId];
+      const first: FirstSend = { text: draft.text, attachments: draft.attachments, configuration: { ...configuration, options },
+        ...(modelReasoning ? { modelReasoning } : {}), startCommandId: crypto.randomUUID(), sendCommandId: crypto.randomUUID() };
       writeFirstSend(identity, session.id, first);
       try { sessionStorage.removeItem(draftKey(identity)); } catch { /* nothing stored */ }
       const current = readWorkbenchSelection(location.hash);
@@ -154,26 +193,32 @@ function Hero({ runtime, chosen, close, inline }: ViewProps & { chosen: ReturnTy
       <h1 id={headingId} className={css.hiddenTitle}>新建会话</h1>
       <p className={css.headline} aria-hidden="true"><img src="/assets/aork-mark.svg" width={34} height={34} alt="" draggable={false} data-hero-mark />{greeting()}</p>
       <div className={css.row}>
-        <WorkspaceChip runtime={runtime} workspaces={workspaces ?? []} value={workspaceId} onChange={pickWorkspace} disabled={busy} forceOpen={workspaceOpen} onForceConsumed={() => setWorkspaceOpen(false)} />
-        {workspace && <span className={css.path} title={workspace.directory}>{workspace.directory}</span>}
+        <div className={css.workspace}>
+          <WorkspaceChip runtime={runtime} workspaces={workspaces ?? []} value={workspaceId} onChange={pickWorkspace} disabled={busy} forceOpen={workspaceOpen} onForceConsumed={() => setWorkspaceOpen(false)} />
+          {workspace && <span className={css.path} title={workspace.directory}>{workspace.directory}</span>}
+        </div>
+        <div className={css.agent}>
+          <AgentTypeChip runtime={runtime} entries={entries} error={agentError} emptyText={emptyAgentText} choice={candidate} onChange={pickAgent}
+            disabled={busy || !workspace} forceOpen={agentOpen} onForceConsumed={() => setAgentOpen(false)} />
+        </div>
       </div>
       <Composer variant="hero" inputId={inputId} value={draft.text} onChange={text => save({ ...draft, text })} onSubmit={() => void submit()} placeholder={placeholder} inputLabel="消息输入" maxLength={16000} autoFocus
         locked={busy}
         accessories={<AttachmentList attachments={draft.attachments} disabled={busy || !workspace} onRemove={item => save({ ...draft, attachments: draft.attachments.filter(value => value !== item) })} />}
-        leading={workspace ? <AddContext runtime={runtime} workspaceId={workspace.id} attachments={draft.attachments} capabilities={{ text: negotiated?.prompt.embeddedContext ?? true, image: negotiated?.prompt.image ?? false, audio: negotiated?.prompt.audio ?? false }} disabled={busy} onAttachmentsChange={attachments => save({ ...draft, attachments })}>
-          {inputContext && runtime.renderExtensions(SESSION_INPUT_EXTENSIONS, inputContext)}
-          {toolContext && <section aria-label="下次运行的工具">{runtime.renderView(TOOL_SELECTION, toolContext)}</section>}
-        </AddContext> : undefined}
-        trailing={<>
-          {/* Without a Workspace the card is the picker: its toolbar controls stay locked, so a
-            press on them falls through to the card instead of opening a second menu. */}
-          <AgentTypeChip runtime={runtime} choice={choice} onChange={pickAgent} disabled={busy || !overview || !workspace} forceOpen={agentOpen} onForceConsumed={() => setAgentOpen(false)} />
-          {negotiated && chosenEntryValue && <ConfigChips negotiated={negotiated} current={draft.configuration} disabled={busy || !workspace} onChange={configure} />}
+        leading={<>
+          {workspace && <AddContext runtime={runtime} workspaceId={workspace.id} attachments={draft.attachments} capabilities={{ text: negotiated?.prompt.embeddedContext ?? true, image: negotiated?.prompt.image ?? false, audio: negotiated?.prompt.audio ?? false }} disabled={busy} onAttachmentsChange={attachments => save({ ...draft, attachments })}>
+            {inputContext && runtime.renderExtensions(SESSION_INPUT_EXTENSIONS, inputContext)}
+            {toolContext && <section aria-label="下次运行的工具">{runtime.renderView(TOOL_SELECTION, toolContext)}</section>}
+          </AddContext>}
+          {negotiated && <PermissionChip negotiated={negotiated} current={configuration} disabled={busy || !workspace} onChange={configure} />}
         </>}
+        trailing={negotiated && <ConfigChips negotiated={negotiated} current={configuration} reasoningUnconfirmed={reasoningUnconfirmed} disabled={busy || !workspace} onChange={configure} />}
         primary={{ kind: busy ? 'sending' : 'send', label: '发送消息', disabled: busy || !canSend, onClick: () => void submit() }}
         under={<>
           {(error || workspaceError) && <p role="alert" className={dialogStyles.error}>{error || workspaceError}</p>}
-          {overview && !overview.providers.length && <p role="status" className={css.hint}>还没有可用的 Agent 类型。{runtime.bootstrap.ui.providers['aork.settings@1'] ? '打开「管理 Agent 与登录…」启用或安装。' : ''}</p>}
+          {entries?.length === 0 && <p role="status" className={css.hint}>
+            {emptyAgentText}。{runtime.bootstrap.ui.providers['aork.settings@1'] && `打开「${AGENT_OPTIONS_MENU_LABEL}」${hasDetectedAgents ? '添加' : '查看'}。`}
+          </p>}
           {!workspace && workspaces && !workspaces.length && <p role="status" className={css.hint}>先添加一个工作区。</p>}
         </>}
         {...(workspace ? {} : { trigger: { label: '选择工作区', onActivate: () => setWorkspaceOpen(true) } })}

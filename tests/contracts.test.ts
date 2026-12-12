@@ -205,11 +205,15 @@ test('a panel type declares its instances, start-page line and selection trigger
   const manifest = (extension: Record<string, unknown>) => ({ manifestVersion: 1, id: 'workspace', version: '0.1.0', sdkRange: '^0.1.0', ui: { providers: [], extensions: [{ id: 'files-section', target: WORKBENCH_INSPECTOR_TABS, ...extension }] } });
   const declared = pluginManifestSchema.parse(manifest({ order: 10, label: '文件', icon: 'files', multiple: false, description: '浏览、搜索、预览与编辑工作区文件', opensWith: 'file' }));
   expect(declared.ui.extensions[0]).toMatchObject({ label: '文件', icon: 'files', multiple: false, description: '浏览、搜索、预览与编辑工作区文件', opensWith: 'file' });
+  expect(pluginManifestSchema.parse(manifest({ multiple: true, defaultContent: 'directory' })).ui.extensions[0]).toMatchObject({ defaultContent: 'directory' });
+  expect(pluginManifestSchema.parse(manifest({ opensWith: 'file', triggerOnly: true })).ui.extensions[0]).toMatchObject({ triggerOnly: true });
   // Every field is optional, so a panel type stays a one-line declaration.
   expect(pluginManifestSchema.parse(manifest({})).ui.extensions[0]).toMatchObject({ id: 'files-section', order: 0 });
   // The declaration stays closed: a typo is a startup diagnostic, not a silently ignored hint.
   expect(() => pluginManifestSchema.parse(manifest({ opensWhen: 'file' }))).toThrow();
   expect(() => pluginManifestSchema.parse(manifest({ opensWith: 'File Selection' }))).toThrow();
+  expect(() => pluginManifestSchema.parse(manifest({ triggerOnly: 'true' }))).toThrow();
+  expect(() => pluginManifestSchema.parse(manifest({ defaultContent: 'x'.repeat(1025) }))).toThrow();
 });
 
 test('layout preferences name the right region rather than Files and read legacy records', () => {
@@ -225,6 +229,16 @@ test('layout preferences name the right region rather than Files and read legacy
   expect(readPreferences('nonsense')).toEqual(defaultPreferences);
   expect(readPreferences({ theme: 'neon', sidebarOpen: true, inspectorOpen: 'yes', inspectorWide: null })).toEqual(defaultPreferences);
   expect(readPreferences({ ...current, theme: 'system' })).toEqual({ ...current, theme: 'system' });
+});
+
+test('conversation presentation modes round-trip without changing legacy layout preferences', () => {
+  const base = { ...defaultPreferences, theme: 'dark', inspectorOpen: false };
+  for (const conversationDisplay of ['compact', 'standard', 'detailed', 'verbose']) {
+    expect(readPreferences(preferencesSchema.parse({ ...base, conversationDisplay }))).toEqual({ ...base, conversationDisplay });
+  }
+  expect(preferencesSchema.safeParse({ ...base, conversationDisplay: 'unknown' }).success).toBe(false);
+  expect(readPreferences({ ...base, conversationDisplay: 'unknown' })).toEqual(base);
+  expect(readPreferences({ ...base, theme: 'unknown', conversationDisplay: 'detailed' })).toEqual({ ...base, theme: 'system', conversationDisplay: 'detailed' });
 });
 
 test('the settings navigation order is an optional preference: absent is the default, a sound one round-trips, a broken one falls back alone', () => {

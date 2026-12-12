@@ -5,6 +5,10 @@ export const AGENT_PROVIDER_REGISTRY = 'aork.agent.providers@1';
 export const AGENT_PROFILES_SERVICE = 'aork.agent.profiles@1';
 export const CREDENTIAL_BROKER = 'aork.agent.credentials@1';
 export const LAUNCH_ENVIRONMENT = 'aork.agent.launch-environment@1';
+export const AGENT_PROXY_PROVIDER_IDS = ['claude', 'codex', 'gemini'] as const;
+export function isAgentProxyProvider(id: string): id is typeof AGENT_PROXY_PROVIDER_IDS[number] {
+  return (AGENT_PROXY_PROVIDER_IDS as readonly string[]).includes(id);
+}
 /** Provider-controllable launch environment names. Runtime base names (PATH,
  * LANG, LC_ALL, TMPDIR) are reserved and can never come from a Provider. The
  * ANTHROPIC_* base-URL/auth/model names plus OPENAI_BASE_URL,
@@ -12,7 +16,9 @@ export const LAUNCH_ENVIRONMENT = 'aork.agent.launch-environment@1';
  * Agents driven through a workspace-scoped local proxy (launch overrides) as
  * well as directly. The CLI Agent types' own names carry a manually stored
  * credential to the CLI, or move its state directory to a Profile's own. */
-export const PROVIDER_LAUNCH_ENVIRONMENT_NAMES = ['HOME', 'CLAUDE_CONFIG_DIR', 'CLAUDE_AGENT_ACP_PROTOCOL', 'ANTHROPIC_API_KEY', 'NO_BROWSER', 'CODEX_HOME', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_SMALL_FAST_MODEL', 'OPENAI_BASE_URL', 'GOOGLE_GEMINI_BASE_URL', 'GEMINI_MODEL', 'XAI_API_KEY', 'CODEBUDDY_API_KEY', 'COPILOT_GITHUB_TOKEN', 'DEEPSEEK_API_KEY', 'QODER_PERSONAL_ACCESS_TOKEN', 'KIMI_CODE_HOME'] as const;
+export const PROVIDER_LAUNCH_ENVIRONMENT_NAMES = ['HOME', 'CLAUDE_CONFIG_DIR', 'CLAUDE_AGENT_ACP_PROTOCOL', 'ANTHROPIC_API_KEY', 'NO_BROWSER', 'CODEX_HOME', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_SMALL_FAST_MODEL', 'OPENAI_BASE_URL', 'GOOGLE_GEMINI_BASE_URL', 'GEMINI_MODEL', 'XAI_API_KEY', 'CODEBUDDY_API_KEY', 'CODEBUDDY_BASE_URL', 'CODEBUDDY_CONFIG_DIR', 'COPILOT_GITHUB_TOKEN', 'DEEPSEEK_API_KEY', 'QODER_PERSONAL_ACCESS_TOKEN', 'KIMI_CODE_HOME'] as const;
+/** Absolute paths resolved from the Host installation, outside Profile or routing configuration. */
+export const NATIVE_EXECUTABLE_ENVIRONMENT_NAMES = ['CLAUDE_CODE_EXECUTABLE', 'CODEX_PATH'] as const;
 /** Host environment names the Runtime may pass from the server account's resolved login shell to a
  * managed Agent. No Provider declares them; a Provider plan still overrides any of these names. */
 export const HOST_LAUNCH_ENVIRONMENT_NAMES = ['HOME', 'PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'USER', 'LOGNAME', 'SHELL', 'TERM', 'COLORTERM', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME'] as const;
@@ -30,8 +36,21 @@ export type AuthenticationMethod = z.infer<typeof authenticationSchema>;
 export const providerLoginSchema = z.array(z.object({
   authentication: authenticationSchema,
   command: z.array(z.string().min(1).max(4096).refine(part => !part.includes('\0'), 'Must not contain NUL')).max(16),
+  /** A local command for the Agent's own interactive prompt after the login process has started. */
+  reauthenticate: z.literal('/login').optional(),
 }).strict()).max(8);
 export type AgentLoginCommands = z.infer<typeof providerLoginSchema>;
+
+/** Also used for saved ACP failures that predate the structured authentication flag. */
+export function formatPromptAuthenticationError(profile: Pick<AgentProfile, 'providerId' | 'authentication'>): string {
+  const agent = profile.providerId === 'codebuddy' ? 'CodeBuddy' : 'Agent';
+  const recovery = profile.authentication === 'api-key'
+    ? '请检查该配置的 API Key 和服务地址，更新后重新发送消息。'
+    : profile.providerId === 'codebuddy' && profile.authentication === 'host-login'
+      ? '请在 CodeBuddy 中运行 /login 重新登录，授权后重新发送消息。'
+      : '请检查当前 Agent 的登录状态和凭据，完成认证后重新发送消息。';
+  return `${agent} 认证失败（ACP -32000）。${recovery}`;
+}
 
 export function formatAgentLoginCommand(login: AgentLoginCommands | undefined, authentication: AuthenticationMethod, stateDirectory?: string): string | undefined {
   const command = login?.find(entry => entry.authentication === authentication)?.command;
@@ -49,6 +68,11 @@ export function formatAgentLoginCommand(login: AgentLoginCommands | undefined, a
  * consumption time and never appears in this plan or its projections. */
 export const providerLaunchEnvironmentPlanSchema = z.object({
   fixed: z.record(environmentName, z.string().max(2000).refine(value => !value.includes('\0'), 'Must not contain NUL')).default({}),
+  /** When the named Profile parameter is present, give the Agent its validated value or the Profile's own state directory. */
+  parameterValues: z.record(environmentName, z.object({
+    parameter: z.string().regex(/^[a-zA-Z][a-zA-Z0-9]*$/).max(100),
+    value: z.enum(['parameter', 'state-directory']),
+  }).strict()).optional(),
   stateDirectoryNames: z.array(environmentName).max(8).default([]),
   homeChildDirectory: z.string().regex(/^[a-z][a-z0-9._-]*$/).max(64).optional(),
   credentialName: environmentName.optional(),
@@ -68,7 +92,7 @@ export const providerMetadataSchema = z.object({
   id: providerId, label: name, version: semanticVersion, authentication: z.array(authenticationSchema).min(1),
   /** The authentication a Profile of this type gets when none was chosen. */
   defaultAuthentication: authenticationSchema.optional(),
-  parameters: z.array(z.object({ name: z.string().regex(/^[a-zA-Z][a-zA-Z0-9]*$/).max(100), label: name, type: z.literal('string') }).strict()).max(30),
+  parameters: z.array(z.object({ name: z.string().regex(/^[a-zA-Z][a-zA-Z0-9]*$/).max(100), label: name, type: z.literal('string'), optional: z.literal(true).optional() }).strict()).max(30),
   description: z.string().trim().min(1).max(300).optional(),
   install: providerInstallSchema.optional(),
   /** Sign-in commands shown to the maintainer, per authentication method. `{stateDirectory}` names the Profile's own directory. */
@@ -79,14 +103,17 @@ export const providerMetadataSchema = z.object({
   hostLogin: z.enum(['observed', 'absent', 'unknown']).optional(),
 }).strict();
 export const profileInputSchema = z.object({ name, providerId, parameters: parameters.default({}), versionRequirement: z.string().trim().min(1).max(100), authentication: authenticationSchema, credentialRef: id.nullable().default(null) }).strict();
-/** `origin` marks a Profile the Profiles owner created for a Principal that picked the Agent type alone. */
-export const profileSchema = profileInputSchema.extend({ id, revision: z.number().int().positive(), stateDirectory: z.string().min(1), origin: z.literal('default').optional() }).strict();
+/** `origin` marks the Profile used for an Agent's default account or its managed connection. */
+export const profileSchema = profileInputSchema.extend({ id, revision: z.number().int().positive(), stateDirectory: z.string().min(1), origin: z.enum(['default', 'connection']).optional() }).strict();
 export const profileSnapshotSchema = profileSchema.extend({ providerDefinitionVersion: semanticVersion }).strict();
 export const editProfileSchema = profileInputSchema.extend({ id, expectedRevision: z.number().int().positive() }).strict();
 export const storeCredentialSchema = z.object({ providerId, label: name, secret: z.string().min(1).max(16000) }).strict();
+export const agentSelectionOptionsSchema = z.strictObject({ hiddenProviderIds: z.array(providerId).max(500) });
+export const setAgentSelectionOptionSchema = z.strictObject({ providerId, visible: z.boolean() });
 export const credentialSchema = z.object({ id, providerId, label: name, kind: z.literal('api-key') }).strict();
-export const credentialStatusSchema = z.enum(['ready', 'missing-key', 'missing-reference', 'unreadable', 'not-required', 'native-directory-only', 'native-login-metadata', 'host-login-observed', 'host-login-absent']);
+export const credentialStatusSchema = z.enum(['ready', 'missing-key', 'missing-reference', 'unreadable', 'not-required', 'connection-managed', 'native-directory-only', 'native-login-metadata', 'native-login-unknown', 'host-login-observed', 'host-login-absent', 'host-login-unknown']);
 export const overviewSchema = z.object({
+  hiddenProviderIds: agentSelectionOptionsSchema.shape.hiddenProviderIds.optional(),
   providers: z.array(providerMetadataSchema.extend({ detection: detectionSchema })),
   profiles: z.array(z.object({ profile: profileSchema, availability: z.enum(['available', 'unavailable']), reason: z.enum(['provider-missing', 'binary-missing', 'unsupported-version', 'provider-failed', 'adapter-missing', 'credential-unavailable', 'state-directory-unavailable', 'native-authentication-required']).nullable(), credentialStatus: credentialStatusSchema })),
   credentials: z.array(credentialSchema.extend({ status: credentialStatusSchema })),
@@ -100,8 +127,21 @@ export type ProviderMetadata = z.infer<typeof providerMetadataSchema>;
 export type ProviderLaunchEnvironmentPlan = z.infer<typeof providerLaunchEnvironmentPlanSchema>;
 export type Credential = z.infer<typeof credentialSchema>;
 export type AgentsOverview = z.infer<typeof overviewSchema>;
+
+/** Providers shown in the new-session chooser, before considering individual Profiles. */
+export function sessionAgentProviders(overview: AgentsOverview) {
+  const hidden = new Set(overview.hiddenProviderIds);
+  return overview.providers.filter(provider => provider.detection.status === 'available' && !hidden.has(provider.id));
+}
+
 export type AgentProfileSnapshot = Readonly<Omit<AgentProfile, 'parameters'> & { parameters: Readonly<AgentParameters>; providerDefinitionVersion: string }>;
-export interface AgentLaunchDescription { readonly executable: string; readonly arguments: readonly string[]; readonly protocol: 'acp-stdio' }
+export interface AgentLaunchDescription {
+  readonly executable: string;
+  readonly arguments: readonly string[];
+  readonly protocol: 'acp-stdio';
+  /** An independently installed CLI that the ACP adapter will spawn. The Provider resolves this on the Host. */
+  readonly nativeExecutable?: Readonly<{ name: typeof NATIVE_EXECUTABLE_ENVIRONMENT_NAMES[number]; path: string }>;
+}
 /** Server-only definition. Providers own their launch descriptions in their implementations —
  * fixed, or discovered on the execution host; browser values are restricted to this declared
  * parameter parser and can never supply a program. */
@@ -112,7 +152,7 @@ export interface AgentProvider extends ProviderMetadata {
    * authentication method lacking a declared plan stay unlaunchable; 'none' and 'host-login'
    * use only the Runtime's host environment. Never observed by browsers. */
   readonly launchEnvironment?: Readonly<Partial<Record<'api-key' | 'native-oauth' | 'host-login', ProviderLaunchEnvironmentPlan>>>;
-  parseParameters(value: AgentParameters): AgentParameters;
+  parseParameters(value: AgentParameters, authentication?: AuthenticationMethod): AgentParameters;
   /** Resolves what one Profile launches right before its Run is accepted: the Provider's program
    * found on the execution host (explicit configuration, a managed install, the login shell's
    * PATH). Absent, or for a Profile without parameters, the fixed `launch` is used. */
@@ -122,8 +162,6 @@ export interface AgentProvider extends ProviderMetadata {
   installProgram?(options?: { signal: AbortSignal }): void | Promise<void>;
   /** Runtime-resolved login argv for the current host install. Static login metadata is the fallback. */
   resolveLoginCommands?(options?: { signal: AbortSignal }): AgentLoginCommands | undefined | Promise<AgentLoginCommands | undefined>;
-  /** Provider-owned read-only native state inspection; absent means recovery unsupported. */
-  inspectNativeSession?(input:{nativeSessionId:string;stateDirectory:string;detectedVersion:string;signal:AbortSignal}):{available:boolean}|Promise<{available:boolean}>;
   /** Read-only, metadata-only observation of local login state inside the Profile's
    * protected directory. 'observed' means local login metadata exists there; it is
    * never remote authorization proof. */
@@ -148,6 +186,8 @@ export interface AgentProfilesService {
    * default Profile, or one created now with the Provider's default authentication. Repeated
    * calls return the same Profile. */
   ensureDefault(providerId: string, principal: string): Promise<AgentProfileSnapshot>;
+  /** The API-key Profile that takes its key from the configured supplier or route. */
+  ensureConnectionDefault?(providerId: string, principal: string): Promise<AgentProfileSnapshot>;
   prepareLaunch(selection: Omit<AgentProfileSnapshot, 'stateDirectory'>): Promise<AgentLaunchSnapshot>;
   validateLaunch(snapshot: AgentLaunchSnapshot, transaction: SyncTransaction): void;
 }
@@ -166,7 +206,11 @@ export interface LaunchEnvironmentGrant { readonly environmentNames: readonly st
  * exactly once and discards it. No method accepts a free credential reference. */
 export interface LaunchEnvironmentService {
   bind(snapshot: AgentLaunchSnapshot, run: Readonly<{runId:string;generation:number;hostEpoch:string}>): LaunchEnvironmentGrant;
-  consume(grant: LaunchEnvironmentGrant, apply: (environment: Readonly<Record<string,string>>) => void): void;
+  consume(
+    grant: LaunchEnvironmentGrant,
+    apply: (environment: Readonly<Record<string, string>>, overrides?: LaunchOverrides) => void,
+    resolveOverrides?: () => LaunchOverrides,
+  ): void;
 }
 
 /** Workspace-scoped launch environment overrides, provided by an enabled Plugin on top of the
@@ -175,8 +219,11 @@ export interface LaunchEnvironmentService {
  * Resolutions are last-writer-wins over the Provider plan (see mergeLaunchOverrides) and
  * must fail closed on their own unavailability. */
 export const LAUNCH_OVERRIDES = 'aork.agent.launch-overrides@1';
+export type LaunchOverrides = Readonly<Record<string, string | null>>;
 export interface LaunchEnvironmentOverrides {
-  resolveOverrides(input: { readonly workspaceId: string; readonly providerId: string; readonly profileId: string; readonly authentication: AuthenticationMethod }): Readonly<Record<string, string | null>>;
+  /** Whether a new Session that follows the current connection should use supplier credentials. */
+  connectionUsesCredential?(workspaceId: string, providerId: string): boolean;
+  resolveOverrides(input: { readonly workspaceId: string; readonly providerId: string; readonly profileId: string; readonly authentication: AuthenticationMethod }): LaunchOverrides;
 }
 /** Merges launch-environment overrides on top of an assembled environment, last-writer-wins
  * (overrides > Provider plan > host). A null override removes the name. A name outside PROVIDER_LAUNCH_ENVIRONMENT_NAMES throws:

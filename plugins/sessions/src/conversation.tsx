@@ -2,64 +2,34 @@
  * ui-chat ChatView, MIT) — the reading column with every Turn, the composer seated at its foot,
  * and between them what takes the composer over or stands above it. The centre follows the latest
  * content while the reader is at the bottom, and offers to take them back when they scroll up. */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { ViewProps } from '@aork/sdk/client';
 import { readWorkbenchSelection, withWorkbenchSelection } from '@aork/contracts/workspace';
-import { SESSION_COMPOSER, SESSION_CREATE, SESSION_MESSAGES, SESSION_TOOLS, replyPageSchema } from '@aork/contracts/session';
+import { SESSION_COMPOSER, SESSION_CREATE, SESSION_MESSAGES, SESSION_TOOLS, isSessionWorking, isTurnRunning, replyPageSchema } from '@aork/contracts/session';
 import type { SessionEntry, ReplyPage } from '@aork/contracts/session';
-import { SESSION_RECOVERY, SESSION_NATIVE_HISTORY } from '@aork/contracts/recovery';
 import { INTERACTION_CARDS } from '@aork/contracts/interaction';
 import { INPUT_CARDS } from '@aork/contracts/structured-input';
 import { TOOL_SELECTION } from '@aork/contracts/tools';
-import { ChevronDownIcon, TextShimmer, Markdown } from './kit/index.js';
-import { PendingTurn, TurnView } from './turn.js';
-import { buildTimeline } from './timeline-model.js';
+import { conversationDisplaySchema, defaultConversationDisplay, WORKBENCH_REOPEN_REPLY } from '@aork/contracts/workbench';
+import { ActivityIndicator } from '@aork/ui';
+import { ArrowDownIcon, Markdown } from './kit/index.js';
+import { PendingTurn, renderToolCopy, ToolReportContent, ToolReportStatus, TurnView } from './turn.js';
+import { WorkDisclosures } from './work-disclosure.js';
+import { buildTimeline, distinctWorkflowRuns, isWorkflowReport, workflowConnectionLost } from './timeline-model.js';
+import { WorkflowRow } from './workflow.js';
+import { useTranscriptWindow } from './transcript-window.js';
+import { scrollToReply, useTranscriptFollow } from './transcript-follow.js';
 import { Linkage, HandoffModalHost } from './handoff.js';
 import { ReconciliationPanel } from './reconciliation.js';
 import { useFirstSendState } from './first-send.js';
 import { retryFirstSend, takeBackFirstSend } from './first-send.js';
-import { sessionTitle, useSelection, useSessions, useTimeline } from './data.js';
+import { runStatusText, sessionTitle, useSelection, useSessions, useTimeline } from './data.js';
+import { ForkReplyButton } from './fork-reply.js';
+import { ForkIcon } from './icons.js';
+import { SessionAgent } from './session-agent.js';
+import { selectSession, useSessionManagement } from './session-management.js';
 import css from './conversation.module.css';
-
-/** Whether the reading column is at its bottom, and a way back: it sticks to new content while the
- * reader is at the end and lets go once they scroll up. The release band follows dsh's follow
- * threshold (24px), and any position the reader takes inside the band becomes the new anchor:
- * without that refresh, a few pixels scrolled within the band would leave the anchor behind and
- * every later bottom write would see a mismatched pinned position and skip forever. */
-function useFollow() {
-  const stick = useRef(true);
-  const [away, setAway] = useState(false);
-  // Our own bottom writes fire scroll events too, and under load a late chunk can grow the
-  // column between the write and that event. Reading the grown distance as the reader's scroll
-  // would release the stick for good, so a landing event whose scrollTop still sits exactly at
-  // the written position re-pins instead of letting go.
-  const pinnedAt = useRef(0);
-  // The scroll body mounts only after the overview has arrived — the loading branch renders none —
-  // so the node reaches this hook through the ref callback, and the follow measures from then on.
-  const [body, setBody] = useState<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (!body) return;
-    const measure = () => {
-      const distance = body.scrollHeight - body.scrollTop - body.clientHeight;
-      if (stick.current && distance >= 24 && body.scrollTop === pinnedAt.current) { body.scrollTop = body.scrollHeight; pinnedAt.current = body.scrollTop; setAway(false); return; }
-      stick.current = distance < 24; setAway(distance >= 24);
-      // Any position inside the band becomes the anchor the next bottom write compares against —
-      // including a manual return to the bottom after having left it, whose stale anchor would
-      // otherwise make every later write see a mismatch and never follow again.
-      if (stick.current) pinnedAt.current = body.scrollTop;
-    };
-    body.addEventListener('scroll', measure, { passive: true });
-    measure();
-    return () => body.removeEventListener('scroll', measure);
-  }, [body]);
-  // After every render: new content keeps the bottom in view for a reader who is already there.
-  // A scroll whose measuring event has not fired yet (scrollTop off the pinned position) is the
-  // reader's, so it is not over-written: the imminent scroll event reads it and lets go.
-  useLayoutEffect(() => { if (body && stick.current && body.scrollTop === pinnedAt.current) { body.scrollTop = body.scrollHeight; pinnedAt.current = body.scrollTop; } });
-  const jump = () => { if (body) { stick.current = true; body.scrollTop = body.scrollHeight; pinnedAt.current = body.scrollTop; setAway(false); } };
-  return { body: setBody, away, jump };
-}
 
 /** The composer seat's live height, written onto the detail root as `--aork-composer-height`
  * before the first paint and on every seat resize: the queue panel, the task dock and takeover
@@ -86,29 +56,80 @@ function useComposerHeight() {
 }
 
 const stateLabels = { 'not-started': '尚未启动', starting: '正在启动', ready: '运行已就绪', stopping: '正在结束', stopped: '运行已结束', unknown: '运行状态未知' } as const;
+const readTrackerContract = 'aork.workbench.read-tracker@1';
 
-/** The reading column: every Turn in order, the first message while it waits, and the Agent's live line.
- * The address naming a reply (`reply=<activityId>`) lands on that reply alone, opened whole. */
-export function Messages({ runtime }: ViewProps) {
+/** The reading column: every Turn in order, the first message while it waits, and the Agent's live line. */
+export function Messages({ runtime, context }: ViewProps) {
   const { sessionId, replyId } = useSelection();
   const identity = runtime.bootstrap.access.identity ?? '';
-  const { timeline, error } = useTimeline(runtime, sessionId);
-  const { overview } = useSessions(runtime, sessionId);
+  const { timeline, error } = useTranscriptWindow(runtime, sessionId);
+  const visibleTimelineId = timeline?.sessionId;
+  const [openedTimelineId, setOpenedTimelineId] = useState<string>();
+  const [replyNavigation, setReplyNavigation] = useState({ id: replyId, landed: false });
+  if (replyNavigation.id !== replyId) setReplyNavigation({ id: replyId, landed: false });
+  useLayoutEffect(() => { setOpenedTimelineId(visibleTimelineId); }, [visibleTimelineId]);
+  const landReply = useCallback((id: string) => {
+    setReplyNavigation(current => current.id === id && !current.landed ? { id, landed: true } : current);
+  }, []);
+  const { overview, projection } = useSessions(runtime, sessionId);
+  const entry = overview?.sessions.find(item => item.session.id === sessionId);
+  const execution = projection?.sessions.find(item => item.session.id === sessionId)?.execution;
   const pending = useFirstSendState(identity, sessionId ?? '');
-  const turns = timeline ? buildTimeline(timeline) : [];
-  const last = turns.at(-1);
-  const running = Boolean(last?.running);
-  const execution = overview?.sessions.find(item => item.session.id === sessionId)?.execution;
+  const { turns, completedReplies } = useMemo(() => ({
+    turns: timeline ? buildTimeline(timeline, execution) : [],
+    completedReplies: new Map(timeline?.completedReplies.map(reply => [reply.turnId, reply])),
+  }), [timeline, execution]);
+  const forkSessionId = entry?.environment.directory.status === 'available' ? entry.session.id : undefined;
   const first = pending.first;
-  if (replyId && sessionId) return <SelectedReply key={replyId} runtime={runtime} sessionId={sessionId} activityId={replyId} />;
-  return <section className={css.flow} aria-label="会话消息" aria-live="polite">
+  const selectedTurn = turns.find(turn => turn.turn.id === replyId);
+  const usesBuiltinReadTracker = runtime.bootstrap.ui.providers[readTrackerContract] === 'workbench:read-tracker';
+  const canRevealFinalBlock = usesBuiltinReadTracker && replyId && completedReplies.has(replyId) &&
+    selectedTurn?.blocks.some(block => block.kind === 'assistant' && block.text.trim());
+  const messageContext = context as { mode?: unknown; revealReply?: (target: HTMLElement) => void } | undefined;
+  const revealReply = typeof messageContext?.revealReply === 'function' ? messageContext.revealReply : scrollToReply;
+  // The transcript can initially be at the tail while a linked reply is still loading.
+  const canTrackTimeline = !replyId || replyNavigation.landed;
+  const savedReply = replyId && sessionId && (timeline || error) && !canRevealFinalBlock
+    ? <SelectedReply key={replyId} runtime={runtime} sessionId={sessionId} activityId={replyId}
+      canFork={Boolean(forkSessionId)} revealReply={revealReply} onLand={landReply} /> : undefined;
+  const display = conversationDisplaySchema.safeParse(messageContext?.mode);
+  const mode = display.success ? display.data : defaultConversationDisplay;
+  const transcript = <section className={css.flow} aria-label="会话消息" aria-live="polite">
     {error && <p role="alert" className={css.error}>{error}</p>}
     {!timeline && !error && <p role="status" className={css.note}>正在读取对话…</p>}
     {timeline && !turns.length && !first && <div className={css.empty} data-session-empty><h3>从一个任务开始</h3><p>在下方描述你想完成的工作，Agent 会在这里回复。</p></div>}
+    {!selectedTurn && savedReply}
     {turns.map(turn => {
-      const reply = timeline?.completedReplies.find(item => item.turnId === turn.turn.id);
-      const readTracker = reply ? (content: ReactNode) => runtime.renderView('aork.workbench.read-tracker@1', { sessionId, activityId: reply.activityId, content }) : undefined;
-      return <TurnView key={turn.turn.id} runtime={runtime} turn={turn} readTracker={readTracker} />;
+      const reply = turn.turn.sessionId === sessionId && turn.turn.state === 'completed'
+        ? completedReplies.get(turn.turn.id)
+        : undefined;
+      // Keep assistant spans mounted through completion. The built-in tracker watches the final
+      // answer itself so seeing only the work summary cannot clear its unread state.
+      const trackFinalReply = (content: ReactNode, final: boolean) => {
+        if (canRevealFinalBlock && final && reply && turn === selectedTurn) {
+          return <ReplyAnchor key={reply.activityId} activityId={reply.activityId} ready revealReply={revealReply} onLand={landReply}>
+            {runtime.renderView(readTrackerContract, {
+              sessionId: turn.turn.sessionId,
+              activityId: reply.activityId,
+              content: <article aria-label="选中的完成回复">{content}</article>,
+            })}
+          </ReplyAnchor>;
+        }
+        if (!usesBuiltinReadTracker && (!final || !reply || !canTrackTimeline)) return content;
+        return runtime.renderView(readTrackerContract, {
+          sessionId: turn.turn.sessionId,
+          activityId: reply?.activityId ?? turn.turn.id,
+          content,
+          ...(usesBuiltinReadTracker ? { enabled: final && reply !== undefined && canTrackTimeline } : {}),
+        });
+      };
+      return <TurnView key={turn.turn.id} runtime={runtime} turn={turn} mode={mode} trackFinalReply={trackFinalReply}
+        recoveryProfile={turn === turns.at(-1) && !turn.turn.inherited && entry?.session.status === 'open'
+          && turn.turn.sessionId === entry.session.id ? entry.session.profile : undefined}
+        savedReply={turn === selectedTurn ? savedReply : undefined}
+        revealNewBlocks={visibleTimelineId !== undefined && visibleTimelineId === openedTimelineId}
+        workflowConnectionLost={workflowConnectionLost(turn.turn, execution)}
+        forkSessionId={forkSessionId} workspaceDirectory={entry?.session.workspace.directory} />;
     })}
     {first && <PendingTurn text={first.text} status={({ starting: '正在启动 Agent…', configuring: '正在应用所选的模式与选项…', sending: '正在发送…' } as Record<string, string>)[pending.stage] ?? '等待发送…'} error={pending.error || undefined}
       actions={pending.error ? <>
@@ -117,15 +138,35 @@ export function Messages({ runtime }: ViewProps) {
           : <button type="button" onClick={() => retryFirstSend(identity, sessionId!)}>重试启动</button>}
         <button type="button" onClick={() => takeBackFirstSend(identity, sessionId!)}>编辑消息</button>
       </> : undefined} />}
-    {running && <RunningStatus since={last!.turn.createdAt} />}
-    {runtime.renderView(SESSION_NATIVE_HISTORY)}
   </section>;
+  return <WorkDisclosures key={`${identity}:${sessionId}`} identity={identity} sessionId={sessionId}>{transcript}</WorkDisclosures>;
 }
 
-/** One completed reply opened whole from its unread entry: the pages the Agent asked for arrive on
- * demand, and only a reply whose every page has been expanded is handed to the read tracker —
- * reading half of it must not clear the unread badge. */
-function SelectedReply({ runtime, sessionId, activityId }: ViewProps & { sessionId: string; activityId: string }) {
+function ReplyAnchor({ activityId, ready, revealReply, onLand, children }: {
+  activityId: string; ready: boolean; revealReply(target: HTMLElement): void; onLand(id: string): void; children: ReactNode;
+}) {
+  const [openCount, setOpenCount] = useState(0);
+  const replyView = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!ready || !replyView.current) return;
+    revealReply(replyView.current);
+    onLand(activityId);
+  }, [activityId, onLand, openCount, ready, revealReply]);
+  useEffect(() => {
+    const reopen = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== activityId) return;
+      setOpenCount(count => count + 1);
+    };
+    addEventListener(WORKBENCH_REOPEN_REPLY, reopen);
+    return () => removeEventListener(WORKBENCH_REOPEN_REPLY, reopen);
+  }, [activityId]);
+  return <div ref={replyView} className={css.linkedReply}><Fragment key={openCount}>{children}</Fragment></div>;
+}
+
+/** A linked reply may have been compacted out of the timeline snapshot. Load its saved pages in place. */
+function SelectedReply({ runtime, sessionId, activityId, canFork, revealReply, onLand }: ViewProps & {
+  sessionId: string; activityId: string; canFork: boolean; revealReply(target: HTMLElement): void; onLand(id: string): void;
+}) {
   const [after, setAfter] = useState('0');
   const [page, setPage] = useState<ReplyPage>();
   const [messages, setMessages] = useState<ReplyPage['messages']>([]);
@@ -136,28 +177,45 @@ function SelectedReply({ runtime, sessionId, activityId }: ViewProps & { session
     error(failure) { if (live) setError(failure.message); },
   }, { owners: ['sessions'] }); return () => { live = false; void stop(); }; }, [runtime, sessionId, activityId, after]);
   const content = <article aria-label="选中的完成回复" className={css.replyPage}><Markdown text={messages.map(message => message.text).join('')} /></article>;
-  return <section className={css.replyView} aria-label="会话消息" aria-live="polite">
-    <button type="button" onClick={() => { const values = new URLSearchParams(location.hash.slice(1)); values.delete('reply'); location.hash = values.toString(); }}>返回会话时间线</button>
+  // The built-in tracker can acknowledge an explicitly opened reply as soon as its first page is visible.
+  // Independent tracker providers still receive the complete content promised by their contract.
+  const usesBuiltinReadTracker = runtime.bootstrap.ui.providers[readTrackerContract] === 'workbench:read-tracker';
+  const canTrack = page && !error && (usesBuiltinReadTracker || !page.next);
+  return <ReplyAnchor activityId={activityId} ready={Boolean(page || error)} revealReply={revealReply} onLand={onLand}>
     {error && <p role="alert" className={css.error}>{error}</p>}
-    {page && !page.next && !error ? runtime.renderView('aork.workbench.read-tracker@1', { sessionId, activityId, content }) : content}
+    {!page && !error && <p role="status" className={css.note}>正在读取回复…</p>}
+    {canTrack ? runtime.renderView(readTrackerContract, { sessionId, activityId, content }) : content}
     {page?.next && <button type="button" onClick={() => setAfter(page.next!)}>展开后续回复内容</button>}
-  </section>;
-}
-
-/** The Agent's live line (dsh RunningStatus): a shimmer and the Turn's running time. */
-function RunningStatus({ since }: { since: string }) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
-  const seconds = Math.max(0, Math.round((now - Date.parse(since)) / 1000));
-  const duration = seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
-  return <div className={css.running} data-chat-running><span className={css.runningDivider} aria-hidden="true" /><span className={css.runningContent}><span className={css.runningDot} aria-hidden="true" /><TextShimmer active>思考中 · {duration}</TextShimmer></span></div>;
+    {canFork && !error && page && messages.some(message => message.text.trim()) &&
+      <ForkReplyButton runtime={runtime} sessionId={sessionId} turnId={page.turnId} />}
+  </ReplyAnchor>;
 }
 
 /** The reports of a Session as one list, for a messages view that does not draw them itself. */
-export function Tools({ runtime }: ViewProps) {
+export function Tools({ runtime, context }: ViewProps) {
   const { sessionId } = useSelection(); const { timeline, error } = useTimeline(runtime, sessionId);
+  const { overview } = useSessions(runtime, sessionId);
   if (!error && !timeline?.tools.length) return null;
-  return <section className={css.tools} aria-label="工具报告"><h3>工具报告</h3>{error && <p role="alert">{error}</p>}{timeline?.tools.map(tool => <div key={`${tool.turnId}:${tool.toolCallId}`} className={css.toolLine} data-tool-status={tool.status}><span>{tool.title}</span><small>{({ pending: '等待中', in_progress: '执行中', completed: '已完成', failed: '失败' })[tool.status]}</small>{tool.input && <pre>{tool.input}</pre>}{tool.text && <pre>{tool.text}</pre>}</div>)}</section>;
+  const execution = overview?.sessions.find(entry => entry.session.id === sessionId)?.execution;
+  const turns = new Map(timeline?.turns.map(turn => [turn.id, turn]));
+  const identity = runtime.bootstrap.access.identity ?? '';
+  const display = conversationDisplaySchema.safeParse((context as { mode?: unknown } | undefined)?.mode);
+  return <WorkDisclosures key={`${identity}:${sessionId}`} identity={identity} sessionId={sessionId}><section className={css.tools} aria-label="工具报告">
+    <h3>工具报告</h3>
+    {error && <p role="alert">{error}</p>}
+    {timeline && distinctWorkflowRuns(timeline.tools).map(tool => {
+      const key = `${tool.turnId}:${tool.toolCallId}`;
+      const turn = turns.get(tool.turnId);
+      const turnRunning = turn !== undefined && isTurnRunning(turn);
+      return isWorkflowReport(tool) ? <WorkflowRow key={key} runtime={runtime} sessionId={timeline.sessionId} tool={tool}
+        mode={display.success ? display.data : defaultConversationDisplay} turnRunning={turnRunning}
+        connectionLost={workflowConnectionLost(turn, execution)} renderCopy={renderToolCopy} /> :
+        <div key={key} className={css.toolLine} data-tool-status={tool.status}>
+          <span>{tool.title}</span><ToolReportStatus status={tool.status} active={turnRunning} />
+          {(tool.input || tool.text || tool.output?.length || tool.outputTruncated) && <div className={css.toolLineBody}><ToolReportContent tool={tool} /></div>}
+        </div>;
+    })}
+  </section></WorkDisclosures>;
 }
 
 export function Detail(props: ViewProps) {
@@ -171,7 +229,8 @@ function SessionDetail({ runtime, context, chosen }: ViewProps & { chosen: Retur
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [runError, setRunError] = useState('');
-  const follow = useFollow();
+  const management = useSessionManagement(runtime);
+  const follow = useTranscriptFollow();
   const watchSeat = useComposerHeight();
   const { sessionId } = chosen;
   useEffect(() => {
@@ -194,56 +253,86 @@ function SessionDetail({ runtime, context, chosen }: ViewProps & { chosen: Retur
     finally { setBusy(false); }
   }
   const state = entry.execution.state;
-  const header = <header className={css.header}>
+  const archived = session.status === 'archived';
+  const working = isSessionWorking(entry);
+  const header = <div className={css.header} data-session-header>
     <span className={css.crumb} title={session.workspace.name}>{session.workspace.name}</span>
     <span aria-hidden="true">/</span>
     <h2 title={sessionTitle(session)}>{sessionTitle(session)}</h2>
-    <span data-run-state={state}>{stateLabels[state]}</span>
-  </header>;
+    <span data-run-state={archived ? 'archived' : state} data-run-activity={working || undefined}>
+      {working && <ActivityIndicator size={12} />}{archived ? '已归档' : stateLabels[state]}
+    </span>
+    <SessionAgent runtime={runtime} session={session}
+      sessionOpen={session.status === 'open' && entry.environment.status === 'open' && entry.environment.directory.status === 'available' && !error} />
+  </div>;
   if (context === 'header') return header;
   if (context === 'menu') return <>
-    {state === 'not-started' && <button disabled={busy} onClick={() => void changeRun('start')}>启动运行</button>}
-    {['starting', 'ready'].includes(state) && <button disabled={busy} onClick={() => void changeRun('end')}>结束运行</button>}
-    <button onClick={() => setHandoffOpen(true)}>交接到新会话…</button>
+    {!archived && state === 'not-started' && <button disabled={busy} onClick={() => void changeRun('start')}>启动运行</button>}
+    {!archived && ['starting', 'ready'].includes(state) && <button disabled={busy} onClick={() => void changeRun('end')}>结束运行</button>}
+    {!archived && <button onClick={() => setHandoffOpen(true)}>交接到新会话…</button>}
+    {management.items(entry).map(item => <button key={item.id} type="button" disabled={item.disabled} title={item.title}
+      onClick={item.run}>{item.label}</button>)}
     {/* The menu items belong to their own actions instance: it asks the mounted detail over the
       same aork:session-details channel the 核对运行 control uses, since its own state renders nowhere. */}
     <button onClick={() => dispatchEvent(new CustomEvent('aork:session-details', { detail: { sessionId: session.id } }))}>会话与运行详情…</button>
     {runError && <p role="alert">{runError}</p>}
+    {management.feedback}
+    {management.dialog}
     {handoffOpen && <HandoffModalHost runtime={runtime} sourceSessionId={session.id} close={() => setHandoffOpen(false)} busy={false} />}
   </>;
   const embedded = Boolean(context && typeof context === 'object' && 'embedded' in context);
+  const mode = (context as { mode?: unknown } | undefined)?.mode;
   // The built-in messages view draws reports where they happened; any other one gets the list beside it.
   const inlineTools = runtime.bootstrap.ui.providers[SESSION_MESSAGES] === 'sessions:messages';
   const lostDirectory = entry.environment.directory.status !== 'available';
+  const forkSource = overview.sessions.find(item => item.session.id === session.forkedFrom?.sessionId)?.session;
+  const forkChildren = overview.sessions.filter(item => item.session.forkedFrom?.sessionId === session.id);
   return <section className={`${css.detail}${embedded ? ` ${css.embedded}` : ''}`} aria-label="会话详情">
-    <div className={css.scrollBody} ref={follow.body} tabIndex={embedded ? 0 : undefined} aria-label={embedded ? '会话记录' : undefined} role={embedded ? 'region' : undefined}>
+    {!embedded && <div className={css.localHeader}>{header}</div>}
+    <div className={css.scrollBody} ref={follow.body} data-following-tail={!follow.away || undefined} tabIndex={embedded ? 0 : undefined} aria-label={embedded ? '会话记录' : undefined} role={embedded ? 'region' : undefined}>
       <div className={css.column} data-conversation-column>
         <div className={css.notices}>
           {projectionError && <p role="alert" className={css.error}>会话状态更新失败，已保存历史仍可查看；等待重新同步。{projectionError}</p>}
           {environmentError && <p role="alert" className={css.error}>工作区状态检查失败，保留上次观察结果；启动和发送暂不可用。{environmentError}</p>}
           {entry.environment.status !== 'open' && <p role="status" className={css.notice}>工作区不可用。</p>}
           {lostDirectory && <p role="status" className={css.notice}>目录不可用；历史仍保留，启动前须重新验证工作区。</p>}
+          {archived && <div className={`${css.notice} ${css.sessionNotice}`}>
+            <span>此会话已归档</span>
+            <button type="button" disabled={management.busy} onClick={() => void management.restore(session)}>恢复会话</button>
+            <button type="button" disabled={management.busy} onClick={() => management.requestDelete(session)}>删除会话…</button>
+            {management.feedback}
+          </div>}
+          {session.forkedFrom && <div className={`${css.notice} ${css.sessionNotice}`}>
+            <ForkIcon /><span>分叉自</span>
+            {forkSource ? <button type="button" onClick={() => selectSession(forkSource)}>{sessionTitle(forkSource)}</button>
+              : <span>{session.forkedFrom.sessionId.slice(0, 8)}</span>}
+            {session.forkedFrom.contextTruncated && <span>继续对话时会带入最近的上下文</span>}
+          </div>}
+          {forkChildren.length > 0 && <div className={`${css.notice} ${css.sessionNotice}`}>
+            <ForkIcon /><span>分叉会话</span>
+            {forkChildren.map(item => <button key={item.session.id} type="button" onClick={() => selectSession(item.session)}>{sessionTitle(item.session)}</button>)}
+          </div>}
           {(session.linkedFrom || entry.linkedTo.length > 0) && <Linkage runtime={runtime} session={session} ready={state === 'ready'} workspaceOpen={entry.environment.status === 'open'} linkedTo={entry.linkedTo} />}
         </div>
-        {runtime.renderView(SESSION_MESSAGES)}
-        {!inlineTools && runtime.renderView(SESSION_TOOLS)}
+        {runtime.renderView(SESSION_MESSAGES, inlineTools ? { mode, revealReply: follow.revealReply } : undefined)}
+        {!inlineTools && runtime.renderView(SESSION_TOOLS, runtime.bootstrap.ui.providers[SESSION_TOOLS] === 'sessions:tools' ? { mode } : undefined)}
         <div className={css.notices}>
           {/* An uncertain Run blocks the Workspace: its check is the one thing to do here. */}
           {/* The reconciliation outcome stays readable after the check stops the Run: the panel
               hides itself when no check record exists, so ordinary stopped Sessions show nothing. */}
           {(state === 'unknown' || state === 'stopped') && <ReconciliationPanel key={entry.execution.runId} runtime={runtime} runId={entry.execution.runId} state={state} />}
-          {state === 'stopped' && runtime.renderView(SESSION_RECOVERY)}
         </div>
       </div>
-      <div className={css.composerSeat} ref={watchSeat} role="region" aria-label="会话输入">
+      {!archived && <div className={css.composerSeat} ref={watchSeat} role="region" aria-label="会话输入">
         {/* What waits for the reader's own answer takes the composer over from above it (dsh's approval takeover). */}
         {runtime.renderView(INTERACTION_CARDS)}
         {runtime.renderView(INPUT_CARDS)}
-        {runtime.renderView(SESSION_COMPOSER)}
-      </div>
+        {runtime.renderView(SESSION_COMPOSER, runtime.bootstrap.ui.providers[SESSION_COMPOSER] === 'sessions:composer' ? { mode } : undefined)}
+      </div>}
     </div>
-    {follow.away && <button type="button" className={css.jump} aria-label="回到底部" title="回到底部" onClick={follow.jump}><ChevronDownIcon size={16} /></button>}
+    {follow.away && <button type="button" className={css.jump} aria-label="回到底部" title="回到底部" onClick={follow.jump}><ArrowDownIcon size={16} /></button>}
     {detailsOpen && <DetailsDialog runtime={runtime} entry={entry} close={() => setDetailsOpen(false)} />}
+    {management.dialog}
   </section>;
 }
 
@@ -265,13 +354,12 @@ function DetailsDialog({ runtime, entry, close }: { runtime: ViewProps['runtime'
         <dt>Node / ACP SDK</dt><dd>{execution.runtime.nodeVersion} / {execution.runtime.acpSdkVersion}</dd>
         <dt>ACP 协议</dt><dd>{execution.protocolVersion ?? '尚未协商'}</dd>
         <dt>Agent 版本</dt><dd>{execution.agentVersion ?? (execution.state === 'starting' ? '尚未返回' : '未报告')}</dd>
-        <dt>原生恢复能力</dt><dd>{execution.loadSession === undefined ? '尚未协商' : execution.loadSession ? 'Agent 声明支持；恢复时再次验证' : '不支持'}</dd>
         <dt>子进程环境</dt><dd>仅 {execution.environment.names.join('、')}，不继承 Host 环境</dd>
       </dl>
-      {execution.reason && <p role="status">{execution.reason}</p>}
-      {['starting', 'ready', 'stopping'].includes(execution.state) && <p>当前 Run 持有工作区写入权。关闭浏览器不会结束运行。</p>}
+      {execution.reason && <p role="status">{runStatusText(execution.reason)}</p>}
+      {['starting', 'ready', 'stopping'].includes(execution.state) && <p>关闭浏览器后，当前 Run 会继续运行。</p>}
       {execution.state === 'unknown' && <p>工作区保持阻塞；请通过本地维护核查，不能根据旧 PID 或超时解除。</p>}
-      <p>结束运行将停止受管进程与登记任务后释放占用；下次启动会创建新的原生会话。此处不自动休眠。</p>
+      <p>结束运行会停止此 Run 的进程和任务。可以重新连接 Agent，或直接发送下一条消息。</p>
     </section>}
     <section aria-label="会话信息"><dl>
       <dt>Agent</dt><dd>{session.providerLabel} <small>({session.profile.providerId})</small></dd>

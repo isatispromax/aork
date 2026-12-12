@@ -7,7 +7,7 @@ import { access, lstat, link, open, opendir, realpath, rename, stat, unlink } fr
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { AorkError } from '@aork/sdk';
 import { FILE_LIMITS } from '@aork/contracts/workspace';
-import type { FileEntry, FilePreview, Workspace, WorkspaceFileService, WorkspaceService, WorkspaceWriterParticipant } from '@aork/contracts/workspace';
+import type { FileEntry, FilePreview, Workspace, WorkspaceFileService, WorkspaceService, WorkspaceWriterParticipant, WorkspaceWriterState } from '@aork/contracts/workspace';
 
 const fail = (code: string, message: string, status = 400): never => { throw new AorkError(code, message, status); };
 async function filesystem<T>(action: () => T | Promise<T>): Promise<T> {
@@ -79,33 +79,80 @@ async function read(workspace: Workspace, path: string, limit: number) {
     } finally { await handle.close(); }
   });
 }
-export function createWriteCoordinator(requireWorkspace: (id: string) => Workspace, inspectClaims: (workspace:Workspace)=>import('@aork/contracts/workspace').WorkspaceWriterState = ()=>({state:'unclaimed'})) {
+function includesDirectory(root: string, directory: string) {
+  const path = relative(root, directory);
+  return path === '' || (path !== '..' && !path.startsWith('../') && !isAbsolute(path));
+}
+export function directoriesOverlap(a: string, b: string) {
+  return includesDirectory(a, b) || includesDirectory(b, a);
+}
+
+type WorkspaceAccess =
+  | { kind: 'files' }
+  | { kind: 'run-admission' }
+  | { kind: 'run-files'; runId: string; check(): void };
+
+export function createWriteCoordinator(requireWorkspace: (id: string) => Workspace, inspectClaims: (workspace: Workspace, includeHeld: boolean) => WorkspaceWriterState) {
   const admission = new AsyncLocalStorage<symbol>();
-  const held = new Map<symbol, string>(); const claimWriters=new Map<symbol,string>(); let participant: WorkspaceWriterParticipant | undefined; let authorityRequired = false;
+  const held = new Map<symbol, { root: string; access: WorkspaceAccess }>();
+  let participant: WorkspaceWriterParticipant | undefined;
+  let authorityRequired = false;
+
+  async function coordinate<T>(id: string, operation: (workspace: Workspace) => T | Promise<T>, access: WorkspaceAccess): Promise<T> {
+    const workspace = requireWorkspace(id);
+    const root = await validateRoot(workspace, true);
+    const latest = requireWorkspace(id);
+    if (latest.directory !== workspace.directory || latest.scope.root !== workspace.scope.root) fail('WORKSPACE_DIRECTORY_CHANGED', 'Workspace registration changed; retry the operation', 409);
+
+    // Starts can overlap other starts and managed Run I/O. Actual file writes still serialize.
+    for (const other of held.values()) {
+      const coordinatedWrites = access.kind !== 'run-admission' && other.access.kind !== 'run-admission';
+      if ((coordinatedWrites || access.kind === 'files' || other.access.kind === 'files') && directoriesOverlap(root, other.root)) {
+        fail('WORKSPACE_WRITE_BUSY', 'Another writer holds this directory or an overlapping Workspace', 409);
+      }
+    }
+    if (access.kind === 'run-files') {
+      access.check();
+    } else {
+      const claim = inspectClaims(latest, access.kind === 'files');
+      if (claim.state !== 'unclaimed') fail(claim.state === 'blocked' ? 'WORKSPACE_WRITE_BUSY' : 'WORKSPACE_WRITER_UNKNOWN', claim.reason, 409);
+    }
+    if (authorityRequired && !participant) fail('WORKSPACE_WRITER_UNKNOWN', 'Writer ownership is unknown; restore the lifecycle service', 409);
+    if (participant && access.kind !== 'run-files') {
+      let state;
+      try { state = participant.inspect(latest); } catch { fail('WORKSPACE_WRITER_UNKNOWN', 'Writer ownership could not be verified', 409); }
+      if (state?.state !== 'unclaimed') fail(state?.state === 'blocked' ? 'WORKSPACE_WRITE_BUSY' : 'WORKSPACE_WRITER_UNKNOWN', state && 'reason' in state ? state.reason : 'Writer ownership is unknown', 409);
+    }
+
+    // No await separates checking coordination from recording this operation.
+    const key = Symbol();
+    held.set(key, { root, access });
+    try { return await admission.run(key, () => operation(latest)); } finally { held.delete(key); }
+  }
+
   return {
-    assertCurrentWrite(workspace:Workspace){const key=admission.getStore();if(!key||held.get(key)!==workspace.directory)fail('WORKSPACE_ADMISSION_REQUIRED','Reserve a Claim inside the current coordinated Workspace write callback',409);},
+    assertRunAdmission(workspace: Workspace) {
+      const key = admission.getStore();
+      const reservation = key && held.get(key);
+      if (!reservation || reservation.root !== workspace.directory || reservation.access.kind === 'run-files') {
+        fail('WORKSPACE_ADMISSION_REQUIRED', 'Reserve a Claim inside the current coordinated Workspace write callback', 409);
+      }
+    },
     registerWriterParticipant(next: WorkspaceWriterParticipant) {
       if (participant || held.size) fail('WORKSPACE_WRITER_AUTHORITY_CONFLICT', 'Writer authority cannot change during a write or replace an active authority', 409);
       participant = next; authorityRequired = true; return () => { if (participant === next) participant = undefined; };
     },
-    active(root:string){return [...claimWriters.values()].some(other=>{const a=relative(root,other),b=relative(other,root);return !a||(!a.startsWith('../')&&a!=='..'&&!isAbsolute(a))||(!b.startsWith('../')&&b!=='..'&&!isAbsolute(b));});},
-    async withWritePermission<T>(id: string, operation: (workspace: Workspace) => T | Promise<T>, currentClaim?:()=>void): Promise<T> {
-      const workspace = requireWorkspace(id); const root = await validateRoot(workspace, true); const latest = requireWorkspace(id);
-      if (latest.directory !== workspace.directory || latest.scope.root !== workspace.scope.root) fail('WORKSPACE_DIRECTORY_CHANGED', 'Workspace registration changed; retry the operation', 409);
-      // The overlap/authority checks and reservation contain no await: two validations cannot both reserve.
-      for (const other of held.values()) {
-        const a = relative(root, other); const b = relative(other, root);
-        if (!a || (!a.startsWith('../') && a !== '..' && !isAbsolute(a)) || (!b.startsWith('../') && b !== '..' && !isAbsolute(b))) fail('WORKSPACE_WRITE_BUSY', 'Another writer holds this directory or an overlapping Workspace', 409);
-      }
-      if(currentClaim)currentClaim();
-      const claim=currentClaim?{state:'unclaimed' as const}:inspectClaims(latest); if(claim.state!=='unclaimed') fail(claim.state==='blocked'?'WORKSPACE_WRITE_BUSY':'WORKSPACE_WRITER_UNKNOWN',claim.reason,409);
-      if (authorityRequired && !participant) fail('WORKSPACE_WRITER_UNKNOWN', 'Writer ownership is unknown; restore the lifecycle service', 409);
-      if (participant&&!currentClaim) {
-        let state; try { state = participant.inspect(latest); } catch { fail('WORKSPACE_WRITER_UNKNOWN', 'Writer ownership could not be verified', 409); }
-        if (state?.state !== 'unclaimed') fail(state?.state === 'blocked' ? 'WORKSPACE_WRITE_BUSY' : 'WORKSPACE_WRITER_UNKNOWN', state && 'reason' in state ? state.reason : 'Writer ownership is unknown', 409);
-      }
-      const key = Symbol(); held.set(key, root);if(currentClaim)claimWriters.set(key,root);
-      try { return await admission.run(key,()=>operation(latest)); } finally { held.delete(key);claimWriters.delete(key); }
+    hasPendingRunWrite(runId: string) {
+      return [...held.values()].some(({ access }) => access.kind === 'run-files' && access.runId === runId);
+    },
+    withWritePermission<T>(id: string, operation: (workspace: Workspace) => T | Promise<T>) {
+      return coordinate(id, operation, { kind: 'files' });
+    },
+    withRunAdmission<T>(id: string, operation: (workspace: Workspace) => T | Promise<T>) {
+      return coordinate(id, operation, { kind: 'run-admission' });
+    },
+    withRunWrite<T>(id: string, operation: (workspace: Workspace) => T | Promise<T>, runId: string, check: () => void) {
+      return coordinate(id, operation, { kind: 'run-files', runId, check });
     },
   };
 }

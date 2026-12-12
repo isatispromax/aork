@@ -119,6 +119,12 @@
   list-style: none;
 }
 
+.backgroundTasks {
+  max-height: min(320px, 38dvh);
+  padding: 2px;
+  overscroll-behavior: contain;
+}
+
 .task {
   display: flex;
   align-items: center;
@@ -160,8 +166,6 @@
 
 .queueText { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .queueText small { color: var(--aork-text-caption); font-size: 11px; }
-
-.queueItem > details { flex: none; margin: 0; }
 
 .queueRemove,
 .queueContinue {

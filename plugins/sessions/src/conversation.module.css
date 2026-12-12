@@ -1,9 +1,7 @@
-/* The Session view, after deepseek-harness's ConversationRoot.module.css and ui-chat
-   ChatView.module.css (MIT): one scroll body holding the reading column and, at its foot, the
-   composer seat; the column's width follows the region, and the seat sticks to the bottom. */
+/* The reading column follows ZCode's conversation breakpoints (Apache-2.0). The scroll body
+   and sticky composer use Aork's DeepSeek Harness layout (MIT). */
 
 .detail {
-  --content-width: clamp(min(680px, 100cqw), 64cqw, 880px);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -23,11 +21,14 @@
 }
 
 .scrollBody {
+  --content-width: calc(100cqw - 32px);
   position: relative;
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable;
@@ -35,17 +36,32 @@
 }
 
 .scrollBody:focus-visible { outline-offset: -2px; }
+.scrollBody[data-following-tail] { overflow-anchor: none; }
+
+@container (min-width: 624px) {
+  .scrollBody { --content-width: calc(100cqw - 48px); }
+}
+
+@container (min-width: 864px) {
+  .scrollBody { --content-width: min(calc(100cqw - 6rem), 56rem); }
+}
+
+@container (min-width: 1280px) {
+  .scrollBody { --content-width: min(calc(100cqw - 24rem), 72rem); }
+}
 
 .column {
   display: flex;
   flex-direction: column;
   gap: 4px;
   box-sizing: border-box;
-  width: min(var(--content-width), 100%);
+  width: min(var(--content-width), calc(100% - 32px));
   min-width: 0;
   margin: 0 auto;
-  padding: 8px 0 16px;
+  padding: 8px 0 20px;
 }
+
+.flow { min-width: 0; }
 
 /* What stands between the Turns and the composer: notices, linkage, the recovery controls. */
 .notices {
@@ -70,6 +86,20 @@
 
 .note { color: var(--aork-text-tertiary); }
 .notice { background: var(--aork-selected); color: var(--aork-text-secondary); }
+.sessionNotice { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.sessionNotice button {
+  border: 0;
+  padding: 0;
+  color: var(--aork-primary);
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.sessionNotice button:disabled { opacity: 0.6; cursor: progress; }
 .error { background: color-mix(in srgb, var(--aork-error) 8%, transparent); color: var(--aork-error); }
 
 /* The empty reading column (dsh's blank Session, ZCode's draft greeting). */
@@ -77,48 +107,6 @@
 
 .empty h3 { margin: 0 0 6px; color: var(--aork-text); font-size: 18px; line-height: 24px; font-weight: 500; letter-spacing: -0.01em; }
 .empty p { margin: 0; color: var(--aork-text-tertiary); font-size: 13px; line-height: 20px; }
-
-/* The Agent's live line: a hairline and a shimmering status under the last Turn. While the Agent
-   works, the line reads as activity: it takes the primary-tinted label colour and re-tints the
-   shimmer's sweep to match (dsh's deep-diving running row). */
-.running {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 6px 4px 10px;
-  color: color-mix(in srgb, var(--aork-primary) 70%, var(--aork-text));
-  font-size: 13px;
-  line-height: 24px;
-  --aork-shimmer: color-mix(in srgb, var(--aork-primary) 30%, var(--aork-text));
-}
-
-.runningDivider { flex: 1 1 auto; height: 0.5px; background: var(--aork-border); }
-.runningContent { display: inline-flex; flex: none; align-items: center; gap: 8px; }
-
-/* The status slides into its slot below the last Turn instead of appearing in place (dsh
-   running-enters-slot). */
-@media (prefers-reduced-motion: no-preference) {
-  .running { animation: running-enters-slot 140ms cubic-bezier(0.2, 0.8, 0.2, 1); }
-  .runningDivider { transition: opacity 160ms ease; }
-}
-
-@keyframes running-enters-slot {
-  from { opacity: 0; translate: 0 -44px; }
-  40% { opacity: 1; }
-}
-
-.runningDot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--aork-primary);
-  animation: running-pulse 1s ease-in-out infinite alternate;
-}
-
-@keyframes running-pulse {
-  from { opacity: 0.35; }
-  to { opacity: 1; }
-}
 
 /* The composer seat takes the scroll body's free space and sticks to its floor; the transcript
    fades out under a fixed band at its top. */
@@ -146,7 +134,7 @@
   place-items: center;
   width: 34px;
   height: 34px;
-  border: 0;
+  border: 1px solid var(--aork-border);
   border-radius: 50%;
   background: var(--aork-surface);
   box-shadow: var(--aork-menu-shadow);
@@ -172,23 +160,18 @@
 
 .jump:focus-visible { outline: 2px solid var(--aork-accent); outline-offset: 2px; }
 
-/* The opened reply, whole: the address's reply= lands here until the reader returns to the timeline. */
-.replyView {
+.linkedReply {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 12px;
-  box-sizing: border-box;
-  width: min(var(--content-width), 100%);
   min-width: 0;
-  margin: 0 auto;
-  padding: 8px 0 16px;
+  scroll-margin-block-start: 16px;
 }
 
+.linkedReply > :not(button) { align-self: stretch; min-width: 0; }
+
 .replyPage {
-  min-width: 0;
-  align-self: stretch;
-  padding: 0 4px;
   color: var(--aork-text);
   font-size: 14px;
   line-height: 24px;
@@ -211,16 +194,62 @@
 }
 
 .toolLine + .toolLine { margin-top: 4px; }
-.toolLine small { color: var(--aork-text-tertiary); font-size: 12px; }
-.toolLine pre { grid-column: 1 / -1; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--aork-text-secondary); font: 12px/18px var(--aork-font-code); }
+.toolLineBody { grid-column: 1 / -1; min-width: 0; }
 
-/* The header row the workbench seats in its own bar (existing shape, kept). */
-.header { display: flex; align-items: center; gap: 12px; min-width: 0; }
+/* The workbench seats this title row in its own bar. */
+.header { display: flex; align-items: center; gap: 8px; min-width: 0; container-type: inline-size; }
 .header h2 { min-width: 0; margin: 0; overflow: hidden; font-size: 14px; line-height: 20px; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
-.header span { font-size: 12px; color: var(--aork-text-tertiary); white-space: nowrap; }
+.header > span { flex: none; font-size: 12px; color: var(--aork-text-tertiary); white-space: nowrap; }
 .header .crumb { max-width: 25%; overflow: hidden; text-overflow: ellipsis; }
 .header [data-run-state='ready'] { color: var(--aork-success); }
 .header [data-run-state='unknown'] { color: var(--aork-warning); }
+.header > [data-run-activity] { display: inline-flex; align-items: center; gap: 5px; color: var(--aork-text-secondary); }
+
+@container (max-width: 360px) {
+  .header > span, .header > [data-run-activity] { display: none; }
+}
+
+.localHeader {
+  flex: none;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--aork-border);
+  background: var(--aork-surface);
+}
+
+.headerAgent {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: min(100%, clamp(96px, 44%, 180px));
+  margin-inline-start: auto;
+}
+
+.agentIdentity {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 8px;
+  color: var(--aork-text-secondary);
+  font: 500 13px/20px var(--aork-font);
+}
+
+.agentIdentity svg { flex: none; }
+.agentIdentity span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.agentError {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-end: 0;
+  width: max-content;
+  max-width: min(320px, 65vw);
+  background: var(--aork-menu);
+  box-shadow: var(--aork-menu-shadow);
+}
 
 /* The Session's facts (its Run, its identity, what it was created with). */
 .dialog {
@@ -284,8 +313,4 @@
   .column { padding-top: 4px; }
   .empty { padding-top: 32px; }
   .dialog dl { grid-template-columns: 88px minmax(0, 1fr); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .runningDot { animation: none; }
 }

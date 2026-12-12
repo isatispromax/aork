@@ -1,7 +1,8 @@
 /** The docked composer of an existing Session: the composer card at the foot of the conversation
  * (deepseek-harness's InputBar as a sticky footer), with what stands above it — the queue of
- * inputs waiting to go, the Agent's task list — and the Session's own line under it. The cards
- * that take the composer over (an approval, a question) are the container's to seat above it. Sending is what it was (accepted once, queued
+ * inputs waiting to go, the Agent's task list, active subagents and background tasks — and the Session's own line
+ * under it. The cards that take the composer over (an approval, a question) are the container's
+ * to seat above it. Sending is what it was (accepted once, queued
  * behind a running Turn, cancellable); what is new is that a message typed before the Session's
  * Agent is ready waits as the Session's first input and goes out by itself once it is. */
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -14,36 +15,45 @@ import type { RuntimeRun } from '@aork/contracts/runtime';
 import { sessionsProjectionSchema, sendTextSchema } from '@aork/contracts/session';
 import type { SessionsProjection, Turn } from '@aork/contracts/session';
 import { TOOL_SELECTION } from '@aork/contracts/tools';
+import { conversationDisplaySchema, defaultConversationDisplay } from '@aork/contracts/workbench';
 import { Composer as ComposerCard } from './composer.js';
-import { AgentTypeLabel } from './agent-type.js';
-import { ConfigChips } from './config-chips.js';
+import { ConfigChips, PermissionChip } from './config-chips.js';
+import { isReasoningSelect, permissionModeOption, primaryModel, reasoningOption } from './model-options.js';
 import { AddContext, AttachmentList } from './attachments.js';
 import { QueuePanel, TaskDock } from './dock.js';
-import { abortFirstSend, clearFirstSendState, readFirstSendState, updateFirstSendState, useFirstSendState, writeAgentConfiguration, writeAgentOptions } from './first-send.js';
-import type { FirstSend } from './first-send.js';
-import { useSelection, useSessions, useTimeline } from './data.js';
+import { SubagentDock } from './subagent.js';
+import { BackgroundTasksDock } from './background-tasks.js';
+import { abortFirstSend, clearFirstSendState, readAgentConfiguration, readFirstSendState, rememberModelReasoning, updateFirstSendState, useFirstSendState, writeAgentConfiguration, writeAgentOptions } from './first-send.js';
+import type { FirstSend, SavedAgentConfiguration } from './first-send.js';
+import { runStatusText, useSelection, useSessions, useTimeline } from './data.js';
 import { composerState } from './composer-draft.js';
 import chip from './chips.module.css';
 
 const turnProgress = (turn: Turn) => ({ accepted: 0, queued: 0, removed: 4, dispatching: 1, running: 2, cancelling: 3, completed: 4, cancelled: 4, failed: 4, delivery_unknown: 4, interrupted: 4 })[turn.state];
 const activeTurn = (turn: Turn | undefined) => turn && ['dispatching', 'running', 'cancelling'].includes(turn.state);
 const queuedTurn = (turn: Turn) => turn.state === 'queued' || turn.state === 'accepted';
-const failed = (failure: unknown, fallback: string) => failure instanceof Error ? failure.message : fallback;
+const failed = (failure: unknown, fallback: string) => failure instanceof Error ? runStatusText(failure.message) : fallback;
 const failureCode = (failure: unknown) => failure instanceof Error && 'code' in failure && typeof failure.code === 'string' ? failure.code : undefined;
 /** Rejections after which the same draft is a new input: nothing was accepted. */
 const rejectedSendCodes = new Set(['SESSION_QUEUE_FULL', 'INVALID_PAYLOAD', 'INVALID_REQUEST', 'REQUEST_TOO_LARGE', 'SESSION_TURN_ACTIVE', 'RUN_NOT_READY', 'SESSION_DISPATCH_PAUSED', 'SESSION_UNAVAILABLE', 'RUNTIME_UNAVAILABLE', 'RUN_INPUT_UNSUPPORTED', 'RUN_INPUT_TOO_LARGE', 'RUN_INPUT_FORMAT_UNSUPPORTED', 'RUN_CONFIGURATION_BUSY', 'RUN_CONFIGURATION_CHANGED', 'WORKSPACE_PATH_INVALID', 'WORKSPACE_FILE_FAILED', 'WORKSPACE_SYMLINK_REJECTED', 'WORKSPACE_FILE_TOO_LARGE', 'WORKSPACE_NOT_FILE', 'WORKSPACE_PATH_OUTSIDE', 'WORKSPACE_DIRECTORY_CHANGED', 'WORKSPACE_FILE_CHANGED']);
 const stateLabels: Record<string, string> = { loading: '正在读取运行状态…', 'not-started': '尚未启动', starting: '正在启动 Agent…', ready: 'Agent 已就绪', stopping: '正在结束运行', stopped: '运行已结束', unknown: '运行状态未知' };
 const firstStages: Record<string, string> = { starting: '正在启动 Agent…', configuring: '正在应用所选的模式与选项…', sending: '正在发送…' };
 
-export function Composer({ runtime }: ViewProps) { const { sessionId } = useSelection(); return sessionId ? <SessionComposer key={sessionId} runtime={runtime} sessionId={sessionId} /> : null; }
+export function Composer(props: ViewProps) {
+  const { sessionId } = useSelection();
+  return sessionId ? <SessionComposer key={sessionId} {...props} sessionId={sessionId} /> : null;
+}
 
-function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string }) {
+function SessionComposer({ runtime, context, sessionId }: ViewProps & { sessionId: string }) {
+  const display = conversationDisplaySchema.safeParse((context as { mode?: unknown } | undefined)?.mode);
   const identity = runtime.bootstrap.access.identity ?? '';
-  const { overview, error: queryError } = useSessions(runtime, sessionId);
+  const { overview, projection, error: queryError } = useSessions(runtime, sessionId);
   const { timeline, error: timelineError } = useTimeline(runtime, sessionId);
   const pending = useFirstSendState(identity, sessionId);
-  const [allowNewContext, setAllowNewContext] = useState(false);
+  const [approvedRun, setApprovedRun] = useState<string>();
   const queueCommands = useRef(new Map<string, string>());
+  const startCommand = useRef<{ generation: number; commandId: string }>(undefined);
+  const [startState, setStartState] = useState<number | 'submitting'>();
   const store = composerState(`aork.composer:${identity}:${sessionId}`);
   const { draft, operation } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const busy = operation !== null;
@@ -57,29 +67,45 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const entry = overview?.sessions.find(item => item.session.id === sessionId);
+  const taskExecution = projection?.sessions.find(item => item.session.id === sessionId)?.execution;
   const execution = entry && entry.execution.state !== 'not-started' ? entry.execution : undefined;
+  const generation = execution?.generation ?? 0;
+  // The start receipt can arrive before the overview observes the new Run.
+  const awaitingStart = startState === 'submitting' || (startState !== undefined && startState > generation);
+  const readyRun = !awaitingStart && execution?.state === 'ready' ? execution : undefined;
   const latched = accepted !== undefined && execution?.runId === accepted.runId && (execution.configuration?.sequence ?? 0) < accepted.sequence;
-  const state = entry?.execution.state ?? 'loading';
+  const state = awaitingStart ? 'starting' : entry?.execution.state ?? 'loading';
   const queued = timeline?.turns.filter(queuedTurn) ?? [];
-  const newContext = Boolean(execution && queued.some(item => item.runId !== execution.runId || item.generation !== execution.generation));
+  const paused = Boolean(entry?.dispatchPaused && (!timeline || queued.length > 0));
+  const showQueueReconnect = paused && state === 'stopped' && queued.length > 0;
+  const newContext = Boolean(readyRun && entry?.queueRequiresNewContext);
+  const allowNewContext = Boolean(newContext && readyRun?.runId === approvedRun);
   const authoritative = entry?.currentTurn;
   // The receipt of a command is ahead of the projection until the next snapshot: the further of the two is the truth.
   const turn = receivedTurn && (!authoritative || (receivedTurn.id === authoritative.id ? turnProgress(receivedTurn) > turnProgress(authoritative) : receivedTurn.acceptanceOrder >= authoritative.acceptanceOrder)) ? receivedTurn : authoritative;
   const working = Boolean(activeTurn(turn));
-  const configuring = Boolean(execution?.configuration && ['accepted', 'dispatching', 'delivery_unknown'].includes(execution.configuration.state));
+  const configurationPending = execution?.state === 'ready' && (latched || Boolean(execution.configuration && ['accepted', 'dispatching', 'delivery_unknown'].includes(execution.configuration.state)));
   // A message goes out while the Agent is ready, or waits for it while the Session has no Agent
   // yet or its last one ended. An uncertain Run keeps the Workspace protected and takes nothing.
   const waiting = Boolean(pending.first);
-  const canSend = Boolean(entry && entry.session.status === 'open' && entry.environment.status === 'open' && entry.environment.directory.status === 'available' && !queryError && !waiting && !configuring && ['not-started', 'starting', 'ready', 'stopped'].includes(entry.execution.state));
+  const sessionOpen = entry?.session.status === 'open' && entry.environment.status === 'open' && entry.environment.directory.status === 'available' && !queryError;
+  const canStart = sessionOpen && !waiting && (state === 'not-started' || state === 'stopped');
+  const canSend = Boolean(sessionOpen && !waiting && !awaitingStart && !configurationPending && ['not-started', 'starting', 'ready', 'stopped'].includes(state));
+  const canContinue = Boolean(paused && readyRun && canSend && !working && timeline && !timelineError && (!newContext || allowNewContext));
+  useEffect(() => {
+    if (typeof startState === 'number' && generation >= startState && execution?.state === 'ready') setStartState(undefined);
+  }, [execution?.state, generation, startState]);
   useEffect(() => { if (receivedTurn && authoritative && ((authoritative.id === receivedTurn.id && turnProgress(authoritative) >= turnProgress(receivedTurn)) || authoritative.acceptanceOrder > receivedTurn.acceptanceOrder)) setReceivedTurn(undefined); }, [receivedTurn, authoritative]);
 
   // ── The first input: start the Agent, apply what was chosen for it, send it once ────────────
   const starting = useRef(false); const delivering = useRef(false); const attempted = useRef(-1);
-  const runState = entry?.execution.state; const runReason = entry && entry.execution.state !== 'not-started' ? entry.execution.reason : undefined;
+  const runState = entry?.execution.state;
+  const runReason = execution?.reason && runStatusText(execution.reason);
   useEffect(() => {
     const first = pending.first;
     if (!first || !entry || pending.error || starting.current) return;
-    // A never-started Session starts at once; an ended Agent starts again only when the reader asks.
+    // A never-started Session starts at once, and so does an ended one for each input once the reader
+    // sends or retries it: the Run continues the previous native session when the Agent can load it.
     const never = entry.execution.state === 'not-started';
     if (!never && !(entry.execution.state === 'stopped' && pending.retry !== attempted.current)) return;
     attempted.current = pending.retry;
@@ -95,7 +121,7 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
   useEffect(() => {
     if (!pending.first || !entry || pending.error || (starting.current && !pending.abort)) return;
     if (entry.execution.state === 'unknown') updateFirstSendState(identity, sessionId, { stage: '', error: '上一次运行无法确认已停止，工作区保持保护；请先在「会话与运行详情」里核对。' });
-    else if (entry.execution.state === 'stopped') updateFirstSendState(identity, sessionId, { stage: '', error: entry.execution.reason ?? 'Agent 未能启动。' });
+    else if (entry.execution.state === 'stopped') updateFirstSendState(identity, sessionId, { stage: '', error: runReason ?? 'Agent 未能启动。' });
   }, [pending.first, pending.error, runState, runReason, identity, sessionId]);
   const runId = execution?.runId; const runGeneration = execution?.generation; const negotiated = execution?.negotiated;
   const providerId = entry?.session.profile.providerId;
@@ -104,6 +130,21 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
     if (!negotiated || !providerId) return;
     writeAgentOptions(identity, providerId, negotiated);
   }, [identity, providerId, runId, runGeneration, negotiated?.revision]);
+  const configurationResult = execution?.configuration;
+  useEffect(() => {
+    if (!providerId || !negotiated || !accepted || accepted.runId !== runId
+      || configurationResult?.sequence !== accepted.sequence || configurationResult.state !== 'applied') return;
+    const model = primaryModel(negotiated);
+    const thought = reasoningOption(negotiated);
+    const options = Object.fromEntries(negotiated.configOptions.filter(option => !model || !isReasoningSelect(option))
+      .map(option => [option.id, String(option.currentValue)]));
+    let saved: SavedAgentConfiguration = { ...readAgentConfiguration(identity, providerId), modeId: negotiated.modes?.currentModeId, options };
+    const change = configurationResult.change;
+    if (model && thought && change.kind === 'option' && change.configId === thought.id) {
+      saved = rememberModelReasoning(saved, { modelId: model.currentValue, optionId: thought.id, value: thought.currentValue });
+    }
+    writeAgentConfiguration(identity, providerId, saved);
+  }, [identity, providerId, runId, accepted, negotiated?.revision, configurationResult?.sequence, configurationResult?.state]);
   useEffect(() => {
     const first = pending.first; const run = execution;
     if (!first || !run || run.state !== 'ready' || pending.error || delivering.current) return;
@@ -113,7 +154,7 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
   /** Whether the reader asked the waiting input to stop; read fresh, since deliver outlives a render. */
   function stopAsked() { return readFirstSendState(identity, sessionId).abort; }
   /** Waits until the Run's configuration change lands; the Run is read again for each try. */
-  async function settledConfiguration(id: string): Promise<RuntimeRun | undefined> {
+  async function settledConfiguration(id: string, operation: NonNullable<RuntimeRun['configuration']>): Promise<RuntimeRun | undefined> {
     for (let tries = 0; tries < 60; tries++) {
       await new Promise(resolve => setTimeout(resolve, 250));
       try {
@@ -121,34 +162,94 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
         const found = sessionsProjectionSchema.parse(envelope.snapshot).sessions.find(item => item.execution.state !== 'not-started' && item.execution.runId === id);
         const current = found && found.execution.state !== 'not-started' ? publicRunSchema.parse(found.execution) : undefined;
         if (!current || current.state !== 'ready') return undefined;
-        if (!current.configuration || !['accepted', 'dispatching'].includes(current.configuration.state)) return current;
+        const observed = current.configuration;
+        if (!observed) continue;
+        if (observed.id === operation.id && !['accepted', 'dispatching'].includes(observed.state)) return current;
+        if (operation.sequence !== undefined && observed.sequence !== undefined && observed.sequence > operation.sequence) return current;
       } catch { /* read again on the next try */ }
     }
     return undefined;
   }
   async function deliver(first: FirstSend, run: RuntimeRun) {
     if (stopAsked()) { updateFirstSendState(identity, sessionId, { stage: '' }); return; }
+    let expectedConfiguration = first.expectedConfiguration;
     // What was chosen for this Agent type before it advertised anything is applied first, one
     // setting at a time; a choice the Agent does not offer is dropped rather than guessed.
-    if (run.negotiated && (first.configuration.modeId || Object.keys(first.configuration.options).length)) {
+    if (!expectedConfiguration && run.negotiated && (first.configuration.modeId || Object.keys(first.configuration.options).length || first.modelReasoning)) {
       updateFirstSendState(identity, sessionId, { stage: 'configuring' });
-      let revision = run.negotiated.revision;
-      const changes: ConfigurationChange[] = [];
-      const mode = first.configuration.modeId;
-      if (mode && run.negotiated.modes && mode !== run.negotiated.modes.currentModeId && run.negotiated.modes.availableModes.some(item => item.id === mode)) changes.push({ kind: 'mode', modeId: mode });
-      for (const [id, value] of Object.entries(first.configuration.options)) { const option = run.negotiated.configOptions.find(item => item.id === id); if (option?.type === 'select' && option.currentValue !== value && option.options.some(choice => choice.value === value)) changes.push({ kind: 'option', configId: id, value }); }
-      for (const change of changes) {
-        await runtime.command<CommandReceipt<RuntimeRun>>('sessions.configureRun', { runId: run.runId, generation: run.generation, expectedRevision: revision, change }, crypto.randomUUID(), { version: 1 });
-        if (stopAsked()) break;
-        const settled = await settledConfiguration(run.runId);
-        if (!settled) break;
-        if (stopAsked()) break;
-        revision = settled.negotiated?.revision ?? revision + 1;
+      let advertised: NonNullable<RuntimeRun['negotiated']> = run.negotiated;
+      const selected: ConfigurationChange[] = [];
+      function matchesSelection(change: ConfigurationChange) {
+        return change.kind === 'mode'
+          ? advertised.modes?.currentModeId === change.modeId
+          : advertised.configOptions.find(option => option.id === change.configId)?.currentValue === change.value;
       }
+      async function apply(change: ConfigurationChange) {
+        selected.push(change);
+        if (matchesSelection(change)) return;
+        const receipt = await runtime.command<CommandReceipt<RuntimeRun>>('sessions.configureRun', { runId: run.runId, generation: run.generation, expectedRevision: advertised.revision, change }, crypto.randomUUID(), { version: 1 });
+        if (stopAsked()) return;
+        const operation = receipt.result.configuration;
+        if (!operation) throw new Error('Agent 选项未确认应用，请重试。');
+        const settled = await settledConfiguration(run.runId, operation);
+        if (stopAsked()) return;
+        if (settled?.configuration && settled.configuration.id !== operation.id) {
+          throw new Error('Agent 选项在发送前已被其他操作更改，请重试。');
+        }
+        if (!settled?.negotiated || settled.configuration?.state !== 'applied') {
+          throw new Error(settled?.configuration?.reason ?? 'Agent 选项未确认应用，请重试。');
+        }
+        advertised = settled.negotiated;
+        if (!matchesSelection(change)) {
+          throw new Error('Agent 未应用所选选项，请重试。');
+        }
+      }
+      const { modeId, options } = first.configuration;
+      const permissions = permissionModeOption(advertised);
+      const hasPermissionChoice = permissions?.options.some(item => item.value === options[permissions.id]);
+      if (!hasPermissionChoice && modeId && advertised.modes?.availableModes.some(item => item.id === modeId)) {
+        await apply({ kind: 'mode', modeId });
+      }
+      const modelId = primaryModel(advertised)?.id;
+      const requestedModel = modelId ? options[modelId] : undefined;
+      // Changing the model can refresh the settings it supports. Apply it before the other options.
+      const optionIds = modelId ? new Set([modelId, ...Object.keys(options)]) : new Set(Object.keys(options));
+      for (const id of optionIds) {
+        if (stopAsked()) break;
+        const value = options[id];
+        const option = advertised.configOptions.find(item => item.id === id);
+        if (option && isReasoningSelect(option) && requestedModel !== undefined && primaryModel(advertised)?.currentValue !== requestedModel) continue;
+        if (option?.type === 'select' && value !== undefined && option.options.some(choice => choice.value === value)) {
+          await apply({ kind: 'option', configId: id, value });
+        } else if (option?.type === 'boolean' && (value === 'true' || value === 'false')) {
+          await apply({ kind: 'option', configId: id, value: value === 'true' });
+        }
+      }
+      const modelReasoning = first.modelReasoning;
+      const thought = reasoningOption(advertised);
+      if (!stopAsked() && modelReasoning && thought && primaryModel(advertised)?.currentValue === modelReasoning.modelId
+        && thought.id === modelReasoning.optionId && thought.options.some(choice => choice.value === modelReasoning.value)) {
+        await apply({ kind: 'option', configId: thought.id, value: modelReasoning.value });
+      }
+      if (!stopAsked() && selected.some(change => !matchesSelection(change))) {
+        throw new Error('Agent 应用新选项时更改了先前选择，请检查选项后重试。');
+      }
+      expectedConfiguration = { runId: run.runId, revision: advertised.revision };
     }
     if (stopAsked()) { updateFirstSendState(identity, sessionId, { stage: '' }); return; }
-    updateFirstSendState(identity, sessionId, { stage: 'sending' });
-    await runtime.command('sessions.sendText', { sessionId, text: first.text, ...(first.attachments.length ? { attachments: first.attachments } : {}) }, first.sendCommandId, { version: 1 });
+    updateFirstSendState(identity, sessionId, {
+      stage: 'sending',
+      ...(expectedConfiguration && !first.expectedConfiguration ? { first: { ...first, expectedConfiguration } } : {}),
+    });
+    try {
+      await runtime.command('sessions.sendText', { sessionId, text: first.text, ...(first.attachments.length ? { attachments: first.attachments } : {}), ...(expectedConfiguration ? { expectedConfiguration } : {}) }, first.sendCommandId, { version: 1 });
+    } catch (failure) {
+      if (expectedConfiguration && failureCode(failure) === 'RUN_CONFIGURATION_CHANGED') {
+        const { expectedConfiguration: _stale, ...retry } = first;
+        updateFirstSendState(identity, sessionId, { first: { ...retry, sendCommandId: crypto.randomUUID() } });
+      }
+      throw failure;
+    }
     clearFirstSendState(identity, sessionId);
   }
 
@@ -161,8 +262,8 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
     const payload = { sessionId, text: attempt.text, ...(attempt.attachments?.length ? { attachments: attempt.attachments } : {}) };
     const checked = sendTextSchema.safeParse(payload);
     if (!checked.success) { setError(checked.error.issues[0]?.message ?? '输入无效'); return; }
-    // No ready Agent yet: the message becomes the Session's waiting first input instead.
-    if (execution?.state !== 'ready') {
+    // A retry must reach the receipt lookup with its original command ID even after the Run ends.
+    if (!retry && execution?.state !== 'ready') {
       updateFirstSendState(identity, sessionId, { first: { text: attempt.text, attachments: attempt.attachments ?? [], configuration: { options: {} }, startCommandId: crypto.randomUUID(), sendCommandId: crypto.randomUUID() }, stage: '', error: '', retry: 0, abort: false });
       store.save({ text: '', attachments: [], commandId: crypto.randomUUID() });
       return;
@@ -197,36 +298,51 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
     catch (failure) { updateFirstSendState(identity, sessionId, { abort: false }); setError(failed(failure, '停止结果未确认，可重试')); }
     finally { store.setOperation(null); }
   }
-  async function queueAction(name: 'removeQueuedTurn' | 'continueQueue', turnId?: string) {
+  async function queueAction(name: 'removeQueuedTurn' | 'continueQueue', id: string) {
     if (store.getSnapshot().operation) return;
-    const key = name === 'removeQueuedTurn' ? `${name}:${turnId}` : `${name}:${execution?.runId}:${allowNewContext}`;
+    const key = name === 'removeQueuedTurn' ? `${name}:${id}` : `${name}:${id}:${allowNewContext}`;
     const commandId = queueCommands.current.get(key) ?? crypto.randomUUID(); queueCommands.current.set(key, commandId);
     store.setOperation('turn-control'); setError('');
-    try { await runtime.command(`sessions.${name}`, name === 'removeQueuedTurn' ? { turnId } : { sessionId, runId: execution?.runId, allowNewContext }, commandId, { version: 1 }); queueCommands.current.delete(key); }
-    catch (failure) { setError(failed(failure, '队列操作结果未确认，可重试')); }
+    try { await runtime.command(`sessions.${name}`, name === 'removeQueuedTurn' ? { turnId: id } : { sessionId, runId: id, allowNewContext }, commandId, { version: 1 }); queueCommands.current.delete(key); }
+    catch (failure) {
+      switch (failureCode(failure)) {
+        case 'RUN_NOT_READY':
+          setError('Agent 运行状态已变化，请等待状态更新后重试。');
+          break;
+        case 'QUEUE_NEW_CONTEXT_CONFIRMATION_REQUIRED':
+          setError('请确认在本次连接中发送待发消息，再继续队列。');
+          break;
+        default:
+          setError(failed(failure, '队列操作结果未确认，可重试'));
+      }
+    }
     finally { store.setOperation(null); }
   }
   async function configure(change: ConfigurationChange) {
-    if (!execution || !execution.negotiated || configuring || busy) return;
+    if (execution?.state !== 'ready' || !execution.negotiated || configurationPending || turn?.state === 'cancelling' || !sessionOpen || store.getSnapshot().operation) return;
+    const currentValue = change.kind === 'mode' ? execution.negotiated.modes?.currentModeId
+      : execution.negotiated.configOptions.find(option => option.id === change.configId)?.currentValue;
+    if (currentValue === (change.kind === 'mode' ? change.modeId : change.value)) return;
     store.setOperation('turn-control'); setError('');
     try {
-      const receipt = await runtime.command<CommandReceipt<RuntimeRun>>('sessions.configureRun', { runId: execution.runId, generation: execution.generation, expectedRevision: execution.negotiated.revision, change }, crypto.randomUUID(), { version: 1 });
+      const receipt = await runtime.command<CommandReceipt<RuntimeRun>>('sessions.configureRun', { runId: execution.runId, generation: execution.generation, expectedRevision: execution.negotiated.revision, change, duringTurn: true }, crypto.randomUUID(), { version: 1 });
       if (receipt.result.configuration?.sequence !== undefined) setAccepted({ runId: receipt.result.runId, sequence: receipt.result.configuration.sequence });
-      // What was chosen on this Session is what the type starts from again on the next one.
-      if (providerId) {
-        const options = Object.fromEntries(execution.negotiated.configOptions.map(option => [option.id, String(option.currentValue)]));
-        const chosen = change.kind === 'mode' ? { modeId: change.modeId, options } : { ...(execution.negotiated.modes ? { modeId: execution.negotiated.modes.currentModeId } : {}), options: { ...options, [change.configId]: String(change.value) } };
-        writeAgentConfiguration(identity, providerId, chosen);
-      }
     }
     catch (failure) { setError(failed(failure, '配置结果未确认，请刷新运行状态。')); }
     finally { store.setOperation(null); }
   }
   async function startRun() {
-    if (busy || state !== 'not-started') return;
+    if (!canStart || store.getSnapshot().operation) return;
+    const attempt = startCommand.current?.generation === generation ? startCommand.current : { generation, commandId: crypto.randomUUID() };
+    startCommand.current = attempt;
     store.setOperation('turn-control'); setError('');
-    try { await runtime.command('sessions.startRun', { sessionId }, crypto.randomUUID(), { version: 1 }); }
-    catch (failure) { setError(failed(failure, '运行操作失败')); }
+    setStartState('submitting');
+    try {
+      const { result } = await runtime.command<CommandReceipt<RuntimeRun>>('sessions.startRun', { sessionId }, attempt.commandId, { version: 1 });
+      setStartState(result.generation);
+      startCommand.current = undefined;
+    }
+    catch (failure) { setStartState(undefined); setError(failed(failure, 'Agent 启动结果未确认，可重试')); }
     finally { store.setOperation(null); }
   }
   const attachments = draft.attachments ?? [];
@@ -242,33 +358,49 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
     ? { kind: 'stop' as const, label: '停止', disabled: busy, onClick: () => void stopFirstRun() }
     : working && !draft.text.trim() && !waiting
       ? { kind: 'stop' as const, label: '取消当前轮次', disabled: busy || turn?.state === 'cancelling', onClick: () => void cancelTurn() }
-      : { kind: sendingNow ? 'sending' as const : 'send' as const, label: working || entry?.dispatchPaused ? '加入队列' : '发送消息', disabled: busy || !canSend || !draft.text.trim() || Boolean(draft.uncertain), onClick: () => void submit() };
-  const trouble = error || queryError || timelineError;
+      : { kind: sendingNow ? 'sending' as const : 'send' as const, label: working || paused ? '加入队列' : '发送消息', disabled: busy || !canSend || !draft.text.trim() || Boolean(draft.uncertain), onClick: () => void submit() };
+  const configurationError = execution?.state === 'ready' && configurationResult?.state === 'failed' ? configurationResult.reason : undefined;
+  const trouble = error || queryError || timelineError || configurationError;
+  const startFailure = (state === 'stopped' || state === 'unknown') && execution?.generation === startState ? runReason : undefined;
+  const showRunHint = (!trouble && !pending.error && !firstStage) || ((state === 'stopped' || state === 'not-started') && !waiting);
   const directoryLost = entry !== undefined && entry.environment.directory.status !== 'available';
-  return <ComposerCard variant="docked" inputId={`message-${sessionId}`} value={draft.text} onChange={text => store.save({ ...store.getSnapshot().draft, text, commandId: crypto.randomUUID() })} onSubmit={() => void submit()} placeholder={firstStage || (working || entry?.dispatchPaused ? '追加消息（排队到本轮之后）…' : '描述你想完成的工作…')} maxLength={16000} inputLabel="消息输入" locked={locked}
+  const configLocked = !sessionOpen || state !== 'ready' || locked || turn?.state === 'cancelling';
+  const currentConfig = {
+    modeId: negotiated?.modes?.currentModeId,
+    options: Object.fromEntries(negotiated?.configOptions.map(option => [option.id, String(option.currentValue)]) ?? []),
+  };
+  return <ComposerCard variant="docked" inputId={`message-${sessionId}`} value={draft.text} onChange={text => store.save({ ...store.getSnapshot().draft, text, commandId: crypto.randomUUID() })} onSubmit={() => void submit()} placeholder={firstStage || (working || paused ? '追加消息（排队到本轮之后）…' : '描述你想完成的工作…')} maxLength={16000} inputLabel="消息输入" locked={locked}
     accessories={<AttachmentList attachments={attachments} disabled={locked} onRemove={item => inputContext.onAttachmentsChange(attachments.filter(value => value !== item))} />}
-    leading={runtime.renderView(SESSION_INPUT_OPTIONS, inputContext)}
-    trailing={<>
-      {entry && <AgentTypeLabel runtime={runtime} providerId={entry.session.profile.providerId} />}
-      {execution?.negotiated && <ConfigChips negotiated={execution.negotiated} current={{ modeId: execution.negotiated.modes?.currentModeId, options: Object.fromEntries(execution.negotiated.configOptions.map(option => [option.id, String(option.currentValue)])) }} pending={configuring || latched} disabled={busy || working} onChange={change => void configure(change)} />}
+    leading={<>
+      {runtime.renderView(SESSION_INPUT_OPTIONS, inputContext)}
+      {negotiated && <PermissionChip negotiated={negotiated} current={currentConfig} pending={configurationPending} disabled={configLocked} onChange={change => void configure(change)} />}
     </>}
+    trailing={negotiated && <ConfigChips negotiated={negotiated} current={currentConfig} pending={configurationPending} disabled={configLocked} onChange={change => void configure(change)} />}
     primary={primary}
     onStop={() => { if (firstStoppable) void stopFirstRun(); else void cancelTurn(); }}
     above={<>
-      <QueuePanel runtime={runtime} queued={queued} timeline={timeline} paused={Boolean(entry?.dispatchPaused)} newContext={newContext} allowNewContext={allowNewContext} onAllowNewContext={setAllowNewContext} busy={busy} working={working} canSend={canSend} timelineError={timelineError} onRemove={id => void queueAction('removeQueuedTurn', id)} onContinue={() => void queueAction('continueQueue')} />
+      <QueuePanel queued={queued} timeline={timeline} paused={paused} newContext={newContext} allowNewContext={allowNewContext}
+        onAllowNewContext={value => setApprovedRun(value ? readyRun?.runId : undefined)} busy={busy}
+        onRemove={id => void queueAction('removeQueuedTurn', id)}
+        action={showQueueReconnect ? { label: '重新连接 Agent', disabled: busy || !canStart, run: () => void startRun() }
+          : readyRun ? { label: '继续队列', disabled: busy || !canContinue, run: () => { if (canContinue) void queueAction('continueQueue', readyRun.runId); } } : undefined} />
       <TaskDock plan={timeline?.plan} running={working} />
+      <SubagentDock runtime={runtime} timeline={timeline} execution={taskExecution} />
+      <BackgroundTasksDock runtime={runtime} sessionId={sessionId} execution={taskExecution} mode={display.success ? display.data : defaultConversationDisplay} />
     </>}
     under={<>
       {operation === 'send' && <p className={chip.status} role="status">正在提交消息…</p>}
       {draft.uncertain && operation !== 'send' && <p className={chip.status} role="status">发送结果未确认。<button type="button" className={chip.link} disabled={busy} onClick={() => void submit(true)}>重试原输入</button>（重试会查询或受理同一条输入，不会创建另一轮）</p>}
       {pending.error && <p className={chip.status} role="alert" data-tone="error">{pending.error}</p>}
       {trouble && <p className={chip.status} role="alert" data-tone="error">{trouble}</p>}
-      {!trouble && !pending.error && !firstStage && <p className={chip.status} data-run-state={state}>
-        {state === 'not-started' && <>{stateLabels['not-started']} · <button type="button" className={chip.link} disabled={busy || !entry || entry.environment.status !== 'open'} onClick={() => void startRun()}>启动运行</button>，或直接发送消息</>}
+      {startFailure && <p className={chip.status} role="alert" data-tone="error">{startFailure}</p>}
+      {execution?.state === 'ready' && runReason && <p className={chip.status} role="status" data-tone="warning">{runReason}</p>}
+      {showRunHint && <p className={chip.status} data-run-state={state}>
+        {state === 'not-started' && <>{stateLabels['not-started']} · <button type="button" className={chip.link} disabled={busy || !canStart} onClick={() => void startRun()}>启动运行</button>，或直接发送消息</>}
         {state === 'starting' && stateLabels.starting}
-        {state === 'ready' && (working || entry?.dispatchPaused ? 'Enter 加入队列 · Shift+Enter 换行 · 连按两次 Esc 停止' : 'Enter 发送 · Shift+Enter 换行')}
+        {state === 'ready' && (working || paused ? 'Enter 加入队列 · Shift+Enter 换行 · 连按两次 Esc 停止' : 'Enter 发送 · Shift+Enter 换行')}
         {state === 'stopping' && stateLabels.stopping}
-        {state === 'stopped' && <>{stateLabels.stopped} · 发送消息时会重新启动 Agent</>}
+        {state === 'stopped' && <>{stateLabels.stopped}{!showQueueReconnect && <> · <button type="button" className={chip.link} disabled={busy || !canStart} onClick={() => void startRun()}>重新连接 Agent</button></>}</>}
         {state === 'unknown' && stateLabels.unknown}
         {directoryLost && ' 目录不可用；历史仍保留，启动前须重新验证工作区。'}
       </p>}

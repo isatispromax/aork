@@ -1,4 +1,5 @@
-import type { PlanEntry, SessionTimeline, ToolDisplay, Turn } from '@aork/contracts/session';
+import { isTurnRunning } from '@aork/contracts/session';
+import type { PlanEntry, SessionEntry, SessionTimeline, ToolDisplay, Turn, WorkflowDetail } from '@aork/contracts/session';
 
 /** The conversation as it reads: every Turn is the reader's message, then what the Agent did and
  * said in the order it happened — process (reasoning, tools, plans, subagents, questions) grouped
@@ -9,9 +10,10 @@ export type ProcessItem =
   | { kind: 'plan'; key: string; tool: ToolDisplay; running: boolean }
   | { kind: 'subagent'; key: string; tool: ToolDisplay; running: boolean }
   | { kind: 'question'; key: string; tool: ToolDisplay; running: boolean }
-  | { kind: 'tool'; key: string; tool: ToolDisplay; running: boolean };
+  | { kind: 'tool'; key: string; tool: ToolDisplay; running: boolean; statusUnknown?: boolean };
 export type Block =
   | { kind: 'assistant'; key: string; text: string; streaming: boolean; activityId?: string }
+  | { kind: 'workflow'; key: string; tool: ToolDisplay; turnRunning: boolean }
   | { kind: 'process'; key: string; items: ProcessItem[]; running: boolean; summary: string };
 export interface TurnNode {
   turn: Turn;
@@ -22,18 +24,30 @@ export interface TurnNode {
   running: boolean;
 }
 
-const active = (turn: Turn) => ['dispatching', 'running', 'cancelling'].includes(turn.state);
+type TimelineMessage = SessionTimeline['messages'][number];
 type Entry = { order: number; sort: number; value: { kind: 'message'; role: 'agent' | 'thought'; sequence: number; text: string; messageId?: string } | { kind: 'tool'; tool: ToolDisplay } };
+
+function indexByTurn<T extends { turnId: string }>(records: readonly T[]): Map<string, T[]> {
+  const index = new Map<string, T[]>();
+  for (const record of records) {
+    const entries = index.get(record.turnId);
+    if (entries) entries.push(record);
+    else index.set(record.turnId, [record]);
+  }
+  return index;
+}
 
 /** Reports and messages interleave by arrival order; records from before that was kept fall back
  * to their own order, reports first. */
-function entriesOf(timeline: SessionTimeline, turn: Turn): Entry[] {
-  const messages = timeline.messages.filter(message => message.turnId === turn.id && (message.role === 'agent' || message.role === 'thought'));
-  const tools = timeline.tools.filter(tool => tool.turnId === turn.id);
-  return [
-    ...messages.map(message => ({ order: message.order ?? message.sequence, sort: message.sequence, value: { kind: 'message' as const, role: message.role as 'agent' | 'thought', sequence: message.sequence, text: message.text, ...(message.messageId !== undefined ? { messageId: message.messageId } : {}) } })),
-    ...tools.map((tool, index) => ({ order: tool.order ?? -1000 + index, sort: -1000 + index, value: { kind: 'tool' as const, tool } })),
-  ].sort((left, right) => left.order - right.order || left.sort - right.sort);
+function entriesOf(messages: readonly TimelineMessage[], tools: readonly ToolDisplay[]): Entry[] {
+  const entries = messages.flatMap<Entry>(message => message.role === 'user' ? [] : [{
+    order: message.order ?? message.sequence, sort: message.sequence,
+    value: { kind: 'message', role: message.role, sequence: message.sequence, text: message.text, ...(message.messageId !== undefined ? { messageId: message.messageId } : {}) },
+  }]);
+  for (const [index, tool] of tools.entries()) entries.push({
+    order: tool.order ?? -1000 + index, sort: -1000 + index, value: { kind: 'tool', tool },
+  });
+  return entries.sort((left, right) => left.order - right.order || left.sort - right.sort);
 }
 
 const kindLabels: Record<string, [string, string]> = {
@@ -71,10 +85,8 @@ export function planProgress(entries: ReadonlyArray<{ content: string; status: s
   return { done, active: activeEntry?.content, pending: entries.length - done - entries.filter(entry => entry.status === 'in_progress').length };
 }
 
-/** Which detail a report carries, as the Runtime read it from the Agent. A row runs with its own
- * record, not with its Turn: the caller passes the record's queued-or-executing state (a settled
- * Turn never streams a row on, and a running Turn streams only the rows still owed — dsh and
- * ZCode animate the active rows, not every row of the Turn). */
+/** Which detail a report carries, as the Runtime read it from the Agent. The caller passes whether
+ * the record is still queued or executing. */
 export function itemOf(tool: ToolDisplay, running: boolean): ProcessItem {
   const kind = tool.detail?.kind;
   const base = { key: `${tool.turnId}:${tool.toolCallId}`, tool, running };
@@ -84,17 +96,97 @@ export function itemOf(tool: ToolDisplay, running: boolean): ProcessItem {
   return { kind: 'tool', ...base };
 }
 
-export function buildTimeline(timeline: SessionTimeline): TurnNode[] {
+export function isWorkflowReport(tool: ToolDisplay): boolean {
+  return tool.detail?.kind === 'workflow' || (!tool.detail && /^workflow$/i.test(tool.name ?? tool.title));
+}
+
+/** Old turns only retain the string Claude used to describe a successful launch. */
+export function legacyLaunch(text: string | undefined): WorkflowDetail | undefined {
+  if (!text?.startsWith('Workflow launched in background. Task ID: ')) return undefined;
+  const lines = text.split(/\r?\n/);
+  function field(prefix: string): string | undefined {
+    return lines.find(line => line.startsWith(prefix))?.slice(prefix.length).trim() || undefined;
+  }
+  const taskId = field('Workflow launched in background. Task ID: ');
+  const summary = field('Summary: ');
+  const runId = field('Run ID: ');
+  const scriptPath = field('Script file: ');
+  return { kind: 'workflow', taskId, summary, runId, scriptPath };
+}
+
+/** A launch and its async report can carry different tool IDs. Only coalesce known runs
+ * in the same Turn. Keep the original order, and prefer the report with the actual graph. */
+export function distinctWorkflowRuns<T extends ToolDisplay | { tool: ToolDisplay }>(rows: readonly T[]): T[] {
+  type Match = { index: number; runId?: string | undefined; rank: number };
+  const seen = new Map<string, Match>();
+  const result: T[] = [];
+  for (const row of rows) {
+    const tool: ToolDisplay = 'tool' in row ? row.tool : row;
+    if (!isWorkflowReport(tool)) {
+      result.push(row);
+      continue;
+    }
+    const detail = tool.detail?.kind === 'workflow' ? tool.detail : undefined;
+    const launch = legacyLaunch(tool.text);
+    const runId = detail?.runId || launch?.runId;
+    const taskId = detail?.taskId || launch?.taskId;
+    const runKey = runId && `${tool.turnId}:run:${runId}`;
+    const taskKey = taskId && `${tool.turnId}:task:${taskId}`;
+    // A launch may carry both IDs while a later update only carries the task ID.
+    // Never collapse two explicitly different runs, even if they share a task.
+    const prior = (runKey && seen.get(runKey)) || (taskKey && seen.get(taskKey));
+    const rank = detail?.agents?.length ? 3 : detail?.phases?.length ? 2 : detail ? 1 : 0;
+    let match: Match;
+    if (prior && (!runId || !prior.runId || prior.runId === runId)) {
+      match = prior;
+      match.runId ||= runId;
+      if (rank > match.rank) {
+        result[match.index] = row;
+        match.rank = rank;
+      }
+    } else {
+      match = { index: result.length, runId, rank };
+      result.push(row);
+    }
+    if (runKey) seen.set(runKey, match);
+    if (taskKey) seen.set(taskKey, match);
+  }
+  return result;
+}
+
+export function workflowConnectionLost(turn: Pick<Turn, 'inherited' | 'runId' | 'generation'> | undefined, execution: SessionEntry['execution'] | undefined): boolean {
+  if (!turn) return false;
+  if (turn.inherited) return true;
+  if (!execution) return false;
+  return execution.state === 'not-started' || execution.state === 'stopped' || execution.state === 'unknown'
+    || execution.runId !== turn.runId || execution.generation !== turn.generation;
+}
+
+export function subagentIsActive(tool: ToolDisplay, turn: Pick<Turn, 'state' | 'inherited' | 'runId' | 'generation'> | undefined, execution: SessionEntry['execution'] | undefined): boolean {
+  if (!turn || tool.detail?.kind !== 'subagent' || (tool.status !== 'pending' && tool.status !== 'in_progress')) return false;
+  return isTurnRunning(turn) || (tool.detail.background === true && !tool.detail.trackingUnavailable
+    && execution?.state === 'ready' && !workflowConnectionLost(turn, execution));
+}
+
+export function buildTimeline(timeline: SessionTimeline, execution?: SessionEntry['execution']): TurnNode[] {
+  const messagesByTurn = indexByTurn(timeline.messages);
+  const toolsByTurn = indexByTurn(distinctWorkflowRuns(timeline.tools));
   return timeline.turns.map(turn => {
-    const running = active(turn);
-    const user = timeline.messages.find(message => message.id === `${turn.id}:user`);
+    const running = isTurnRunning(turn);
+    const messages = messagesByTurn.get(turn.id) ?? [];
+    const user = messages.find(message => message.id === `${turn.id}:user`);
     const blocks: Block[] = [];
     let process: Extract<Block, { kind: 'process' }> | undefined;
+    let precedingBoundary = 'initial';
     const openProcess = (): Extract<Block, { kind: 'process' }> => {
-      if (!process) { process = { kind: 'process', key: `process:${blocks.length}:${turn.id}`, items: [], running, summary: '' }; blocks.push(process); }
+      if (!process) {
+        // A preceding reply's last chunk or a workflow's tool id anchors the next group.
+        process = { kind: 'process', key: `process:${precedingBoundary}`, items: [], running: false, summary: '' };
+        blocks.push(process);
+      }
       return process;
     };
-    const entries = entriesOf(timeline, turn);
+    const entries = entriesOf(messages, toolsByTurn.get(turn.id) ?? []);
     const lastEntry = entries.length - 1;
     for (const [index, entry] of entries.entries()) {
       if (entry.value.kind === 'message' && entry.value.role === 'thought') {
@@ -108,11 +200,22 @@ export function buildTimeline(timeline: SessionTimeline): TurnNode[] {
         else group.items.push({ kind: 'thought', key: `thought:${entry.value.sequence}`, text: entry.value.text, running: rowRunning });
         continue;
       }
-      // A tool row runs while its record is queued or executing (a question is created `pending`
-      // and only settles when answered; a subagent pending its first report): settled or failed
-      // records never run, and nothing runs once the Turn has settled.
-      if (entry.value.kind === 'tool') { openProcess().items.push(itemOf(entry.value.tool, running && (entry.value.tool.status === 'pending' || entry.value.tool.status === 'in_progress'))); continue; }
+      if (entry.value.kind === 'tool') {
+        const { tool } = entry.value;
+        if (isWorkflowReport(tool)) {
+          const key = `workflow:${tool.toolCallId}`;
+          blocks.push({ kind: 'workflow', key, tool, turnRunning: running });
+          precedingBoundary = key;
+          process = undefined;
+        } else {
+          const rowRunning = tool.detail?.kind === 'subagent' ? subagentIsActive(tool, turn, execution)
+            : running && (tool.status === 'pending' || tool.status === 'in_progress');
+          openProcess().items.push(itemOf(tool, rowRunning));
+        }
+        continue;
+      }
       process = undefined;
+      precedingBoundary = String(entry.value.sequence);
       const last = blocks.at(-1);
       if (last?.kind === 'assistant') last.text += entry.value.text;
       else blocks.push({ kind: 'assistant', key: `assistant:${entry.value.sequence}`, text: entry.value.text, streaming: false });
@@ -120,7 +223,12 @@ export function buildTimeline(timeline: SessionTimeline): TurnNode[] {
     // The reply is still streaming while the Turn runs and nothing came after its last span.
     const tail = blocks.at(-1);
     if (running && tail?.kind === 'assistant') tail.streaming = true;
-    for (const block of blocks) if (block.kind === 'process') { block.summary = groupSummary(block.items); block.running = running; }
+    for (const block of blocks) {
+      if (block.kind !== 'process') continue;
+      block.summary = groupSummary(block.items);
+      // The tail stays open while awaiting the next chunk. Earlier groups stay active only for outstanding work.
+      block.running = running && (block === tail || block.items.some(item => item.running));
+    }
     return { turn, ...(user ? { user: { text: user.text, truncated: user.truncated === true } } : {}), blocks, running };
   });
 }

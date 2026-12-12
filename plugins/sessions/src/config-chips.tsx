@@ -1,64 +1,123 @@
-/** The mode and option chips of the composer toolbar (deepseek-harness's PermissionSelect and
- * ModelSelect, ui-permission-presets and ui-model-selection, MIT): one chip per setting, its menu
- * listing what the Agent advertised. What an Agent offers is negotiated when its Run starts, so a
- * new Session offers what the type last negotiated and the first Run applies the choice. */
-import { useState } from 'react';
-import type { ReactNode } from 'react';
+/** The composer shows options advertised by the Agent. A draft can use the latest negotiation
+ * for its Agent type, and its first Run applies those choices before sending the message. */
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ConfigurationChange, NegotiatedInput } from '@aork/contracts/input';
-import { ChipMenu } from './kit/index.js';
+import { ChipMenu, SlidersIcon, TaijiIcon } from './kit/index.js';
 import type { ChipMenuItem, ChipMenuSection } from './kit/index.js';
+import { ReasoningSlider } from './reasoning-slider.js';
+import { permissionModeOption, primaryModel, reasoningOption, selectedValue } from './model-options.js';
+import type { ConfigOption as Option, SelectOption } from './model-options.js';
 import css from './chips.module.css';
 
 export interface CurrentConfiguration { modeId?: string | undefined; options: Record<string, string> }
-type SelectOption = Extract<NegotiatedInput['configOptions'][number], { type: 'select' }>;
-type BooleanOption = Extract<NegotiatedInput['configOptions'][number], { type: 'boolean' }>;
-/** Select settings shown as their own chips (the model one fixed first); the rest sit behind one further chip. */
-const CHIPS_SHOWN = 2;
-const optionName = (option: SelectOption | undefined, value: string) => option?.options.find(choice => choice.value === value)?.name ?? value;
-
-export function ConfigChips({ negotiated, current, pending = false, disabled = false, onChange, side = 'top' }: {
+interface ConfigurationProps {
   negotiated: NegotiatedInput;
   current: CurrentConfiguration;
-  /** A change is on its way to the Agent: nothing else can be chosen until it lands. */
-  pending?: boolean | undefined;
-  disabled?: boolean | undefined;
+  pending?: boolean;
+  disabled?: boolean;
   onChange(change: ConfigurationChange): void;
-  side?: 'top' | 'bottom' | undefined;
-}) {
-  // One menu is open at a time; the "more" chip shows one option's choices once picked.
-  const [open, setOpen] = useState<string>();
+}
+
+const optionName = (option: SelectOption, value: string) => option.options.find(choice => choice.value === value)?.name ?? value;
+const label = (text: string) => <span className={css.label} title={text}>{text}</span>;
+
+function selectSections(option: SelectOption, choose: (value: string) => void, search = '', defaultHeading = '', itemState?: Pick<ChipMenuItem, 'disabled' | 'keepOpen'>): ChipMenuSection[] {
+  const needle = search.trim().toLocaleLowerCase();
+  const groups = new Map<string, ChipMenuItem[]>();
+  for (const choice of option.options) {
+    if (needle && ![choice.name, choice.value, choice.group].some(value => value?.toLocaleLowerCase().includes(needle))) continue;
+    const heading = choice.group ?? defaultHeading;
+    const items = groups.get(heading) ?? [];
+    items.push({ ...itemState, id: choice.value, label: choice.name, onSelect: () => choose(choice.value) });
+    groups.set(heading, items);
+  }
+  return [...groups].map(([heading, items]) => ({ heading: heading || undefined, items }));
+}
+
+export function PermissionChip({ negotiated, current, pending = false, disabled = false, onChange }: ConfigurationProps) {
+  const [open, setOpen] = useState(false);
+  const option = permissionModeOption(negotiated);
+  const modes = negotiated.modes?.availableModes ?? [];
+  const value = option ? selectedValue(option, current.options[option.id])
+    : modes.find(mode => mode.id === current.modeId)?.id ?? negotiated.modes?.currentModeId;
+  if (value === undefined) return null;
+  const text = option ? optionName(option, value) : modes.find(mode => mode.id === value)?.name ?? value;
+  const sections = option ? selectSections(option, next => onChange({ kind: 'option', configId: option.id, value: next }))
+    : [{ items: modes.map(mode => ({ id: mode.id, label: mode.name, onSelect: () => onChange({ kind: 'mode', modeId: mode.id }) })) }];
+  return <ChipMenu label="运行模式" side="top" className={css.optionChip} icon={<SlidersIcon size={14} />}
+    open={open} onOpenChange={setOpen} disabled={disabled || pending} aria-busy={pending}
+    selectedId={value} sections={sections} trigger={label(text)} triggerAttributes={{ 'aria-description': text }} />;
+}
+
+export function ConfigChips({ negotiated, current, pending = false, disabled = false, reasoningUnconfirmed = false, onChange }: ConfigurationProps & { reasoningUnconfirmed?: boolean }) {
+  const [open, setOpen] = useState<'model' | 'setting' | 'more'>();
   const [drilled, setDrilled] = useState<string>();
+  const [modelSearch, setModelSearch] = useState('');
+  const moreTriggerId = useId();
+  const focusMorePage = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusMorePage.current) return;
+    focusMorePage.current = false;
+    const menuId = document.getElementById(moreTriggerId)?.getAttribute('aria-controls');
+    if (menuId) document.getElementById(menuId)?.querySelector<HTMLButtonElement>('[role^="menuitem"]')?.focus();
+  }, [drilled, moreTriggerId]);
   const locked = disabled || pending;
-  const selects = negotiated.configOptions.filter((option): option is SelectOption => option.type === 'select');
-  const booleans = negotiated.configOptions.filter((option): option is BooleanOption => option.type === 'boolean');
-  // The model setting is fixed into the first chips right after the mode; the rest keep the count.
-  const shown = [...selects.filter(option => option.category === 'model'), ...selects.filter(option => option.category !== 'model')].slice(0, CHIPS_SHOWN);
-  const rest = selects.filter(option => !shown.includes(option));
-  const valueOf = (option: SelectOption) => current.options[option.id] ?? option.currentValue;
-  const choose = (configId: string, value: string | boolean) => { setOpen(undefined); onChange({ kind: 'option', configId, value }); };
-  const sectionsOf = (option: SelectOption): ChipMenuSection[] => {
-    const groups = new Map<string, ChipMenuItem[]>();
-    for (const choice of option.options) { const group = choice.group ?? ''; groups.set(group, [...groups.get(group) ?? [], { id: choice.value, label: choice.name, onSelect: () => choose(option.id, choice.value) }]); }
-    return [...groups].map(([heading, items]) => ({ heading: heading || undefined, items }));
+  const model = primaryModel(negotiated);
+  const thought = reasoningOption(negotiated);
+  const permissions = permissionModeOption(negotiated);
+  const other = negotiated.configOptions.filter(option => option.id !== model?.id && option.id !== thought?.id && option.id !== permissions?.id);
+  const setting = thought ? undefined : other.find(option => option.type === 'select') ?? other[0];
+  const rest = other.filter(option => option !== setting);
+  const drilledOption = rest.find((option): option is SelectOption => option.id === drilled && option.type === 'select');
+  const valueOf = (option: SelectOption) => selectedValue(option, current.options[option.id]);
+  const boolValue = (option: Extract<Option, { type: 'boolean' }>) => current.options[option.id] === undefined
+    ? option.currentValue : current.options[option.id] === 'true';
+  const choose = (option: Option, value: string | boolean) => onChange({ kind: 'option', configId: option.id, value });
+  const onOpenChange = (key: NonNullable<typeof open>, value: boolean) => {
+    setOpen(value ? key : undefined);
+    if (!value && key === 'model') setModelSearch('');
+    if (!value && key === 'more') setDrilled(undefined);
   };
-  const chip = (key: string, label: string, text: string, selectedId: string, sections: readonly ChipMenuSection[], footer?: readonly ChipMenuItem[]) => <ChipMenu key={key} label={label} side={side} align="end"
-    open={open === key} onOpenChange={value => setOpen(value ? key : undefined)} disabled={locked} aria-busy={pending}
-    selectedId={selectedId} sections={sections} footer={footer} trigger={<span className={css.label}>{text}</span>} />;
-  const drilledOption = rest.find(option => option.id === drilled);
-  const chips: ReactNode[] = [];
-  if (negotiated.modes) {
-    const modeId = current.modeId ?? negotiated.modes.currentModeId;
-    chips.push(chip('mode', '运行模式', negotiated.modes.availableModes.find(mode => mode.id === modeId)?.name ?? modeId, modeId,
-      [{ items: negotiated.modes.availableModes.map(mode => ({ id: mode.id, label: mode.name, onSelect: () => { setOpen(undefined); onChange({ kind: 'mode', modeId: mode.id }); } })) }]));
-  }
-  for (const option of shown) chips.push(chip(option.id, option.name, optionName(option, valueOf(option)), valueOf(option), sectionsOf(option)));
-  for (const option of booleans) {
-    const value = current.options[option.id] === undefined ? option.currentValue : current.options[option.id] === 'true';
-    chips.push(<button key={option.id} type="button" className={css.toggle} aria-pressed={value} aria-label={option.name} title={option.name} disabled={locked} onClick={() => choose(option.id, !value)}>{option.name}</button>);
-  }
-  if (rest.length) chips.push(chip('more', '更多运行选项', '选项', drilled && drilledOption ? valueOf(drilledOption) : '',
-    drilled && drilledOption ? sectionsOf(drilledOption) : [{ items: rest.map(option => ({ id: option.id, label: option.name, description: optionName(option, valueOf(option)), onSelect: () => setDrilled(option.id) })) }],
-    drilled ? [{ id: 'back', label: '‹ 返回', onSelect: () => setDrilled(undefined) }] : undefined));
-  if (!chips.length) return null;
-  return <>{chips}</>;
+  const morePage = (next: string | undefined) => {
+    focusMorePage.current = document.activeElement?.matches('[role^="menuitem"]') ?? false;
+    setDrilled(next);
+  };
+  const overflow = rest.map((option): ChipMenuItem => option.type === 'select'
+    ? { id: option.id, label: option.name, description: optionName(option, valueOf(option)), keepOpen: true, onSelect: () => morePage(option.id) }
+    : { id: option.id, label: option.name, description: boolValue(option) ? '已开启' : '已关闭', onSelect: () => choose(option, !boolValue(option)) });
+  const modelValue = model && valueOf(model);
+  const thoughtValue = thought && valueOf(thought);
+  const settingValue = setting?.type === 'select' ? valueOf(setting) : undefined;
+  const modelName = model && modelValue !== undefined ? optionName(model, modelValue) : '';
+  const thoughtName = thought && thoughtValue !== undefined ? optionName(thought, thoughtValue) : '';
+  const modelText = [modelName, thoughtName].filter(Boolean).join(' · ');
+  const modelLabel = model?.name ?? thought?.name;
+  const settingName = setting?.type === 'select' && settingValue !== undefined ? optionName(setting, settingValue) : '';
+
+  return <>
+    {rest.length > 0 && <ChipMenu label="更多运行选项" side="top" align="end" className={css.optionChip}
+      open={open === 'more'} onOpenChange={value => onOpenChange('more', value)} disabled={locked} aria-busy={pending}
+      selectedId={drilledOption && valueOf(drilledOption)}
+      sections={drilledOption ? selectSections(drilledOption, value => choose(drilledOption, value)) : [{ items: overflow }]}
+      footer={drilledOption ? [{ id: 'back', label: '‹ 返回', keepOpen: true, onSelect: () => morePage(undefined) }] : undefined}
+      trigger={label('选项')} triggerAttributes={{ id: moreTriggerId }} />}
+    {modelLabel && <ChipMenu label={modelLabel} side="top" align="end" className={css.optionChip} listClassName={css.modelPopup} icon={model ? undefined : <TaijiIcon size={14} />}
+      open={open === 'model'} onOpenChange={value => onOpenChange('model', value)}
+      disabled={locked && open !== 'model'} aria-busy={pending}
+      selectedId={modelValue}
+      sections={model ? selectSections(model, value => { if (value !== modelValue) choose(model, value); }, modelSearch, model.name,
+        { disabled: locked, keepOpen: true }) : []}
+      search={model ? { value: modelSearch, onChange: setModelSearch, placeholder: '搜索模型', label: '搜索模型' } : undefined}
+      emptyText={model ? '没有匹配的模型' : undefined}
+      afterRows={thought && thoughtValue !== undefined ? <ReasoningSlider key={JSON.stringify([modelValue, thought.id])} name={thought.name} choices={thought.options}
+        value={thoughtValue} disabled={locked} onChange={value => choose(thought, value)} />
+        : reasoningUnconfirmed ? <p className={css.reasoningStatus} role="status">启动 Agent 后读取思考等级</p> : undefined}
+      trigger={<span className={css.label} title={modelText}>{modelName || thoughtName}{modelName && thoughtName && <span className={css.thoughtValue}>{thoughtName}</span>}</span>}
+      triggerAttributes={{ 'aria-description': modelText, 'aria-disabled': String(locked) }} />}
+    {setting?.type === 'select' && settingValue !== undefined && <ChipMenu label={setting.name} side="top" align="end" className={css.optionChip}
+      open={open === 'setting'} onOpenChange={value => onOpenChange('setting', value)} disabled={locked} aria-busy={pending}
+      selectedId={settingValue} sections={selectSections(setting, value => choose(setting, value))} trigger={label(settingName)} triggerAttributes={{ 'aria-description': settingName }} />}
+    {setting?.type === 'boolean' && <button type="button" className={css.toggle} aria-pressed={boolValue(setting)} aria-label={setting.name}
+      title={setting.name} disabled={locked} onClick={() => choose(setting, !boolValue(setting))}>{label(setting.name)}</button>}
+  </>;
 }

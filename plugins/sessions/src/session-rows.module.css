@@ -60,17 +60,17 @@
   background: color-mix(in srgb, var(--aork-text) 22%, transparent);
 }
 .dot.pending { background: #d97706; box-shadow: 0 0 0 3px color-mix(in srgb, #d97706 22%, transparent); }
-.dot.running { background: var(--aork-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--aork-accent) 20%, transparent); }
 .dot.unread { background: currentColor; }
 .dot.failed { background: #dc2626; }
 
-.hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
+@media (prefers-reduced-motion: no-preference) {
+  .dot.pending { animation: pending-attention 650ms ease-out; }
+}
+
+@keyframes pending-attention {
+  from { opacity: 0.6; transform: scale(0.78); }
+  45% { opacity: 1; transform: scale(1.16); }
+  to { transform: scale(1); }
 }
 
 .title {
@@ -271,6 +271,7 @@
   line-height: 22px;
 }
 .dialog .input:focus-visible { border-color: var(--aork-accent); outline: none; }
+.dialogDescription { margin: 0; padding: 0 24px; overflow-wrap: anywhere; }
 .dialog .error { padding: 0 24px; }
 .dialog footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 0 24px; margin-top: 4px; }
 .dialog form button {
@@ -291,7 +292,7 @@
 }
 .dialog form button:disabled { cursor: not-allowed; opacity: 0.4; }
 .dialog .primary { background: var(--aork-text); color: var(--aork-surface); }
-.dialog .danger:not(:disabled) { color: #c0392b; }
+.dialog .danger:not(:disabled) { color: var(--aork-danger-text, var(--aork-error)); }
 @media (hover: hover) {
   .dialog form button:hover:not(:disabled):not(.primary) { background: color-mix(in srgb, var(--aork-text) 6%, transparent); }
   .dialog .primary:hover:not(:disabled) { opacity: 0.9; }

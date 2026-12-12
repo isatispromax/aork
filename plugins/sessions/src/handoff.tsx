@@ -52,7 +52,8 @@ function HandoffDialog({ runtime, sourceSessionId, close }: { runtime: UiRuntime
   const update = (value: Partial<typeof form>) => setForm(current => ({ ...current, ...value, commandId: crypto.randomUUID() }));
   const carryCount = pickedFiles.length + (pickedArtifact ? 1 : 0);
   const workspace = workspaces?.workspaces.find(item => item.id === form.workspaceId);
-  const profile = agents?.profiles.find(item => item.profile.id === form.profileId);
+  const selectableProfiles = agents?.profiles.filter(item => !agents.hiddenProviderIds?.includes(item.profile.providerId));
+  const profile = selectableProfiles?.find(item => item.profile.id === form.profileId);
   const provider = agents?.providers.find(item => item.id === profile?.profile.providerId);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); if (busy || !source) return; setBusy(true); setError('');
@@ -65,12 +66,12 @@ function HandoffDialog({ runtime, sourceSessionId, close }: { runtime: UiRuntime
   }
   if (!source) return <p role="status">正在读取来源会话…</p>;
   return <form onSubmit={submit} aria-label="交接新会话">
-    <p>创建一个关联新会话并只携带下面明确选择的内容。这不是原生会话恢复：不迁移原生历史，也不跨 Provider 复用原生会话 ID；来源会话及其记录保持不变。</p>
+    <p>新会话只会携带你在下面选定的内容。</p>
     <fieldset disabled={busy}>
       <label>新会话名称<input autoFocus required maxLength={120} value={form.name} onChange={event => update({ name: event.target.value })} /></label>
       <label>目标工作区<select required value={form.workspaceId} onChange={event => update({ workspaceId: event.target.value })}><option value="">选择工作区</option>{workspaces?.workspaces.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
       {workspace && <p className={styles.path}>{workspace.directory}</p>}
-      <label>目标 Agent Profile（可换 Agent Provider）<select required value={form.profileId} onChange={event => update({ profileId: event.target.value })}><option value="">选择 Agent Profile</option>{agents?.profiles.map(item => <option key={item.profile.id} value={item.profile.id}>{item.profile.name} · {agents.providers.find(candidate => candidate.id === item.profile.providerId)?.label ?? item.profile.providerId}</option>)}</select></label>
+      <label>目标 Agent Profile（可换 Agent Provider）<select required value={profile ? form.profileId : ''} onChange={event => update({ profileId: event.target.value })}><option value="">选择 Agent Profile</option>{selectableProfiles?.map(item => <option key={item.profile.id} value={item.profile.id}>{item.profile.origin === 'connection' ? '供应商连接' : item.profile.name} · {agents?.providers.find(candidate => candidate.id === item.profile.providerId)?.label ?? item.profile.providerId}</option>)}</select></label>
       {profile && <p className={styles.hint}>{provider?.label ?? profile.profile.providerId} · 配置版本 {profile.profile.revision}{profile.availability !== 'available' ? ' · 当前配置不可用，创建后仍需先修复配置才能启动' : ''}</p>}
       <label>携带摘要（将成为新会话的第一条输入文本）<textarea value={form.summary} maxLength={16000} rows={3} placeholder="概述已完成的工作与接下来要做什么…" onChange={event => update({ summary: event.target.value })} /></label>
       <fieldset>
@@ -117,7 +118,9 @@ export function Linkage({ runtime, session, ready, workspaceOpen, linkedTo }: { 
   const source = names.sessions.find(item => item.id === session.linkedFrom?.sessionId);
   return <section className={styles.reconciliation} aria-label="会话关联">
     {linkedTo.length > 0 && <p>此会话已交接至 {linkedTo.map(item => <button key={item.sessionId} onClick={() => { const target = names.sessions.find(candidate => candidate.id === item.sessionId); if (target) location.hash = withWorkbenchSelection(location.hash, { workspaceId: target.workspaceId, sessionId: target.id }); }}>{names.sessions.find(candidate=>candidate.id===item.sessionId)?.name??item.sessionId.slice(0,8)}</button>)}</p>}
-    {session.linkedFrom && <p>关联自会话 <button onClick={() => { const target = names.sessions.find(item => item.id === session.linkedFrom!.sessionId); if (target) location.hash = withWorkbenchSelection(location.hash, { workspaceId: target.workspaceId, sessionId: target.id }); }}>{source?.name ?? session.linkedFrom.sessionId.slice(0, 8)}</button>。上下文交接不是原生恢复，不迁移原生历史。</p>}
+    {session.linkedFrom && <p>关联自会话 {source
+      ? <button onClick={() => { location.hash = withWorkbenchSelection(location.hash, { workspaceId: source.workspaceId, sessionId: source.id }); }}>{source.name ?? source.id.slice(0, 8)}</button>
+      : <span>{session.linkedFrom.sessionId.slice(0, 8)}</span>}</p>}
     {handoff && handoff.state === 'pending' && <div className={styles.queue}>
       <strong>待发送的交接上下文</strong>
       {handoff.carry.summary && <p>{handoff.carry.summary}</p>}

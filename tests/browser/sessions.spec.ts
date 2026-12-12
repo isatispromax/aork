@@ -24,7 +24,7 @@ if(request.method==='initialize')send({id:request.id,result:{protocolVersion:1,a
 if(request.method==='session/new')send({id:request.id,result:{sessionId:'sessions-hero-native'}});
 if(request.method==='session/prompt')send({id:request.id,result:{stopReason:'end_turn'}});});`;
 
-test('Session navigation creates a real conversation, restores its identity and exposes no archive entry', async ({ page }) => {
+test('Session navigation restores a real conversation and guards archival while its run is active', async ({ page }) => {
   const f = await sessionHost(); const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   try {
     await page.setViewportSize({ width: 1440, height: 940 });
@@ -54,9 +54,17 @@ test('Session navigation creates a real conversation, restores its identity and 
     // The Workspace's own region is there beside the new-Session surface, open on its start page.
     await expect(inspector).toBeVisible();
     await expect(inspector.getByRole('tablist').getByRole('tab', { name: /开始/ })).toBeVisible();
-    await openSettings(page, 'Agent 配置'); await page.getByLabel('配置名称').fill('Research Agent'); await page.getByLabel('版本要求').fill('^1.0.0'); await page.getByLabel('Model', { exact: true }).fill('controlled-model'); await page.getByRole('button', { name: '保存 Agent Profile' }).click();
-    await expect(page.getByText('Agent Profile 已保存', { exact: true })).toBeVisible(); await page.getByRole('button', { name: '返回工作台', exact: true }).click();
-    // The type's single saved Profile is named by the type's own row, so the choice is the row itself.
+    const settings = await openSettings(page, 'Agent 选项');
+    await settings.getByRole('region', { name: '会话 Agent 选项', exact: true }).getByRole('button', { name: 'Controlled Agent', exact: true }).click();
+    await settings.getByText('会话配置', { exact: true }).click();
+    await settings.getByRole('button', { name: '添加登录方式', exact: true }).click();
+    await settings.getByLabel('配置名称', { exact: true }).fill('Research Agent');
+    await settings.getByLabel('版本要求').fill('^1.0.0');
+    await settings.getByLabel('Model', { exact: true }).fill('controlled-model');
+    await settings.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(settings.getByText('登录方式已保存', { exact: true })).toBeVisible();
+    await settings.getByRole('button', { name: '返回工作台', exact: true }).click();
+    // The Agent row selects its single saved login method.
     await pickAgentType(page, 'Controlled Agent');
     const input = hero.getByRole('textbox', { name: '消息输入', exact: true });
     await input.fill('Explore sources');
@@ -71,7 +79,7 @@ test('Session navigation creates a real conversation, restores its identity and 
     await expect(details.getByText(overview.sessions[0].session.workspace.directory, { exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await page.reload(); await expect(page.getByRole('heading', { name: 'Explore sources', exact: true })).toBeVisible(); expect(page.url()).toBe(selectedUrl);
-    const menu = await openMenu(page); await expect(menu.getByRole('button', { name: '归档会话', exact: true })).toHaveCount(0); await expect(menu.getByRole('button', { name: '交接到新会话…', exact: true })).toBeVisible();
+    const menu = await openMenu(page); await expect(menu.getByRole('button', { name: '归档会话', exact: true })).toBeDisabled(); await expect(menu.getByRole('button', { name: '交接到新会话…', exact: true })).toBeVisible();
     await page.keyboard.press('Escape'); await expect(page.getByLabel('更多菜单', { exact: true })).toBeFocused();
     await page.goto('about:blank'); await f.restart(); await page.goto(selectedUrl); await expect(page.getByRole('heading', { name: 'Explore sources', exact: true })).toBeVisible();
     // A Session no input has started yet stays 未启动 and shows the empty start of a conversation.
@@ -93,7 +101,7 @@ test('Session navigation creates a real conversation, restores its identity and 
   } finally { await page.goto('about:blank').catch(() => {}); await f.close(); }
 });
 
-test('the session menu exposes run and handoff controls but no archive entry', async ({ page }) => {
+test('the session menu exposes run, handoff and archive controls', async ({ page }) => {
   const f = await sessionHost();
   try {
     const { input } = await sessionEnvironment(f);
@@ -105,9 +113,10 @@ test('the session menu exposes run and handoff controls but no archive entry', a
     }, second);
     await page.getByRole('region', { name: '工作区', exact: true }).getByRole('treeitem', { name: first.name, exact: true }).click();
     await page.getByLabel('更多菜单', { exact: true }).click();
-    await expect(page.getByRole('button', { name: '归档会话', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '归档会话', exact: true })).toBeEnabled();
     await expect(page.getByRole('button', { name: '交接到新会话…', exact: true })).toBeVisible();
-    await expect(page.getByText('显示归档会话', { exact: true })).toHaveCount(0);
+    // Archived Sessions left the Workspace browser for 设置 → 会话; the menu is the way there.
+    await expect(page.getByRole('menuitem', { name: '已归档会话…', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await page.getByRole('region', { name: '工作区', exact: true }).getByRole('treeitem', { name: second.name, exact: true }).click();
     await expect(page.getByRole('heading', { name: second.name, exact: true })).toBeVisible();

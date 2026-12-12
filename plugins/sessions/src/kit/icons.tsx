@@ -2,6 +2,7 @@
  * artwork (MIT, Copyright (c) 2026 DeepSeek), inlined: outline icons on a 16px grid with a
  * one-pixel stroke (1.3px for Medium) that keeps its width at any size, coloured by `currentColor`.
  * Each keeps its artwork's own viewBox; a dsh glyph is named where the export differs from it. */
+import css from './icons.module.css';
 
 export interface IconProps { size?: number | undefined; className?: string | undefined }
 
@@ -71,11 +72,24 @@ export function FolderOpenIcon({ size = 16, className }: IconProps) {
   </svg>;
 }
 
-export function ThinkIcon({ size = 14, className }: IconProps) {
-  return <svg width={size} height={size} className={className} viewBox=".75 .75 14.5 14.5" fill="none" strokeWidth={1} aria-hidden="true">
-    <path vectorEffect="non-scaling-stroke" d="M10.2854 5.71481C12.9673 8.39663 14.1182 11.5938 12.8562 12.8559C11.5942 14.1179 8.39706 12.9669 5.71518 10.2851C3.03333 7.60323 1.88236 4.40608 3.14441 3.14403C4.40644 1.882 7.6036 3.03297 10.2854 5.71481Z" stroke="currentColor" />
-    <path vectorEffect="non-scaling-stroke" d="M10.2854 10.2851C7.6036 12.9669 4.40644 14.1179 3.14441 12.8559C1.88236 11.5938 3.03333 8.39663 5.71518 5.71481C8.39706 3.03297 11.5942 1.882 12.8562 3.14403C14.1182 4.40608 12.9673 7.60323 10.2854 10.2851Z" stroke="currentColor" />
-    <path d="M8.86291 8.0002C8.86291 8.47549 8.47762 8.86087 8.00224 8.86087C7.52694 8.86087 7.1416 8.47549 7.1416 8.0002C7.1416 7.52485 7.52694 7.13953 8.00224 7.13953C8.47762 7.13953 8.86291 7.52485 8.86291 8.0002Z" fill="currentColor" />
+/** A taiji disc with a counter-rotating outer arc when active (drawn here). */
+export function TaijiIcon({ size = 14, className, active = false, activityIndicator = false }: IconProps & {
+  active?: boolean;
+  activityIndicator?: boolean;
+}) {
+  return <svg width={size} height={size} className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round"
+    aria-hidden="true" data-think-icon={activityIndicator ? undefined : active ? 'active' : ''}
+    data-activity-indicator={activityIndicator ? 'taiji' : undefined}>
+    {active && <>
+      <circle cx="8" cy="8" r="7" strokeOpacity=".24" />
+      <path data-aork-orbit="outer" d="M8 1a7 7 0 0 1 7 7" />
+    </>}
+    <g data-aork-orbit={active ? 'inner' : undefined}>
+      <circle className={css.taijiGround} cx="8" cy="8" r="5" />
+      <path d="M8 3a5 5 0 0 1 0 10 2.5 2.5 0 0 0 0-5 2.5 2.5 0 0 1 0-5Z" fill="currentColor" stroke="none" />
+      <circle className={css.taijiGround} cx="8" cy="5.5" r="1" stroke="none" />
+      <circle cx="8" cy="10.5" r="1" fill="currentColor" stroke="none" />
+    </g>
   </svg>;
 }
 

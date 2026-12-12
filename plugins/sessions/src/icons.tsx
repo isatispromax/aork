@@ -7,6 +7,13 @@ export function EllipsisIcon({ size = 14 }: { size?: number }) {
   </svg>;
 }
 
+export function ForkIcon({ size = 14 }: { size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" aria-hidden="true">
+    <circle cx="4" cy="3" r="1.5" /><circle cx="12" cy="3" r="1.5" /><circle cx="4" cy="13" r="1.5" />
+    <path d="M4 4.5v7m8-7v1a3 3 0 0 1-3 3H4" strokeLinecap="round" />
+  </svg>;
+}
+
 /** A filled pushpin, the trailing marker of a pinned row. */
 export function PinIcon({ size = 14 }: { size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">

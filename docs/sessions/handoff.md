@@ -5,13 +5,13 @@ Owner: `sessions` (linkage, handoff, input capture) together with `artifacts` (v
 
 ## Linked handoff Sessions
 
-`sessions.createLinked` is a durable command that creates a **new** Session with an explicit `linkedFrom` source reference and an immutable handoff record. It exists so work can continue from existing results or from history that cannot be natively recovered (including a stopped Session on a Provider without native session loading, or an archived Session), without fabricating native recovery.
+`sessions.createLinked` is a durable command that creates a **new** Session with an explicit `linkedFrom` source reference and an immutable handoff record. It exists so work can continue in a new Session from existing results or from history the reader chooses to carry — across Providers or Workspaces, or from an archived Session — without claiming a native resume. A Session's own next Run needs no handoff: see [Native resume](native-resume.md).
 
 Boundaries that the command and UI maintain:
 
 - Only user-selected content travels: a summary text, up to four workspace files and/or artifact versions. Nothing is inferred from history.
 - The source Session, its inputs, Interactions, interruption records and artifact associations stay untouched and readable. Linkage is visible in both directions: the new Session reports `linkedFrom`, the source reports `linkedTo` successors through `sessions.overview`.
-- No native session identity is copied across Providers. The linked Session starts from its own first Run and its own `session/new`; `session/load` never appears for a handoff. The UI states that this is not native recovery and not lossless context migration.
+- No native session identity is copied across Providers. The linked Session starts from its own first Run and its own `session/new`; `session/load` never appears for a handoff. The UI states that this is not a native resume and not lossless context migration.
 - Files carried across Workspaces are copied at handoff creation to a deterministic controlled path (`.aork-handoff-<hash>-<name>`) inside the target Workspace, through the ordinary Workspace write rules: a held or blocked Claim refuses the copy with a correctable error, and a retried identical handoff verifies the existing bytes instead of duplicating them.
 - Carried artifact versions are resolved through the owner seam the artifacts plugin registers on `aork.sessions@1` (`registerArtifactVersions`). Unknown versions, external-reference versions and a disabled artifacts capability are correctable errors before anything is created.
 - Command retry is idempotent: the same commandId returns the original receipt and creates no second Session. A different payload with the same commandId is a conflict.

@@ -3,22 +3,50 @@ import { isDeepStrictEqual } from 'node:util';
 import * as acp from '@agentclientprotocol/sdk';
 import type * as acpUnstable from '@agentclientprotocol/sdk/unstable';
 import { AorkError } from '@aork/sdk';
+import { formatPromptAuthenticationError } from '@aork/contracts/agent';
 import type { OwnerDescriptor, ServerPluginContext, SyncTransaction } from '@aork/sdk/server';
 import { runtimeTurnFactSchema, type RuntimeTurnFact } from '@aork/contracts/runtime';
 import { permissionFactSchema, permissionSchema, type PermissionInteraction } from '@aork/contracts/interaction';
 import { promptContentSchema } from '@aork/contracts/input';
 import type { PromptContent,NegotiatedInput } from '@aork/contracts/input';
 import { planEntrySchema } from '@aork/contracts/session';
-import type { PlanEntry, ToolDisplay } from '@aork/contracts/session';
+import type { PlanEntry, ToolDisplay, WorkflowDetail } from '@aork/contracts/session';
 import type { InputContent } from '@aork/contracts/structured-input';
 import { structuredInputSchema, structuredInputFactSchema, inputDiagnosticFactSchema, inputSubmissionSchema, validateInputContent, nativeInputRequestSchema, type StructuredInput, type InputSubmission } from '@aork/contracts/structured-input';
 import { sendTextSchema, type Turn } from '@aork/contracts/session';
 import type { Operation, operationRepository, PromptOperation, ResponseOperation } from './persistence/repository.js';
+import { clipToBytes, jsonBytes, toolOutputOf } from './tool-output.js';
+import { workflowTaskDetail, workflowToolDetail } from './workflow.js';
 type Repository = ReturnType<typeof operationRepository>;
+
+// RequestError.message and .data may contain credentials, request URLs and private output.
+// Only use the protocol code and the saved authentication method for public recovery advice.
+function promptRejection(code: number, profile: Operation['launch']['agent']['profile']) {
+    if (code !== -32000) return { reason: `Agent returned a definitive prompt error (code ${code}).` };
+    return { authenticationRequired: true as const, reason: formatPromptAuthenticationError(profile) };
+}
+
 type TurnFactValue = { [Kind in RuntimeTurnFact['kind']]: Omit<Extract<RuntimeTurnFact, {kind:Kind}>, 'runId'|'generation'|'hostEpoch'|'turnId'> }[RuntimeTurnFact['kind']];
 type PermissionContext = Parameters<acp.ClientRequestHandlersByMethod[typeof acp.methods.client.session.requestPermission]>[0];
-type SubagentUpdateNotification = { sessionId: string; update: acpUnstable.SubagentUpdate & { sessionUpdate: 'subagent_update' } };
+type SubagentUpdateNotification = { sessionId: string; prompt?: unknown; update: acpUnstable.SubagentUpdate & { sessionUpdate: 'subagent_update' } };
 type Update = Parameters<acp.ClientNotificationHandlersByMethod[typeof acp.methods.client.session.update]>[0]['params'] | SubagentUpdateNotification;
+type ToolUpdate = Extract<Update['update'], { sessionUpdate: 'tool_call' | 'tool_call_update' }>;
+type ToolFact = Extract<RuntimeTurnFact, { kind: 'tool' }>;
+type ToolPayload = { input?: unknown; output?: unknown };
+type SubagentDetail = Extract<ToolDisplay['detail'], { kind: 'subagent' }>;
+interface WorkflowRow {
+    fact: ToolFact;
+    nativeToolId?: string;
+    taskReported: boolean;
+    hasWireSnapshot: boolean;
+    journal?: { lastRead: number; finalReads: number };
+}
+interface BackgroundSubagentRow {
+    fact: ToolFact;
+    nativeKey: string;
+    ambiguous?: true;
+}
+type WorkflowSnapshotReader = (nativeSessionId: string, workflowRunId: string) => Promise<unknown[] | undefined>;
 type Interaction=PermissionInteraction|StructuredInput;
 type InputContext=acp.ClientRequestContext<unknown>;
 interface Channel {
@@ -53,13 +81,21 @@ interface LiveTurn {
     };
     stopExpected?: string;
     cancelSent?: string;
+    rateLimitedTurn?: string;
     cancelTimer?: ReturnType<typeof setTimeout>;
     prompt?: Promise<void>;
     tools: Map<string, RuntimeTurnFact & {
         kind: 'tool';
     }>;
     /** Raw tool input/output as the Agent sent them, kept only to derive presentation details. */
-    raw: Map<string, { input?: unknown; output?: unknown }>;
+    raw: Map<string, ToolPayload>;
+    recentToolIds: Set<string>;
+    /** Workflow jobs can keep reporting after their originating prompt has settled. */
+    workflows: Map<string, WorkflowRow>;
+    backgroundSubagents: Map<string, BackgroundSubagentRow>;
+    workflowSnapshotReader?: WorkflowSnapshotReader;
+    workflowPoll?: ReturnType<typeof setTimeout>;
+    workflowReadPending?: true;
     /** Forms put to the user, by interaction: where each one's transcript row lives. */
     questions: Map<string, QuestionRow>;
 }
@@ -70,18 +106,58 @@ interface QuestionRow {
     base: { runId: string; generation: number; hostEpoch: string; turnId: string };
 }
 const active = (op: PromptOperation) => op.state !== 'terminal';
-function displayText(value: string) {
-    let text = ''; let bytes = 2;
-    for (const point of value) {
-        const size = Buffer.byteLength(JSON.stringify(point)) - 2;
-        if (bytes + size > 8000 || text.length + point.length > 4000) break;
-        text += point; bytes += size;
+const MAX_WORKFLOWS = 128;
+const MAX_BACKGROUND_SUBAGENTS = 128;
+const MAX_RECENT_TOOL_IDS = 2000;
+const WORKFLOW_REFRESH_MS = 1200;
+
+function displayToolId(id: string): string {
+    return id.length <= 200 ? id : `long:${createHash('sha256').update(id).digest('hex')}`;
+}
+
+function settledTool(status: ToolDisplay['status']): boolean {
+    return status === 'completed' || status === 'failed';
+}
+
+function markSubagentTrackingUnavailable(fact: ToolFact): ToolFact {
+    const { tool } = fact;
+    const { detail } = tool;
+    if (detail?.kind !== 'subagent' || detail.background !== true || settledTool(tool.status)) return fact;
+    return boundToolFact({ ...fact, tool: { ...tool, detail: { ...detail, trackingUnavailable: true } } });
+}
+
+function workflowDetail(tool: ToolDisplay | undefined): WorkflowDetail | undefined {
+    return tool?.detail?.kind === 'workflow' ? tool.detail : undefined;
+}
+
+function workflowToolStatus(detail: WorkflowDetail, fallback: ToolDisplay['status']): ToolDisplay['status'] {
+    switch (detail.status) {
+        case 'running': case 'paused': return 'in_progress';
+        case 'completed': return 'completed';
+        case 'failed': case 'cancelled': return 'failed';
+        default: return fallback;
     }
-    return text;
+}
+
+function settledWorkflow(detail: WorkflowDetail | undefined): boolean {
+    return detail?.status === 'completed' || detail?.status === 'failed' || detail?.status === 'cancelled';
+}
+
+/** A normalized snapshot installs a fresh phases array, including an empty phases
+ * array when the payload only contains agents. Scalar updates keep the prior array. */
+function receivedWorkflowSnapshot(detail: WorkflowDetail, previous: WorkflowDetail | undefined): boolean {
+    return detail.phases !== undefined && detail.phases !== previous?.phases;
 }
 /** A bounded plain object, or undefined for anything else. */
 function record(value: unknown): Record<string, unknown> | undefined {
     return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+export function usesClaudeAir(providerId: string): boolean {
+    return providerId === 'claude' || providerId === 'cc-switch.claude';
+}
+function claudeFailure(meta: unknown) {
+    const air = record(record(record(meta)?.jetbrains)?.air);
+    return air?.version === 1 ? record(air.sessionFailure) : undefined;
 }
 /** The text a raw tool result carries: a string, text blocks, or an object with a `text`. */
 function textOf(value: unknown): string | undefined {
@@ -130,7 +206,7 @@ function inputOf(raw: { input?: unknown }): string | undefined {
         const values = (Array.isArray(input[key]) ? input[key] : [input[key]]).filter((value): value is string => typeof value === 'string' && value.trim() !== '').slice(0, 10);
         for (const value of values) lines.push(`${key}: ${clip(value.trim(), 300)}`);
     }
-    return lines.length === 0 ? undefined : displayText(lines.join('\n'));
+    return lines.length === 0 ? undefined : clipToBytes(lines.join('\n'), 8000, 4000);
 }
 /** The task list an Agent reported — an ACP `plan` update's `entries`, or a todo-class call's
  * `todos` — normalized to the contract's entries: bounded content, a valid priority (medium
@@ -143,8 +219,10 @@ function planEntriesOf(values: unknown): PlanEntry[] | undefined {
 /** Presentation-only structure read from a tool call's raw input and output, never the raw
  * values themselves. A subagent is the Agent/Task family of tools (as t3code reads Claude's):
  * its type or description names it, and the result text is its report. */
-function detailOf(name: string | undefined, raw: { input?: unknown; output?: unknown }, text: string | undefined, prior: ToolDisplay['detail']): ToolDisplay['detail'] | undefined {
+function detailOf(name: string | undefined, raw: ToolPayload, text: string | undefined, prior: ToolDisplay['detail']): ToolDisplay['detail'] | undefined {
     const input = record(raw.input); const output = record(raw.output);
+    const previous = prior?.kind === 'subagent' ? prior : undefined;
+    if (previous?.background) return subagentDetailOf(input, output, text, previous);
     // A link the reader must open comes first: it is what the report is about.
     const link = linkOf(input, output);
     if (link) return link;
@@ -158,7 +236,10 @@ function detailOf(name: string | undefined, raw: { input?: unknown; output?: unk
     }
     const agent = (name !== undefined && SUBAGENT_TOOL.test(name)) || (typeof input?.prompt === 'string' && (typeof input.description === 'string' || typeof input.subagent_type === 'string'));
     if (!agent) return prior;
-    const previous = prior?.kind === 'subagent' ? prior : undefined;
+    return subagentDetailOf(input, output, text, previous);
+}
+
+function subagentDetailOf(input: Record<string, unknown> | undefined, output: Record<string, unknown> | undefined, text: string | undefined, previous: SubagentDetail | undefined): SubagentDetail {
     const description = clip(firstText(input?.description), 500) ?? previous?.description;
     const prompt = clip(firstText(input?.prompt, input?.message), 4000) ?? previous?.prompt;
     const result = clip(firstText(output?.result, output?.content, output?.summary, output?.finalOutput, text), 4000) ?? previous?.result;
@@ -208,17 +289,6 @@ function subagentStateOf(
  * Agent — a rejected fact would stop the whole Run. Every tool fact is bounded below that
  * limit before it is written, leaving headroom for the base, `kind` and `tool` wrapper keys. */
 export const TOOL_FACT_BUDGET = 30000;
-const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
-/** Whole code points, as many as fit their JSON encoding in the byte budget. */
-function clipToBytes(value: string, budget: number): string {
-    let text = ''; let used = 2;
-    for (const point of value) {
-        const size = Buffer.byteLength(JSON.stringify(point)) - 2;
-        if (used + size > budget) break;
-        text += point; used += size;
-    }
-    return text;
-}
 /** Presentation answers shrink to the room the settled fact still leaves: strings clip whole
  * code points, arrays lose their tail, and a field that still does not fit drops whole. The
  * Agent already received the answers; the record only carries what the reader can still see. */
@@ -275,7 +345,8 @@ export function boundToolFact(fact: RuntimeTurnFact & { kind: 'tool' }): Runtime
         value = rebuild({ ...value.tool, detail: { ...plan, entries: kept } });
     }
     if (jsonBytes(value) > TOOL_FACT_BUDGET && value.tool.text !== undefined) {
-        const { text, ...rest } = value.tool;
+        const { text, ...fields } = value.tool;
+        const rest = { ...fields, outputTruncated: true as const };
         const room = TOOL_FACT_BUDGET - jsonBytes(rebuild(rest)) - (jsonBytes({ text: '' }) - 2);
         const clipped = room >= 2 ? clipToBytes(text, room) : '';
         value = rebuild(clipped === '' ? rest : { ...rest, text: clipped });
@@ -285,6 +356,10 @@ export function boundToolFact(fact: RuntimeTurnFact & { kind: 'tool' }): Runtime
     if (jsonBytes(value) > TOOL_FACT_BUDGET && value.tool.detail !== undefined) {
         const { detail: _detail, ...rest } = value.tool;
         value = rebuild(rest);
+    }
+    if (jsonBytes(value) > TOOL_FACT_BUDGET && value.tool.output !== undefined) {
+        const { output: _output, ...rest } = value.tool;
+        value = rebuild({ ...rest, outputTruncated: true });
     }
     if (jsonBytes(value) > TOOL_FACT_BUDGET && value.tool.name !== undefined) {
         const { name: _name, ...rest } = value.tool;
@@ -337,6 +412,138 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
     }
     function current(run: LiveTurn, tx?: SyncTransaction) { if (!run.active)
         return; const op = repository.prompt(run.active, tx); return op && active(op) && op.generation === run.op.launch.run.generation ? op : undefined; }
+    function findWorkflow(run: LiveTurn, toolId?: string, taskId?: string): WorkflowRow | undefined {
+        if (toolId !== undefined) {
+            const exact = run.workflows.get(toolId);
+            if (exact) return exact;
+        }
+        for (const row of run.workflows.values()) {
+            if ((toolId !== undefined && toolId === row.nativeToolId) ||
+                (taskId !== undefined && taskId === workflowDetail(row.fact.tool)?.taskId)) return row;
+        }
+        return undefined;
+    }
+    function publishTrackedTool(run: LiveTurn, fact: ToolFact, followUp?: 'workflowUpdate' | 'backgroundSubagentUpdate') {
+        const reported = followUp ? boundToolFact({ ...fact, [followUp]: true }) : fact;
+        void ingest(run, jsonBytes(reported) + 1000, () => context.transactions.run(tx => {
+            const origin = repository.prompt(fact.turnId, tx);
+            if (!origin || origin.runId !== fact.runId || origin.generation !== fact.generation || origin.hostEpoch !== fact.hostEpoch) return;
+            if (active(origin)) {
+                progress(tx, origin);
+                facts.append(tx, fact.turnId, fact);
+            } else if (followUp) {
+                facts.append(tx, fact.turnId, reported);
+            }
+        }));
+    }
+    function retainBackgroundSubagent(run: LiveTurn, nativeKey: string, fact: ToolFact): boolean {
+        const { toolCallId, detail } = fact.tool;
+        if (detail?.kind !== 'subagent' || detail.background !== true) return false;
+        const rows = run.backgroundSubagents;
+        if (!rows.has(toolCallId) && rows.size >= MAX_BACKGROUND_SUBAGENTS) {
+            const settled = [...rows].find(([, row]) => settledTool(row.fact.tool.status));
+            if (!settled) return false;
+            rows.delete(settled[0]);
+        }
+        rows.set(toolCallId, { nativeKey, fact });
+        return true;
+    }
+    function storeWorkflow(run: LiveTurn, row: WorkflowRow, previous: WorkflowRow | undefined) {
+        const { fact } = row;
+        if (previous && previous.nativeToolId === row.nativeToolId && previous.taskReported === row.taskReported &&
+            previous.hasWireSnapshot === row.hasWireSnapshot && isDeepStrictEqual(previous.fact, fact)) return;
+        if (!previous && run.workflows.size >= MAX_WORKFLOWS) {
+            const evict = [...run.workflows.values()].find(({ fact: entry }) =>
+                entry.tool.status === 'completed' || entry.tool.status === 'failed');
+            if (!evict) return;
+            run.workflows.delete(evict.fact.tool.toolCallId);
+        }
+        if (run.workflowSnapshotReader) row.journal = previous?.journal ?? { lastRead: 0, finalReads: 0 };
+        run.workflows.set(fact.tool.toolCallId, row);
+        if (run.active === fact.turnId) run.tools.set(fact.tool.toolCallId, fact);
+        publishTrackedTool(run, fact, previous ? 'workflowUpdate' : undefined);
+        scheduleWorkflowPoll(run);
+    }
+    function scheduleWorkflowPoll(run: LiveTurn) {
+        const reader = run.workflowSnapshotReader;
+        if (!reader || run.closed || run.workflowPoll || run.workflowReadPending) return;
+        const row = [...run.workflows.values()]
+            .filter(entry => !entry.hasWireSnapshot && workflowDetail(entry.fact.tool)?.runId && entry.journal && entry.journal.finalReads < 2)
+            .sort((left, right) => left.journal!.lastRead - right.journal!.lastRead)[0];
+        const runId = workflowDetail(row?.fact.tool)?.runId;
+        if (!row?.journal || !runId) return;
+        const journal = row.journal;
+        const { toolCallId, turnId } = row.fact.tool;
+        run.workflowPoll = setTimeout(() => {
+            delete run.workflowPoll;
+            const currentRow = run.workflows.get(toolCallId);
+            const currentDetail = workflowDetail(currentRow?.fact.tool);
+            if (run.closed || currentRow?.journal !== journal || currentRow.hasWireSnapshot || currentDetail?.runId !== runId) {
+                scheduleWorkflowPoll(run);
+                return;
+            }
+            journal.lastRead = Date.now();
+            if (settledWorkflow(currentDetail) || currentRow.fact.tool.status === 'completed' || currentRow.fact.tool.status === 'failed') journal.finalReads++;
+            run.workflowReadPending = true;
+            void reader(run.nativeSessionId, runId).catch(() => undefined).then(snapshot => {
+                const latest = run.workflows.get(toolCallId);
+                const detail = workflowDetail(latest?.fact.tool);
+                if (!snapshot || run.closed || !latest || latest.journal !== journal || latest.hasWireSnapshot ||
+                    latest.fact.turnId !== turnId || detail?.runId !== runId) return;
+                const updated = workflowTaskDetail({ workflow_progress: snapshot }, detail);
+                const fact = boundToolFact({ ...latest.fact, tool: { ...latest.fact.tool, detail: updated } });
+                storeWorkflow(run, { ...latest, fact }, latest);
+            }).finally(() => {
+                delete run.workflowReadPending;
+                scheduleWorkflowPoll(run);
+            });
+        }, Math.max(0, WORKFLOW_REFRESH_MS - (Date.now() - journal.lastRead)));
+        run.workflowPoll.unref();
+    }
+    function workflowCall(run: LiveTurn, update: ToolUpdate, id: string, live: PromptOperation | undefined, output: Partial<ToolDisplay> | undefined): boolean {
+        let row = findWorkflow(run, id);
+        const prior = row?.fact.tool ?? run.tools.get(id)?.tool;
+        const raw = run.raw.get(id);
+        const reported = {
+            name: 'name' in update && typeof update.name === 'string' ? update.name : prior?.name,
+            title: update.title ?? prior?.title,
+            rawInput: 'rawInput' in update ? update.rawInput : raw?.input,
+            rawOutput: 'rawOutput' in update ? update.rawOutput : raw?.output,
+            _meta: update._meta,
+        };
+        let detail = workflowToolDetail(reported, workflowDetail(prior), output?.text);
+        if (!detail) return false;
+        if (!row) {
+            row = findWorkflow(run, undefined, detail.taskId);
+            if (row) detail = workflowToolDetail(reported, workflowDetail(row.fact.tool), output?.text) ?? detail;
+        }
+        // A patch whose original call is out of the retained window cannot seed a
+        // new row in a later prompt. A prior generic report can still be enriched.
+        if (!row && (!live || (update.sessionUpdate === 'tool_call_update' && !prior))) return true;
+        const previous = workflowDetail(row?.fact.tool);
+        if (previous?.taskId !== undefined && detail.taskId !== previous.taskId) detail = { ...detail, taskId: previous.taskId };
+        if (previous?.runId !== undefined && detail.runId !== previous.runId) detail = { ...detail, runId: previous.runId };
+        if (previous?.status && (row?.taskReported || settledWorkflow(previous))) {
+            detail = { ...detail, status: previous.status, ...(previous.summary ? { summary: previous.summary } : {}) };
+        }
+        const origin = row?.fact ?? (live && base(live));
+        if (!origin) return true;
+        const shown = update.content == null ? (row?.fact.tool ?? output) : output;
+        const status = workflowToolStatus(detail, update.status ?? prior?.status ?? 'pending');
+        const fact = boundToolFact({ runId: origin.runId, generation: origin.generation, hostEpoch: origin.hostEpoch, turnId: origin.turnId, kind: 'tool', tool: {
+            turnId: origin.turnId,
+            toolCallId: row?.fact.tool.toolCallId ?? id,
+            title: (update.title ?? prior?.title ?? 'Workflow').slice(0, 500),
+            name: 'Workflow', kind: 'workflow', status, detail,
+            ...(shown?.text !== undefined ? { text: shown.text } : {}),
+            ...(shown?.output !== undefined ? { output: shown.output } : {}),
+            ...(shown?.outputTruncated ? { outputTruncated: true } : {}),
+        } });
+        storeWorkflow(run, { fact, nativeToolId: id, taskReported: row?.taskReported ?? false,
+            hasWireSnapshot: Boolean(row?.hasWireSnapshot || receivedWorkflowSnapshot(detail, previous)) }, row);
+        run.raw.delete(id);
+        return true;
+    }
     function flushInvalidations(run: LiveTurn) { if (!run.invalidations.length)
         return; const pending = [...run.invalidations]; context.transactions.run(tx => { for (const value of pending)
         emit(tx, value.id, { principal: run.op.launch.principal, interaction: value }); }); run.invalidations.splice(0, pending.length); }
@@ -385,12 +592,19 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
             void ingest(run, 1000, () => flushInvalidations(run));
         }
     }
-    function terminal(run: LiveTurn, state: Turn['state'], reason?: string, stopReason?: string) { context.transactions.run(tx => { const op = current(run, tx); if (!op)
+    function terminal(run: LiveTurn, state: Turn['state'], failure?: string | ReturnType<typeof promptRejection>, stopReason?: string, dispatchPaused?: boolean) { context.transactions.run(tx => { const op = current(run, tx); if (!op)
         return; repository.updatePrompt(tx, { ...op, state: 'terminal' });
         // Before the Turn closes, every form still open reads as unanswered.
         for (const row of run.questions.values()) settleQuestion(tx, run, row, 'cancelled');
-        append(tx, op, { kind: 'state', state, ...(reason ? { reason } : {}), ...(stopReason ? { stopReason } : {}) }); }); if (run.cancelTimer)
-        clearTimeout(run.cancelTimer); delete run.cancelTimer; delete run.active; delete run.cancelSent; run.tools.clear(); run.raw.clear(); invalidate(run, 'Prompt finished; response channel is closed.'); }
+        const detail = typeof failure === 'string' ? { reason: failure } : failure;
+        append(tx, op, { kind: 'state', state, ...detail, ...(stopReason ? { stopReason } : {}), ...(dispatchPaused === undefined ? {} : { dispatchPaused }) }); }); if (run.cancelTimer)
+        clearTimeout(run.cancelTimer); delete run.cancelTimer; delete run.active; delete run.cancelSent; run.tools.clear();
+        for (const id of run.raw.keys()) {
+            run.recentToolIds.delete(id);
+            run.recentToolIds.add(id);
+            if (run.recentToolIds.size > MAX_RECENT_TOOL_IDS) run.recentToolIds.delete(run.recentToolIds.values().next().value!);
+        }
+        run.raw.clear(); invalidate(run, 'Prompt finished; response channel is closed.'); }
     // Before listeners: old attempted work is classified from durable attributable progress;
     // accepted/pending input is retained and paused by Sessions, never resent.
     context.transactions.run(tx => { for (const op of repository.prompts(tx)) {
@@ -420,6 +634,39 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
             if(repository.responses(tx).some(response=>response.interaction.id===value.id))throw new AorkError('INTERACTION_CLOSED','A response was already admitted',409);
             repository.putResponse(tx,{interaction:value,submission,state:'pending'});
         },
+        promptWriting(op: Operation) {
+            const run = runs.get(op.launch.run.runId);
+            const turnId = run?.active;
+            if (!run || run.closed || !turnId) return;
+            return () => {
+                const sentAt = new Date().toISOString();
+                void ingest(run, 1000, () => context.transactions.run(tx => {
+                    const prompt = current(run, tx);
+                    if (prompt?.turnId === turnId && prompt.state === 'attempting' && !run.closed) {
+                        append(tx, prompt, { kind: 'promptSent', sentAt });
+                    }
+                }));
+            };
+        },
+        claudeStatus(op: Operation, sessionId: string, update: Record<string, unknown>) {
+            const run = runs.get(op.launch.run.runId);
+            const turnId = run?.active;
+            if (!run || run.closed || run.nativeSessionId !== sessionId || !turnId || run.rateLimitedTurn === turnId) return;
+            const failure = claudeFailure(update._meta);
+            if (failure?.severity !== 'warning' || failure.category !== 'limit') return;
+            // Prompt warnings use a native prompt UUID. Autonomous workflow warnings are session-scoped.
+            if (typeof failure.id !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:error$/i.test(failure.id)) return;
+            // AIR v1 omits the typed failure kind and reason on api_retry warnings.
+            // The adapter uses a fixed HTTP status prefix. Ignore the rest of the text.
+            if (typeof failure.details !== 'string' || !failure.details.startsWith('HTTP 429 (rate limited). Next attempt ')) return;
+            run.rateLimitedTurn = turnId;
+            void ingest(run, 1000, () => context.transactions.run(tx => {
+                const prompt = current(run, tx);
+                if (prompt?.turnId === turnId && prompt.state === 'attempting' && !prompt.cancelRequested && !run.closed) {
+                    append(tx, prompt, { kind: 'promptRateLimited' });
+                }
+            }));
+        },
         beforeResponse(op:Operation,id:unknown,message:Record<string,unknown>) {
             const run=runs.get(op.launch.run.runId);const key=JSON.stringify([typeof id,id]);const channel=run?.outbound.get(key);
             if(!run||!channel?.response){const result=message.result as {outcome?:{outcome?:string};action?:string}|undefined;return result?.outcome?.outcome==='selected'?{...message,result:{outcome:{outcome:'cancelled'}}}:result?.action==='accept'||result?.action==='decline'?{...message,result:{action:'cancel'}}:message;}
@@ -433,7 +680,7 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
             if(!channel.invalidated)finishResponse(run,channel,success?'responded':channel.response?'delivery_unknown':'expired',success?undefined:'Interaction response delivery is uncertain; it will not be resent.');
         },
         facts: facts.source, permissions: permissions.source, inputs:inputs.source, diagnostics:diagnostics.source,
-        ready(op: Operation, agent: acp.ClientContext, nativeSessionId: string, stop: LiveTurn['stop']) { runs.set(op.launch.run.runId, { op, agent, nativeSessionId, stop, tail: Promise.resolve(), pendingBytes: 0, pendingFrames: 0, sequence: 0, channels: new Map(), outbound:new Map(), closed: false, failed: false, invalidations: [], tools: new Map(), raw: new Map(), questions: new Map() }); },
+        ready(op: Operation, agent: acp.ClientContext, nativeSessionId: string, stop: LiveTurn['stop'], workflowSnapshotReader?: WorkflowSnapshotReader) { runs.set(op.launch.run.runId, { op, agent, nativeSessionId, stop, tail: Promise.resolve(), pendingBytes: 0, pendingFrames: 0, sequence: 0, channels: new Map(), outbound:new Map(), closed: false, failed: false, invalidations: [], tools: new Map(), raw: new Map(), recentToolIds: new Set(), workflows: new Map(), backgroundSubagents: new Map(), ...(workflowSnapshotReader ? { workflowSnapshotReader } : {}), questions: new Map() }); },
         accept(tx: SyncTransaction, owner: OwnerDescriptor, input: {
             turnId: string;
             runId: string;
@@ -454,14 +701,114 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
         cancel(tx: SyncTransaction, owner: OwnerDescriptor, turnId: string) { context.verifyOwner(owner); const op = repository.prompt(turnId, tx); const run = op && repository.get(op.runId, tx); if (!op || !run || run.launch.owner.pluginId !== owner.pluginId || op.hostEpoch !== context.owner.hostEpoch)
             throw new AorkError('TURN_UNAVAILABLE', 'Turn has no current live response channel', 409); if (active(op))
             repository.updatePrompt(tx, { ...op, cancelRequested: true }); },
+        workflowTask(op: Operation, sessionId: string, update: Record<string, unknown>) {
+            const run = runs.get(op.launch.run.runId);
+            const taskId = update.asyncTaskId;
+            if (!run || run.closed || sessionId !== run.nativeSessionId || typeof taskId !== 'string' || !taskId.trim() || taskId.length > 200) return;
+            const spawn = update.sessionUpdate === 'async_task_spawned';
+            if (spawn && update.taskType !== 'workflow') return;
+            const nativeToolId = typeof update.toolCallId === 'string' && update.toolCallId ? displayToolId(update.toolCallId) : undefined;
+            const byTask = findWorkflow(run, undefined, taskId);
+            const byTool = nativeToolId === undefined ? undefined : findWorkflow(run, nativeToolId);
+            if ((byTask && byTool && byTask !== byTool) || (!spawn && !byTask)) return;
+            const row = byTask ?? byTool;
+            const previous = workflowDetail(row?.fact.tool);
+            if (previous?.taskId !== undefined && previous.taskId !== taskId) return;
+            if (row?.nativeToolId && nativeToolId && row.nativeToolId !== nativeToolId) return;
+            const prompt = row ? undefined : current(run);
+            if (!row && !prompt) return;
+            let detail = workflowTaskDetail(update, previous);
+            if (previous?.status && settledWorkflow(previous) && !settledWorkflow(detail)) {
+                detail = { ...detail, status: previous.status, ...(previous.summary ? { summary: previous.summary } : {}) };
+            }
+            const toolCallId = row?.fact.tool.toolCallId ?? nativeToolId ?? `workflow:${createHash('sha256').update(taskId).digest('hex')}`;
+            const prior = row?.fact.tool ?? run.tools.get(toolCallId)?.tool;
+            const origin = row?.fact ?? (prompt && base(prompt));
+            if (!origin) return;
+            const fact = boundToolFact({ runId: origin.runId, generation: origin.generation, hostEpoch: origin.hostEpoch, turnId: origin.turnId, kind: 'tool', tool: {
+                ...prior,
+                turnId: origin.turnId, toolCallId, title: prior?.title ?? detail.name ?? 'Workflow',
+                name: 'Workflow', kind: 'workflow',
+                status: workflowToolStatus(detail, prior?.status ?? 'in_progress'),
+                detail: { ...detail, taskId },
+            } });
+            const boundToolId = nativeToolId ?? row?.nativeToolId;
+            storeWorkflow(run, { fact, ...(boundToolId === undefined ? {} : { nativeToolId: boundToolId }), taskReported: true,
+                hasWireSnapshot: Boolean(row?.hasWireSnapshot || receivedWorkflowSnapshot(detail, previous)) }, row);
+        },
         update(op: Operation, params: Update) {
             const run = runs.get(op.launch.run.runId);
-            if (!run || run.closed || params.sessionId !== run.nativeSessionId || !run.active)
-                return;
+            if (!run || run.closed || params.sessionId !== run.nativeSessionId) return;
             const update = params.update;
             const live = current(run);
+            if (!live && update.sessionUpdate !== 'tool_call_update') return;
+            if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+                const id = displayToolId(update.toolCallId);
+                // A short native ID may be identical to the displayed hash of a long ID.
+                const nativeKey = update.toolCallId.length > 200 ? `hashed:${id}` : `native:${id}`;
+                const retained = run.backgroundSubagents.get(id);
+                if (retained && retained.nativeKey !== nativeKey) return;
+                // A new call reusing an earlier ID can still be displayed on its own Turn,
+                // but a subsequent patch has no way to say which of the two calls it updates.
+                if (retained && !retained.ambiguous && update.sessionUpdate === 'tool_call' && retained.fact.turnId !== live?.turnId) {
+                    retained.ambiguous = true;
+                    const untracked = markSubagentTrackingUnavailable(retained.fact);
+                    if (untracked !== retained.fact) publishTrackedTool(run, untracked, 'backgroundSubagentUpdate');
+                    retained.fact = untracked;
+                }
+                if (retained?.ambiguous && update.sessionUpdate === 'tool_call_update') return;
+                const background = retained?.ambiguous ? undefined : retained;
+                const prior = background?.fact.tool ?? findWorkflow(run, id)?.fact.tool ?? run.tools.get(id)?.tool;
+                if (!live && !background && !workflowDetail(prior)) return;
+                const output = update.content == null ? prior : toolOutputOf(update.content);
+                if (!background && workflowCall(run, update, id, live, output)) return;
+                // Some adapters start a report with a patch. Accept that for new IDs while
+                // keeping known late reports out of a newer Turn.
+                if (!prior && update.sessionUpdate === 'tool_call_update' && run.recentToolIds.has(id)) return;
+                const origin = background?.fact ?? (live && base(live));
+                if (!origin) return;
+                const inCurrentTurn = origin.turnId === live?.turnId;
+                if (background && settledTool(background.fact.tool.status) && update.status !== undefined && update.status !== background.fact.tool.status) return;
+                if (inCurrentTurn && run.tools.size >= 2000 && !run.tools.has(id)) {
+                    fatal(run);
+                    return;
+                }
+                const raw = (inCurrentTurn ? run.raw.get(id) : undefined) ?? {};
+                // An absent key leaves a raw value as it was; a present one replaces it.
+                if ('rawInput' in update) raw.input = update.rawInput;
+                if ('rawOutput' in update) raw.output = update.rawOutput;
+                if (inCurrentTurn) run.raw.set(id, raw);
+                const text = output?.text;
+                const name = 'name' in update && typeof update.name === 'string' && update.name ? update.name.slice(0, 100) : undefined;
+                const kind = 'kind' in update && typeof update.kind === 'string' ? update.kind.slice(0, 50) : undefined;
+                const detail = detailOf(name ?? prior?.name, raw, inCurrentTurn || update.content != null ? text : undefined, prior?.detail?.kind === 'question' ? undefined : prior?.detail);
+                const input = !inCurrentTurn && !('rawInput' in update) ? prior?.input : inputOf(raw);
+                let fact = boundToolFact({ runId: origin.runId, generation: origin.generation, hostEpoch: origin.hostEpoch, turnId: origin.turnId, kind: 'tool', tool: {
+                    turnId: origin.turnId,
+                    toolCallId: id,
+                    title: ('title' in update && typeof update.title === 'string' ? update.title : prior?.title ?? 'Agent tool report').slice(0, 500),
+                    status: update.status ?? prior?.status ?? 'pending',
+                    ...(text !== undefined ? { text } : {}),
+                    ...(output?.output !== undefined ? { output: output.output } : {}),
+                    ...(output?.outputTruncated ? { outputTruncated: true } : {}),
+                    ...(input !== undefined ? { input } : {}),
+                    ...(name ?? prior?.name ? { name: name ?? prior?.name } : {}),
+                    ...(kind ?? prior?.kind ? { kind: kind ?? prior?.kind } : {}),
+                    ...(detail ? { detail } : {}),
+                } });
+                const tracked = !retained?.ambiguous && retainBackgroundSubagent(run, nativeKey, fact);
+                if (!tracked) fact = markSubagentTrackingUnavailable(fact);
+                if (inCurrentTurn) run.tools.set(id, fact);
+                if (tracked) {
+                    publishTrackedTool(run, fact, background ? 'backgroundSubagentUpdate' : undefined);
+                    return;
+                }
+                void ingest(run, jsonBytes(fact) + 1000, () => context.transactions.run(tx => { const prompt = current(run, tx); if (!prompt)
+                    return; progress(tx, prompt); facts.append(tx, prompt.turnId, fact); }));
+                return;
+            }
             if (!live) return;
-            const base = { runId: live.runId, generation: live.generation, hostEpoch: live.hostEpoch, turnId: live.turnId };
+            const turnBase = base(live);
             if (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk') {
                 // The Agent's reasoning streams beside its reply: the same chunking, on its own channel.
                 const thought = update.sessionUpdate === 'agent_thought_chunk';
@@ -485,39 +832,8 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
                 // each later state replacing the first where it arrived.
                 const entries = planEntriesOf(update.entries);
                 if (!entries) return;
-                const fact = toolFact(run, base, { toolCallId: 'plan', title: '任务', kind: 'plan', status: entries.length > 0 && entries.every(entry => entry.status === 'completed') ? 'completed' : 'in_progress', detail: { kind: 'plan', entries } });
+                const fact = toolFact(run, turnBase, { toolCallId: 'plan', title: '任务', kind: 'plan', status: entries.length > 0 && entries.every(entry => entry.status === 'completed') ? 'completed' : 'in_progress', detail: { kind: 'plan', entries } });
                 void ingest(run, jsonBytes(fact) + 1000, () => context.transactions.run(tx => { const prompt = current(run, tx); if (!prompt)
-                    return; progress(tx, prompt); facts.append(tx, prompt.turnId, fact); }));
-            }
-            else if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
-                const id = update.toolCallId.length <= 200 ? update.toolCallId : `long:${createHash('sha256').update(update.toolCallId).digest('hex')}`;
-                if (run.tools.size >= 2000 && !run.tools.has(id)) {
-                    fatal(run);
-                    return;
-                }
-                const prior = run.tools.get(id)?.tool;
-                const raw = run.raw.get(id) ?? {};
-                // An absent key leaves a raw value as it was; a present one replaces it.
-                if ('rawInput' in update) raw.input = update.rawInput;
-                if ('rawOutput' in update) raw.output = update.rawOutput;
-                run.raw.set(id, raw);
-                // What an earlier update showed survives one that repeats only its status.
-                const text = update.content ? displayText(update.content.map(item => item.type === 'content' && item.content.type === 'text' ? item.content.text : '[Unsupported tool content]').join('\n')) : prior?.text;
-                const name = 'name' in update && typeof update.name === 'string' && update.name ? update.name.slice(0, 100) : undefined;
-                const kind = 'kind' in update && typeof update.kind === 'string' ? update.kind.slice(0, 50) : undefined;
-                const detail = detailOf(name ?? prior?.name, raw, text, prior?.detail?.kind === 'question' ? undefined : prior?.detail);
-                const input = inputOf(raw);
-                const fact = toolFact(run, base, {
-                    toolCallId: id,
-                    title: ('title' in update && typeof update.title === 'string' ? update.title : prior?.title ?? 'Agent tool report').slice(0, 500),
-                    status: update.status ?? prior?.status ?? 'pending',
-                    ...(text !== undefined ? { text } : {}),
-                    ...(input !== undefined ? { input } : {}),
-                    ...(name ?? prior?.name ? { name: name ?? prior?.name } : {}),
-                    ...(kind ?? prior?.kind ? { kind: kind ?? prior?.kind } : {}),
-                    ...(detail ? { detail } : {}),
-                });
-                void ingest(run, Buffer.byteLength(JSON.stringify(fact)) + 1000, () => context.transactions.run(tx => { const prompt = current(run, tx); if (!prompt)
                     return; progress(tx, prompt); facts.append(tx, prompt.turnId, fact); }));
             }
             else if (update.sessionUpdate === 'subagent_update') {
@@ -534,15 +850,16 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
                 const incomingTitle = update.title === null ? undefined : clip(textOf(update.title), 200);
                 const name = incomingTitle ?? (update.title === null ? undefined : previous?.name && previous.name !== '子代理' ? previous.name : undefined) ?? (description ? clip(description, 200) : undefined) ?? '子代理';
                 const { status, result } = subagentStateOf(update.state, prior?.status, previous?.result);
+                const prompt = ('prompt' in params ? clip(textOf(params.prompt), 4000) : undefined) ?? previous?.prompt;
                 const detail: ToolDisplay['detail'] = {
                     kind: 'subagent',
                     name,
                     ...(description !== undefined ? { description } : {}),
-                    ...(previous?.prompt !== undefined ? { prompt: previous.prompt } : {}),
+                    ...(prompt !== undefined ? { prompt } : {}),
                     ...(previous?.background ? { background: true } : {}),
                     ...(result !== undefined ? { result } : {}),
                 };
-                const fact = toolFact(run, base, {
+                const fact = toolFact(run, turnBase, {
                     toolCallId: id,
                     title: name,
                     kind: 'subagent',
@@ -641,12 +958,18 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
                             continue;
                         }
                         if (prompt.cancelRequested) {
-                            void ingest(run, 1000, () => terminal(run, 'cancelled', 'Cancelled before prompt delivery.'));
+                            void ingest(run, 1000, () => terminal(run, 'cancelled', 'Cancelled before prompt delivery.', undefined, false));
                             continue;
                         }
                         const response = run.agent.request<acp.PromptResponse, acp.PromptRequest>(acp.methods.agent.session.prompt, { sessionId: run.nativeSessionId, prompt: prompt.content??[{ type: 'text' as const, text: prompt.text }] } satisfies acp.PromptRequest);
-                        run.prompt = response.then(result => ingest(run, 1000, () => terminal(run, result.stopReason === 'cancelled' ? 'cancelled' : 'completed', undefined, result.stopReason)), error => ingest(run, 1000, () => { if (error instanceof acp.RequestError) {
-                            terminal(run, 'failed', `Agent returned a definitive prompt error (code ${error.code}).`);
+                        run.prompt = response.then(result => ingest(run, 1000, () => {
+                            // Negotiating AIR moves Claude provider errors from a JSON-RPC rejection into an end_turn response.
+                            const airError = result.stopReason === 'end_turn' && usesClaudeAir(run.op.launch.agent.profile.providerId)
+                                && claudeFailure(result._meta)?.severity === 'error';
+                            if (airError) terminal(run, 'failed', 'Agent 返回了服务请求错误。');
+                            else terminal(run, result.stopReason === 'cancelled' ? 'cancelled' : 'completed', undefined, result.stopReason);
+                        }), error => ingest(run, 1000, () => { if (error instanceof acp.RequestError) {
+                            terminal(run, 'failed', promptRejection(error.code, run.op.launch.agent.profile));
                             return;
                         } if (run.stopExpected)
                             return; const latest = current(run); if (latest)
@@ -659,7 +982,9 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
                 if (prompt.cancelRequested && run.active === prompt.turnId && run.cancelSent !== prompt.turnId) {
                     run.cancelSent = prompt.turnId;
                     invalidate(run, 'Turn cancellation closed the response channel.');
-                    void run.tail.then(() => run.agent.notify(acp.methods.agent.session.cancel, { sessionId: run.nativeSessionId })).catch(() => { });
+                    void run.tail.then(() => {
+                        if (!run.closed && run.active === prompt.turnId) return run.agent.notify(acp.methods.agent.session.cancel, { sessionId: run.nativeSessionId });
+                    }).catch(() => { });
                     run.cancelTimer = setTimeout(() => { if (run.active === prompt.turnId) {
                         run.stopExpected = 'Cancellation grace expired; managed execution was stopped.';
                         void run.stop(run.stopExpected);
@@ -668,7 +993,7 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
             }
         },
         revoke(runId: string, reason: string) { const run = runs.get(runId); if (!run)
-            return; run.closed = true; run.stopExpected = reason; invalidate(run, reason); if (run.cancelTimer)
+            return; run.closed = true; run.stopExpected = reason; invalidate(run, reason); if (run.workflowPoll) clearTimeout(run.workflowPoll); if (run.cancelTimer)
             clearTimeout(run.cancelTimer); },
         async stopped(runId: string, confirmed: boolean, reason: string) { const run = runs.get(runId); if (!run)
             return; run.stopOutcome = { confirmed, reason }; await run.prompt; await run.tail; await ingest(run, 1000, () => { flushInvalidations(run); const prompt = current(run); if (prompt)

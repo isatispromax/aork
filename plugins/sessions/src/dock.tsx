@@ -2,10 +2,8 @@
  * MIT) and the inputs waiting to go (its QueueDock). The task list is the plan as the Agent last
  * reported it, folded to one line; the queue is what the reader sent while a Turn ran. */
 import { useState } from 'react';
-import type { UiRuntime } from '@aork/sdk/client';
 import type { PlanEntry, SessionTimeline, Turn } from '@aork/contracts/session';
 import { ChecklistIcon, ChevronDownIcon, StateDot } from './kit/index.js';
-import { TurnDetails } from './turn-detail.js';
 import css from './dock.module.css';
 
 const statusLabels: Record<string, string> = { completed: '已完成', in_progress: '进行中', pending: '待办' };
@@ -53,8 +51,7 @@ export function TaskDock({ plan, running }: { plan: ReadonlyArray<PlanEntry> | u
 
 /** The inputs waiting to go, in the order they were accepted; while dispatch is paused, why,
  * and the one control that continues it. */
-export function QueuePanel({ runtime, queued, timeline, paused, newContext, allowNewContext, onAllowNewContext, busy, working, canSend, timelineError, onRemove, onContinue }: {
-  runtime: UiRuntime;
+export function QueuePanel({ queued, timeline, paused, newContext, allowNewContext, onAllowNewContext, busy, onRemove, action }: {
   queued: readonly Turn[];
   timeline: SessionTimeline | undefined;
   paused: boolean;
@@ -62,10 +59,9 @@ export function QueuePanel({ runtime, queued, timeline, paused, newContext, allo
   newContext: boolean;
   allowNewContext: boolean;
   onAllowNewContext(value: boolean): void;
-  busy: boolean; working: boolean; canSend: boolean;
-  timelineError: string;
+  busy: boolean;
   onRemove(turnId: string): void;
-  onContinue(): void;
+  action: { label: string; disabled: boolean; run(): void } | undefined;
 }) {
   const textOf = (turn: Turn) => timeline?.messages.find(message => message.id === `${turn.id}:user`);
   if (!queued.length && !paused) return null;
@@ -73,13 +69,12 @@ export function QueuePanel({ runtime, queued, timeline, paused, newContext, allo
     <header className={css.queueHeader}><strong>待发队列 · {queued.length}</strong><span>{paused ? '已暂停' : '按受理顺序执行'}</span></header>
     {queued.length > 0 && <ol className={css.queueList}>{queued.map(turn => { const message = textOf(turn); return <li key={turn.id} className={css.queueItem}>
       <span className={css.queueText}>{message?.text ?? '已保存的输入（文本未包含在有界视图）'}{message?.truncated && <small>（预览已缩略）</small>}</span>
-      <TurnDetails runtime={runtime} turnId={turn.id} label={`查看完整排队输入 ${turn.acceptanceOrder}`} />
       <button type="button" className={css.queueRemove} disabled={busy} aria-label={`移除排队输入 ${turn.acceptanceOrder}`} onClick={() => onRemove(turn.id)}>移除</button>
     </li>; })}</ol>}
     {paused && <>
-      <p className={css.queueNote} role="status">会话派发已暂停。继续只执行排队输入；交付结果未知或已中断的输入不会重发。</p>
-      {newContext && <label className={css.queueChoice}><input type="checkbox" checked={allowNewContext} onChange={event => onAllowNewContext(event.target.checked)} />我选择在当前新运行的原生上下文中执行这些排队输入</label>}
-      <button type="button" className={css.queueContinue} disabled={busy || working || !canSend || Boolean(timelineError) || (newContext && !allowNewContext)} onClick={onContinue}>继续队列</button>
+      <p className={css.queueNote} role="status">继续队列会发送待发消息。已中断或发送结果不明的消息不会重发。</p>
+      {newContext && <label className={css.queueChoice}><input type="checkbox" checked={allowNewContext} onChange={event => onAllowNewContext(event.target.checked)} />确认在本次连接中发送待发消息</label>}
+      {action && <button type="button" className={css.queueContinue} disabled={action.disabled} onClick={action.run}>{action.label}</button>}
     </>}
   </section>;
 }

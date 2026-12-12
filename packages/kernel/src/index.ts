@@ -177,16 +177,30 @@ export async function inspectGraph(profileInput: unknown, pluginsDir: string, in
   return { profile, packages: ordered, hash: hash.digest('hex'), diagnostics, renderers };
 }
 
-/** Read public persistence declarations without activating plugins or applying DDL. */
-export async function preflightRepositories(graph:PluginGraph, bind:(owner:string,declaration?:RepositoryDeclaration,options?:{allowMigrations?:boolean})=>OwnerRepository) {
-  for(const pkg of graph.packages) {
-    if(!pkg.manifest.server)continue;
+/** Load the repository declaration without activating the plugin. */
+export async function readRepositoryDeclaration(pkg: PluginPackage): Promise<RepositoryDeclaration | undefined> {
+  if (!pkg.manifest.server) return undefined;
+  const url = pathToFileURL(await packageFile(pkg.directory, pkg.manifest.server));
+  url.searchParams.set('aork', pkg.hash);
+  const module = await import(url.href) as Partial<ServerPlugin>;
+  if (typeof module.activate !== 'function') throw new Error('Invalid server entry');
+  return module.persistence;
+}
+
+/** Validate existing schemas without activating plugins or applying DDL. */
+export async function preflightRepositories(packages: readonly PluginPackage[], bind:(owner:string,declaration?:RepositoryDeclaration,options?:{allowMigrations?:boolean})=>OwnerRepository) {
+  for (const pkg of packages) {
+    if (!pkg.manifest.server) continue;
+    const { id, version } = pkg.manifest;
     try {
-      const url=pathToFileURL(await packageFile(pkg.directory,pkg.manifest.server));url.searchParams.set('aork',pkg.hash);
-      const module=await import(url.href) as Partial<ServerPlugin>;
-      if(typeof module.activate!=='function')throw new Error('Invalid server entry');
-      bind(pkg.manifest.id,module.persistence,{allowMigrations:false});
-    }catch{throw new AorkError('PLUGIN_MAINTENANCE_REQUIRED',`${pkg.manifest.id}@${pkg.manifest.version} cannot bind its existing schema without migration; use local maintenance`,409);}
+      bind(id, await readRepositoryDeclaration(pkg), { allowMigrations: false });
+    } catch (error) {
+      const needsMigration = error instanceof AorkError && error.code === 'PLUGIN_MAINTENANCE_REQUIRED';
+      const remedy = needsMigration
+        ? `use local maintenance. If the plugin has no schema yet, stop the Host and run pnpm aork plugin enable ${id} ${version} --data-dir <data-directory>`
+        : 'use local maintenance';
+      throw new AorkError('PLUGIN_MAINTENANCE_REQUIRED', `${id}@${version} cannot bind its existing schema without migration; ${remedy}`, 409);
+    }
   }
 }
 

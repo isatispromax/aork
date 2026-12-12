@@ -113,8 +113,31 @@ export function activate(context: ServerPluginContext) {
                 fail('TOOL_SELECTION_CONFLICT', 'Session selection belongs to another environment');
             return;
         } repository.putSelection(tx, { ...input, revision: 1, tools: structuredClone([...values]), archived: false }); },
+        forkSelection(tx, { sourceSessionId, ...input }) {
+            role(consumer, 'aork.sessions@1');
+            const source = owned(sourceSessionId, input.principal, tx);
+            if (source.workspaceId !== input.workspaceId || repository.selection(input.sessionId, tx))
+                fail('TOOL_SELECTION_CONFLICT', 'Fork tool selection requires a new Session in the source Workspace');
+            repository.putSelection(tx, { ...input, revision: 1, tools: source.tools, archived: false });
+        },
         archiveSelection(tx, id) { role(consumer, 'aork.sessions@1'); const row = repository.selection(id, tx); if (row&&!row.archived)
             {repository.putSelection(tx, { ...row, archived: true });context.publishEvents(tx,row.principal,[{type:'tools.selectionChanged',version:1,entityId:row.sessionId,payload:publicSelection(row)}],events);} },
+        restoreSelection(tx, id) {
+            role(consumer, 'aork.sessions@1');
+            const row = repository.selection(id, tx);
+            if (!row?.archived) return;
+            repository.putSelection(tx, { ...row, archived: false });
+            context.publishEvents(tx, row.principal, [
+                { type: 'tools.selectionChanged', version: 1, entityId: row.sessionId, payload: publicSelection(row) },
+            ], events);
+        },
+        deleteSelection(tx, id) {
+            role(consumer, 'aork.sessions@1');
+            const row = repository.selection(id, tx);
+            if (!row) return;
+            if (!row.archived) fail('TOOL_SELECTION_CONFLICT', 'Archive the Session before deleting its tool selection');
+            repository.deleteSelection(tx, id);
+        },
         captureRun(tx, input) { role(consumer, 'aork.sessions@1'); const row = repository.selection(input.sessionId, tx); if (!row || row.archived)
             fail('TOOL_SELECTION_UNAVAILABLE', 'Session tool selection is unavailable'); const snapshot = { grantId: randomUUID(), run: input.run, sessionId: row.sessionId, workspaceId: row.workspaceId, selectionRevision: row.revision, tools: refs(row.tools) }; repository.putGrant(tx, { snapshot, principal: row.principal, state: 'planned' });writers.capture(tx,snapshot);grantEvent(tx,{snapshot,principal:row.principal,state:'planned'},'planned'); return snapshot; },
         assertCaptured(tx, snapshot) { role(consumer, 'aork.runtime.acp@1'); const row = repository.grant(snapshot.grantId, tx); if (!row || row.state !== 'planned' || JSON.stringify(row.snapshot) !== JSON.stringify(snapshot))

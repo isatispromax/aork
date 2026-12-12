@@ -75,7 +75,10 @@ export interface ToolsService {
         principal: string;
         workspaceId: string;
     }, refs: readonly ToolRef[]): void;
+    forkSelection?(tx: SyncTransaction, input: { sessionId: string; sourceSessionId: string; principal: string; workspaceId: string }): void;
     archiveSelection(tx: SyncTransaction, sessionId: string): void;
+    restoreSelection?(tx: SyncTransaction, sessionId: string): void;
+    deleteSelection?(tx: SyncTransaction, sessionId: string): void;
     captureRun(tx: SyncTransaction, input: {
         sessionId: string;
         run: ToolRunRef;

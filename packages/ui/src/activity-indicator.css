@@ -1,0 +1,21 @@
+[data-activity-indicator] {
+  display: inline-block;
+  flex: none;
+  color: var(--aork-accent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-aork-orbit] {
+    transform-origin: 50% 50%;
+    animation: aork-activity-spin 1.2s linear infinite;
+  }
+
+  [data-aork-orbit='inner'] {
+    animation-duration: 1.8s;
+    animation-direction: reverse;
+  }
+}
+
+@keyframes aork-activity-spin {
+  to { transform: rotate(1turn); }
+}

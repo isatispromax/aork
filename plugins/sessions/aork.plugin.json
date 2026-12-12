@@ -56,14 +56,6 @@
       {
         "id": "handoff",
         "contract": "aork.sessions.handoff@1"
-      },
-      {
-        "id": "recovery",
-        "contract": "aork.sessions.recovery@1"
-      },
-      {
-        "id": "native-history",
-        "contract": "aork.sessions.native-history@1"
       }
     ],
     "extensions": [
@@ -71,13 +63,48 @@
         "id": "menu-actions",
         "target": "aork.workbench.menu-items@1",
         "order": 10
+      },
+      {
+        "id": "archived-sessions-menu",
+        "target": "aork.workbench.menu-items@1",
+        "order": 11
+      },
+      {
+        "id": "settings",
+        "target": "aork.settings.sections@1",
+        "order": 5,
+        "label": "会话",
+        "icon": "session"
+      },
+      {
+        "id": "subagents",
+        "target": "aork.workbench.inspector-tabs@1",
+        "label": "子代理",
+        "order": 50,
+        "multiple": true,
+        "triggerOnly": true,
+        "defaultContent": "directory",
+        "opensWith": "subagent"
+      },
+      {
+        "id": "workflow-agent",
+        "target": "aork.workbench.inspector-tabs@1",
+        "label": "工作流 Agent",
+        "order": 51,
+        "multiple": true,
+        "triggerOnly": true,
+        "defaultContent": "intro",
+        "opensWith": "workflow-agent"
       }
     ]
   },
   "assets": [
-    "client.css"
+    "client.css",
+    "third-party/zcode/LICENSE",
+    "third-party/zcode/NOTICE"
   ],
   "optionalRequires": [
+    "aork.agent.launch-overrides@1",
     "aork.interactions@1",
     "aork.runtime.acp@1",
     "aork.runtime.reconciliation@1"

@@ -5,7 +5,7 @@ import { publicRunSchema } from './runtime.js';
 
 import { profileSnapshotSchema } from './agent.js';
 import { workspaceDirectoryStatusSchema, workspaceSchema } from './workspace.js';
-import { negotiatedInputSchema } from './input.js';
+import { configOptionSchema, negotiatedInputSchema } from './input.js';
 
 export const SESSIONS_SERVICE = 'aork.sessions@1';
 /** The Session rows of the Workspace browser (`aork.workspace.navigation@1`): one Workspace group,
@@ -36,7 +36,8 @@ export const SESSION_COMPOSER = 'aork.sessions.composer@1';
 export const SESSION_MESSAGES = 'aork.sessions.messages@1';
 export const SESSION_TOOLS = 'aork.sessions.tools@1';
 export * from './turn.js';
-import { turnSchema } from './turn.js';
+export * from './background-tasks.js';
+import { isTurnRunning, turnSchema } from './turn.js';
 import { INPUT_LIMITS } from './input.js';
 const id = z.uuid();
 /** A Session names either a saved Profile or an Agent type whose default Profile is used
@@ -62,12 +63,15 @@ export const sessionSchema = createSessionBaseSchema.omit({tools:true, providerI
   workspace: workspaceSchema, profile: profileSnapshotSchema.omit({ stateDirectory: true }), providerLabel: z.string().min(1).max(120),
   /** Present only when this Session was created by an explicit context handoff; never a native-session identity. */
   linkedFrom: z.object({ sessionId: id }).strict().optional(),
+  /** The source and settled turn whose history was copied into this Session. */
+  forkedFrom: z.object({ sessionId: id, turnId: id, contextTruncated: z.literal(true).optional() }).strict().optional(),
 }).strict();
 export const sessionEntrySchema = z.object({
   session: sessionSchema, execution: z.union([z.object({ state: z.literal('not-started') }).strict(),publicRunSchema]),
   environment: z.object({ status: z.enum(['open', 'unavailable']), directory: workspaceDirectoryStatusSchema }).strict(),
-  nativeHistory: z.object({ restorable: z.literal(false), reason: z.enum(['never-started','native-recovery-not-implemented','check-required','load-unsupported','runtime-unavailable','execution-active']) }).strict(),
   currentTurn:turnSchema.optional(), dispatchPaused:z.boolean(),
+  /** Continuing a paused queue on the current Run needs consent for a different native context. */
+  queueRequiresNewContext: z.literal(true).optional(),
   /** Explicit handoff successors of this Session, newest first; source relationships stay inspectable. */
   linkedTo: z.array(z.object({ sessionId: id }).strict()).max(10),
 }).strict();
@@ -75,14 +79,46 @@ export const sessionEnvironmentsSchema=z.object({environments:z.array(z.object({
 export const sessionsProjectionSchema = z.object({ sessions: z.array(sessionEntrySchema.omit({ environment: true })) }).strict();
 export type SessionsProjection = z.infer<typeof sessionsProjectionSchema>;
 export type SessionEntry = z.infer<typeof sessionEntrySchema>;
+export function isSessionWorking({ session, execution, currentTurn }: Pick<SessionEntry, 'session' | 'execution' | 'currentTurn'>): boolean {
+  return session.status === 'open' && (execution.state === 'starting' || execution.state === 'stopping'
+    || (execution.state === 'ready' && currentTurn !== undefined && isTurnRunning(currentTurn)));
+}
 export const sessionsOverviewSchema = z.object({ sessions: z.array(sessionEntrySchema) }).strict();
-/** One Agent type's kept record: what its latest ready Run negotiated, under the adapter version that Run detected. */
-export const agentOptionRecordSchema = z.object({ providerId: profileSnapshotSchema.shape.providerId, adapterVersion: z.string().min(1).max(100), negotiated: negotiatedInputSchema }).strict();
+const modelReasoningObservationSchema = z.object({
+  modelId: z.string().min(1).max(200),
+  profileId: id,
+  profileRevision: profileSnapshotSchema.shape.revision,
+  /** Automatic connections can resolve to different providers in different Workspaces. */
+  workspaceId: id.optional(),
+  /** Null means the Agent advertised this model without a thinking level. */
+  thought: configOptionSchema.refine(option => option.type === 'select' && option.category === 'thought_level').nullable(),
+}).strict();
+/** What an Agent's latest ready Run negotiated, plus thinking levels previously observed for its models. */
+export const agentOptionRecordSchema = z.object({
+  providerId: profileSnapshotSchema.shape.providerId,
+  adapterVersion: z.string().min(1).max(100),
+  negotiated: negotiatedInputSchema,
+  modelReasoning: z.array(modelReasoningObservationSchema).max(16).optional(),
+}).strict();
 /** The input each registered Agent type last negotiated (`sessions.agentOptions`): what the new-Session surface offers before it has a Run to ask. The Sessions owner records it when a Run becomes ready and on each later update; it is a preview, since the first Run of a Session applies a choice only among what it then advertises itself. */
 export const agentOptionsSchema = z.object({ options: z.array(agentOptionRecordSchema) }).strict();
 export type AgentOptionRecord = z.infer<typeof agentOptionRecordSchema>;
 export type AgentOptions = z.infer<typeof agentOptionsSchema>;
 export const archiveSessionSchema = z.object({ id }).strict();
+/** The automatic archival rule the Sessions owner keeps per identity: a Session that has gone this
+ * many days without activity is archived on the next check, unless it is pinned or busy.
+ * `inactiveDays` 0 turns automatic archival off. */
+export const sessionArchivePolicySchema = z.object({
+  inactiveDays: z.number().int().min(0).max(3650),
+  /** When a check last archived a Session; null until the first time. */
+  lastAutoArchiveAt: z.iso.datetime().nullable(),
+}).strict();
+export const setArchivePolicySchema = sessionArchivePolicySchema.pick({ inactiveDays: true }).strict();
+export type SessionArchivePolicy = z.infer<typeof sessionArchivePolicySchema>;
+export const forkSessionSchema = createSessionBaseSchema.pick({ name: true, profileId: true, providerId: true }).extend({
+  sourceSessionId: id,
+  sourceTurnId: id.optional(),
+}).strict().refine(value => value.profileId === undefined || value.providerId === undefined, 'Choose only one of profileId or providerId');
 /** Session browser presentation commands. Name rules match sessions.create. */
 export const renameSessionSchema = z.object({ id, name: z.string().trim().min(1).max(120) }).strict();
 export const setPinSchema = z.object({ id, pinned: z.boolean() }).strict();
@@ -93,9 +129,16 @@ export type SessionsOverview = z.infer<typeof sessionsOverviewSchema>;
 /** Trusted server service. Browser reads always apply authenticated principal scope. */
 export const completedReplyFactSchema = z.object({ principal:z.string(), activityId:z.uuid(), sessionId:z.uuid(), turnId:z.uuid(), workspaceId:z.uuid(), sessionName:z.string().max(120).optional(), source:z.literal('live-completion') }).strict();
 export type CompletedReplyFact = z.infer<typeof completedReplyFactSchema>;
+/** An archived Session clears unread replies through its last live completion. */
+export const archivedSessionRepliesFactSchema = z.object({ principal: z.string(), sessionId: id, throughActivityId: id }).strict();
+export type ArchivedSessionRepliesFact = z.infer<typeof archivedSessionRepliesFactSchema>;
+export const deletedSessionFactSchema = z.object({ principal: z.string(), sessionId: id }).strict();
+export type DeletedSessionFact = z.infer<typeof deletedSessionFactSchema>;
 export interface SessionsService {
-  /** Only live completion creates this fact. Native history replay must never append it. */
+  /** Only live completion creates this fact; carried history is never a completion. */
   readonly replyFacts: FactSource<CompletedReplyFact>;
+  readonly archivedReplyFacts?: FactSource<ArchivedSessionRepliesFact>;
+  readonly deletedSessionFacts?: FactSource<DeletedSessionFact>;
   /** Validates explicit user association, including archived history; never claims authorship. */
   requireSource(principal:string, source:{sessionId:string;turnId:string}, transaction?:SyncTransaction):{sessionId:string;turnId:string;workspaceId:string};
   getSession(id: string, transaction?: SyncTransaction): Session | undefined;
@@ -142,3 +185,6 @@ export const handoffQuerySchema=z.object({sessionId:id}).strict();
 export const handoffPageSchema=z.object({handoff:handoffRecordSchema.nullable()}).strict();
 export const createLinkedSessionSchema=z.object({sourceSessionId:id,name:z.string().trim().min(1).max(120),workspaceId:id,profileId:id,carry:handoffCarrySchema.default({files:[],artifactVersions:[]})}).strict();
 export const sendHandoffSchema=z.object({sessionId:id}).strict();
+/** Starts the Session's next Run. When an earlier Run left a native session, the Run continues it
+ * when the Agent can load it and otherwise opens a fresh native context; the caller chooses nothing. */
+export const startRunSchema=z.object({sessionId:id}).strict();

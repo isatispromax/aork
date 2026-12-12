@@ -1,1 +1,1 @@
-{"name":"@aork/plugin-sessions","version":"0.1.0","private":true,"type":"module","dependencies":{"@aork/sdk":"workspace:*","@aork/contracts":"workspace:*","react":"19.2.4","zod":"4.6.7","drizzle-orm":"0.45.4","dompurify":"3.5.0","highlight.js":"11.12.0","marked":"18.3.0"}}
+{"name":"@aork/plugin-sessions","version":"0.1.0","private":true,"type":"module","dependencies":{"@aork/sdk":"workspace:*","@aork/contracts":"workspace:*","@aork/ui":"workspace:*","react":"19.2.4","zod":"4.6.7","drizzle-orm":"0.45.4","dompurify":"3.5.0","highlight.js":"11.12.0","marked":"18.3.0"}}

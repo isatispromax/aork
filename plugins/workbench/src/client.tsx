@@ -3,33 +3,18 @@ import {createPortal}from'react-dom';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent, ReactNode } from 'react';
 import type { ClientPluginContext, UiExtension, UiRuntime, ViewProps } from '@aork/sdk/client';
 import { AGENT_SETTINGS_SECTIONS } from '@aork/sdk/client';
-import { defaultPreferences, defaultSettingsNav, preferencesSchema, readPreferences, unreadPageSchema, WORKBENCH_INSPECTOR, WORKBENCH_INSPECTOR_TABS, type WorkbenchPreferences, type SettingsNavPreferences, type UnreadPage, type ReadTrackerContext, type WorkbenchLayoutContext, type InspectorTabContext } from '@aork/contracts/workbench';
+import { conversationDisplaySchema, defaultConversationDisplay, defaultPreferences, defaultSettingsNav, preferencesSchema, readPreferences, WORKBENCH_INSPECTOR, WORKBENCH_INSPECTOR_TABS, WORKBENCH_OPEN_INSPECTOR, WORKBENCH_REOPEN_REPLY, type ConversationDisplayMode, type WorkbenchPreferences, type SettingsNavPreferences, type ReadTrackerContext, type WorkbenchLayoutContext, type InspectorTabContext, type OpenInspectorRequest } from '@aork/contracts/workbench';
 import { pendingIndexSchema, type PendingIndex } from '@aork/contracts/interaction';
 import { SESSION_CREATE, sessionReferencesSchema } from '@aork/contracts/session';
 import { readWorkbenchSelection, withWorkbenchSelection } from '@aork/contracts/workspace';
-import { DockGlyph, DockIconButton, DockSurface, dockedPanes, emptyLayout, findTab, findTabByContent, findTabByKind, paneHasKind, useDockController, validateLayout } from '@aork/dock';
+import { DockGlyph, DockIconButton, DockSurface, TAB_CONTENT_LIMIT, dockedPanes, emptyLayout, findTab, findTabByContent, findTabByKind, paneHasKind, useDockController, validateLayout } from '@aork/dock';
 import type { DockController, DockOp, DockSettle, DockTabDescriptor, LayoutState, PaneId, TabId, TabRecord } from '@aork/dock';
 import styles from './workbench.module.css';
 import {observeReadableContent,type ReadableContentObserver}from'./read-visibility.js';
 import { movedSettingsOrder, orderSettingsEntries, shiftedSettingsOrder } from './settings-nav.js';
+import { MarkAllRepliesRead, NotificationCenter, useUnreadReplies } from './notification-center.js';
+import { useSaved } from './saved-snapshot.js';
 function useHash() { const [value, setValue] = useState(() => location.hash); useEffect(() => { const changed = () => setValue(location.hash); addEventListener('hashchange', changed); return () => removeEventListener('hashchange', changed); }, []); return value; }
-function useSaved<T>(runtime: UiRuntime, name: string, parse: (value: unknown) => T, parameters: Record<string, string> = {}) {
-    const [state, setState] = useState<{ key: string; value: T | undefined; error: string }>();
-    const key = JSON.stringify([name, parameters]);
-    useEffect(() => {
-        let live = true;
-        const stop = runtime.observeSnapshot<unknown>(name, JSON.parse(key)[1], {
-            next(data) {
-                if (live) setState({ key, value: parse(data), error: '' });
-            },
-            error(failure) {
-                if (live) setState(previous => ({ key, value: previous?.key === key ? previous.value : undefined, error: failure.message }));
-            },
-        }, { owners: [name.split('.')[0]!] });
-        return () => { live = false; void stop(); };
-    }, [runtime, name, key, parse]);
-    return state?.key === key ? state : { value: undefined, error: '' };
-}
 function go(page: string) {
     const selection = withWorkbenchSelection(location.hash, {
         sessionId: null,
@@ -203,6 +188,7 @@ function PanelRightGlyph() {
 function Layout({ runtime }: ViewProps) {
     const saved = useSaved(runtime, 'workbench.preferences', readPreferences);
     const [preferences, setPreferences] = useState(defaultPreferences);
+    const [preferencesReady, setPreferencesReady] = useState(false);
     const [error, setError] = useState('');
     const viewportWidth = useViewportWidth();
     const narrow = viewportWidth < 800;
@@ -215,8 +201,11 @@ function Layout({ runtime }: ViewProps) {
     const inspector = useRef<HTMLElement>(null);
     const hash = useHash();
     const selection = readWorkbenchSelection(hash);
-    useEffect(() => { if (saved.value)
-        setPreferences(saved.value); }, [saved.value]);
+    useEffect(() => {
+        if (!saved.value) return;
+        setPreferences(saved.value);
+        setPreferencesReady(true);
+    }, [saved.value]);
     function save(update: Partial<WorkbenchPreferences>) { if (narrow && 'sidebarOpen' in update || inspectorOverlay && 'inspectorOpen' in update) {
         setMobileSurface(update.sidebarOpen ? 'sidebar' : update.inspectorOpen ? 'inspector' : null);
         update = { ...update };
@@ -236,7 +225,7 @@ function Layout({ runtime }: ViewProps) {
         {!inspectorOverlay && <span className={styles.wideSeat}><DockIconButton label="切换右侧栏宽度" pressed={preferences.inspectorWide} onClick={() => { setResizedWidth(undefined); save({ inspectorWide: !preferences.inspectorWide }); }}><ResizeHorizontalGlyph /></DockIconButton></span>}
         <DockIconButton label="关闭右侧栏" onClick={() => save({ inspectorOpen: false })}><PanelRightGlyph /></DockIconButton>
     </>;
-    const context: LayoutContext = { preferences: effective, save, narrow, inspectorOverlay, inspectorChrome };
+    const context: LayoutContext = { preferences: effective, preferencesReady, save, narrow, inspectorOverlay, inspectorChrome };
     useEffect(() => { if(runtime.bootstrap.ui.providers['aork.ui.theme@1']!=='workbench:theme')return;const media = matchMedia('(prefers-color-scheme:dark)'); const apply = () => { const selected = preferences.theme === 'system' ? (media.matches ? 'dark' : 'light') : preferences.theme; document.documentElement.dataset.aorkTheme = selected; document.documentElement.style.colorScheme = selected; for (const [token, value] of Object.entries(selected === 'dark' ? dark : light))
         document.documentElement.style.setProperty(token, value); }; apply(); media.addEventListener('change', apply); return () => media.removeEventListener('change', apply); }, [preferences.theme]);
     const sidebarVisible = effective.sidebarOpen;
@@ -349,14 +338,14 @@ function InspectorDock({ runtime, context, storageKey, sessionId, params }: { ru
     const [fullscreen, setFullscreen] = useState(initial.fullscreen);
     const [titles, setTitles] = useState<Record<string, string>>(() => initial.titles ?? {});
     const extensions = useMemo(() => runtime.listExtensions(WORKBENCH_INSPECTOR_TABS), [runtime]);
-    const known = useMemo(() => new Set([GUIDE_KIND, ...extensions.map(extension => extension.id)]), [extensions]);
+    const byKind = useMemo(() => new Map(extensions.map(extension => [extension.id, extension])), [extensions]);
     const several = useMemo(() => new Set(extensions.filter(extension => extension.multiple).map(extension => extension.id)), [extensions]);
-    // A docked region never stays empty. What an emptied one returns to follows dsh: the one
-    // installed type opens itself, while no type or several open the start page.
-    const only = extensions.length === 1 ? extensions[0] : undefined;
+    // Trigger-only panels still accept links and restore saved tabs, but need an explicit target.
+    const guideEntries = useMemo(() => extensions.filter(extension => !extension.triggerOnly), [extensions]);
+    const only = guideEntries.length === 1 ? guideEntries[0] : undefined;
     // An instance of a multi-instance type needs an identity of its own; a seeded one keeps the
     // identity it was first given for as long as this region is mounted.
-    const seedContent = useMemo(() => only && several.has(only.id) ? crypto.randomUUID() : undefined, [only, several]);
+    const seedContent = useMemo(() => only && several.has(only.id) ? only.defaultContent ?? crypto.randomUUID() : undefined, [only, several]);
     const settle = useCallback<DockSettle>(state => state.rootId ? undefined : [{ type: 'open-tab', kind: only?.id ?? GUIDE_KIND, ...(seedContent === undefined ? {} : { content: seedContent }) }], [only, seedContent]);
     const controller = useDockController(initial.layout, { settle });
     // A tab's signal is aborted before its record is removed, on every route a removal can take,
@@ -382,11 +371,16 @@ function InspectorDock({ runtime, context, storageKey, sessionId, params }: { ru
     // The pane to glow once: a reveal of a tab that was already on screen changes nothing visible by itself.
     const [flash, setFlash] = useState<{ paneId: PaneId; serial: number }>();
     const root = useRef<HTMLDivElement>(null);
-    // A saved layout may name panel types that are no longer installed.
+    // A trigger-only panel may have had a manual landing page in an older layout.
+    // Drop that page along with uninstalled types, including tabs whose bodies never mount.
     useEffect(() => {
-        const stale = Object.values(state.tabs).filter(tab => !known.has(tab.kind));
+        const stale = Object.values(state.tabs).filter(tab => {
+            if (tab.kind === GUIDE_KIND) return false;
+            const extension = byKind.get(tab.kind);
+            return !extension || (extension.triggerOnly && extension.defaultContent !== undefined && tab.content === extension.defaultContent);
+        });
         if (stale.length) dock.apply(stale.map(tab => ({ type: 'close-tab' as const, tabId: tab.id })));
-    }, [dock, known, state.tabs]);
+    }, [dock, byKind, state.tabs]);
     /** Opens panel types, each into `paneId`, else the first docked pane. A type that holds a
      * single instance is focused where it already shows instead of opened twice. A type that
      * holds several is focused when this content already shows, and opened as a new instance
@@ -403,15 +397,15 @@ function InspectorDock({ runtime, context, storageKey, sessionId, params }: { ru
         const revealed: PaneId[] = [];
         kinds.forEach((kind, offset) => {
             const instances = several.has(kind);
-            const showing = instances ? (options.content === undefined ? undefined : findTabByContent(current, kind, options.content)) : findTabByKind(current, kind);
+            const content = options.content ?? byKind.get(kind)?.defaultContent;
+            const showing = instances ? (content === undefined ? undefined : findTabByContent(current, kind, content)) : findTabByKind(current, kind);
             if (showing) {
                 ops.push({ type: 'activate-tab', paneId: showing.pane.id, tabId: showing.tab.id });
                 // Already this pane's selected tab: the reveal switches nothing, so the pane will say so with a glow.
                 if (showing.pane.active === showing.tab.id) revealed.push(showing.pane.id);
             } else {
                 opened++;
-                const content = instances ? options.content ?? crypto.randomUUID() : undefined;
-                ops.push({ type: 'open-tab', kind, ...(pane ? { paneId: pane.id } : {}), ...(replaced === undefined ? {} : { index: replaced + offset }), ...(content === undefined ? {} : { content }) });
+                ops.push({ type: 'open-tab', kind, ...(pane ? { paneId: pane.id } : {}), ...(replaced === undefined ? {} : { index: replaced + offset }), ...(instances ? { content: content ?? crypto.randomUUID() } : {}) });
             }
         });
         // A tab lending its place gives it up only to content that was not open before: what was
@@ -422,7 +416,7 @@ function InspectorDock({ runtime, context, storageKey, sessionId, params }: { ru
         if (lending && (opened > 0 || lending.kind === GUIDE_KIND && !soleDockedTab(current, lending.id))) ops.push({ type: 'close-tab', tabId: lending.id });
         dock.apply(ops);
         if (revealed.length) setFlash(previous => ({ paneId: revealed.at(-1)!, serial: (previous?.serial ?? 0) + 1 }));
-    }, [dock, several]);
+    }, [dock, byKind, several]);
     // The start page showing as the region's only tab is its floor: closing that is what the
     // region's own close control is for.
     const lone = panes.length === 1 && panes[0]!.tabs.length === 1 && state.tabs[panes[0]!.tabs[0]!]?.kind === GUIDE_KIND;
@@ -453,6 +447,22 @@ function InspectorDock({ runtime, context, storageKey, sessionId, params }: { ru
         }
         for (const [index, item] of missing.entries()) open([item.kind], { ...(index === 0 && start !== undefined ? { replaceTabId: start } : {}), ...(item.instances ? { content: item.content } : {}) });
     }, [dock, open, triggerKey]);
+    useEffect(() => {
+        const reveal = (event: Event) => {
+            const request = (event as CustomEvent<OpenInspectorRequest>).detail;
+            if (!sessionId || event.defaultPrevented || typeof request?.trigger !== 'string'
+                || typeof request.content !== 'string' || request.content.length === 0 || request.content.length > TAB_CONTENT_LIMIT) return;
+            const kinds = extensions.filter(extension => extension.opensWith === request.trigger).map(extension => extension.id);
+            if (!kinds.length) return;
+            const first = dockedPanes(dock.state)[0];
+            const start = first?.tabs.length === 1 && dock.state.tabs[first.tabs[0]!]?.kind === GUIDE_KIND ? first.tabs[0] : undefined;
+            open(kinds, { content: request.content, ...(start === undefined ? {} : { replaceTabId: start }) });
+            if (layout && !layout.preferences.inspectorOpen) layout.save({ inspectorOpen: true });
+            event.preventDefault();
+        };
+        addEventListener(WORKBENCH_OPEN_INSPECTOR, reveal);
+        return () => removeEventListener(WORKBENCH_OPEN_INSPECTOR, reveal);
+    }, [dock, extensions, layout, open, sessionId]);
     /** Splits are always side by side and never exceed two panes. The new pane opens on the
      * start page; a tab dropped on the edge takes it instead, and the pane that tab leaves empty
      * returns to the start page. */
@@ -519,7 +529,7 @@ function InspectorDock({ runtime, context, storageKey, sessionId, params }: { ru
         renderBody={(descriptor, record, options) => {
             const paneId = findTab(state, record.id)?.pane.id;
             return descriptor.kind === GUIDE_KIND
-                ? <GuideBody runtime={runtime} extensions={extensions} pick={kind => open([kind], { replaceTabId: record.id, ...(paneId !== undefined ? { paneId } : {}) })} />
+                ? <GuideBody runtime={runtime} extensions={guideEntries} pick={kind => open([kind], { replaceTabId: record.id, ...(paneId !== undefined ? { paneId } : {}) })} />
                 : runtime.renderExtension(WORKBENCH_INSPECTOR_TABS, descriptor.kind, bodyContext(record, options.floating));
         }} />;
     // The glow a reveal asks for: marked on the pane for one animation. A pane that is not on
@@ -540,7 +550,7 @@ function InspectorDock({ runtime, context, storageKey, sessionId, params }: { ru
     // tree: a body keeps its state, and nothing remounts.
     return <div ref={root} className={fullscreen ? styles.dockFullscreen : styles.dockInline} data-inspector-dock data-inspector-fullscreen={fullscreen ? '' : undefined}>{surface}</div>;
 }
-/** The start page: a muted compass over one capsule per installed panel type, centred in the pane
+/** The start page: a muted compass over one capsule per manually available panel type, centred in the pane
  * and scrolling from the top when taller than it. It carries no caption of its own; while four
  * capsules or fewer are listed, each shows its one-line description. */
 function GuideBody({ runtime, extensions, pick }: { runtime: UiRuntime; extensions: readonly UiExtension[]; pick(kind: string): void }) {
@@ -556,7 +566,7 @@ function GuideBody({ runtime, extensions, pick }: { runtime: UiRuntime; extensio
                 </span>
             </button>)}
         </div>
-        {!extensions.length && <p className={styles.guideEmpty}>当前没有插件提供右侧栏面板。</p>}
+        {!extensions.length && <p className={styles.guideEmpty}>当前没有可手动打开的面板。</p>}
     </div>;
 }
 function Brand() {
@@ -605,10 +615,10 @@ function NewSession({ context }: ViewProps) {
         location.hash = withWorkbenchSelection(location.hash, { creatingSession: true });
     }}><span aria-hidden="true">＋</span> 新建会话</button>;
 }
-function Main({ runtime }: ViewProps) { const hash = useHash(); const page = new URLSearchParams(hash.slice(1)).get('page'); return page === 'pending' ? runtime.renderView('aork.workbench.pending@1') : page === 'unread' ? runtime.renderView('aork.workbench.unread@1') : runtime.renderView('aork.workbench.home@1'); }
-function Home({ runtime }: ViewProps) { return <>{runtime.renderView('aork.workspace.page@1')}</>; }
+function Main({ runtime, context }: ViewProps) { const hash = useHash(); const page = new URLSearchParams(hash.slice(1)).get('page'); return page === 'pending' ? runtime.renderView('aork.workbench.pending@1') : page === 'unread' ? runtime.renderView('aork.workbench.unread@1') : runtime.renderView('aork.workbench.home@1', context); }
+function Home({ runtime, context }: ViewProps) { return <>{runtime.renderView('aork.workspace.page@1', context)}</>; }
 function PendingLink({ runtime }: ViewProps) { const pending = useSaved(runtime, 'interactions.pendingIndex', pendingIndexSchema.parse); return <button aria-label={`待处理 · ${pending.value?.count ?? '…'}`} onClick={() => go('pending')}>{runtime.icon('pending')} 待处理 · {pending.value?.count ?? '…'}</button>; }
-function UnreadIndicator({runtime}:ViewProps){const unread=useSaved(runtime,'workbench.unread',unreadPageSchema.parse);return <button onClick={()=>go('unread')}>未读 · {unread.value?.count??'…'}</button>;}
+function NotificationEntry({ runtime }: ViewProps) { return <NotificationCenter runtime={runtime} />; }
 function Notifications({runtime,context}:ViewProps){return <div className={styles.notifications} aria-label="通知">{runtime.renderExtensions('aork.workbench.notification-sources@1',context)}</div>;}
 function Menu({ runtime, context }: ViewProps) {
     const details = useRef<HTMLDetailsElement>(null);
@@ -661,16 +671,33 @@ const SETTINGS_SORTS: readonly SettingsNavPreferences['sort'][] = ['default', 'n
 /** Other plugins ask for the settings layer through the shared selection contract: a `settings`
  * key on the address holding a section key (built-in 外观 is `appearance`, an extension section
  * its qualified ID). Present opens the layer on that section; closing clears a leftover key. */
+/** An address that names neither a Workspace nor a Session: the new-Session surface. */
+const NO_ENTITY = JSON.stringify([null, null]);
 function Settings({ runtime, context }: ViewProps) {
-    const requested = readWorkbenchSelection(useHash()).settings;
+    const selection = readWorkbenchSelection(useHash());
+    const requested = selection.settings;
     const [open, setOpen] = useState(false);
+    // Which Workspace or Session the layer was opened over, and none once it is closed.
+    const openedOver = useRef<string | undefined>(undefined);
     useEffect(() => { if (requested !== null) setOpen(true); }, [requested]);
+    /** Closing clears a leftover address key so a refresh does not reopen the layer. */
+    const close = useCallback(() => {
+        if (readWorkbenchSelection(location.hash).settings !== null) location.hash = withWorkbenchSelection(location.hash, { settings: null });
+        setOpen(false);
+    }, []);
+    // A section that chooses another Workspace or Session — an archived Session's title — closes
+    // the layer to show that choice, through the address every other selection also goes through.
+    // Only a choice does: an address that names neither, such as the new-Session surface or its
+    // rewrite still in flight, is not one, and the layer stays open over it as it always has.
+    const entity = JSON.stringify([selection.workspaceId, selection.sessionId]);
+    useEffect(() => {
+        if (!open) { openedOver.current = undefined; return; }
+        if (openedOver.current === undefined) { openedOver.current = entity; return; }
+        if (entity !== openedOver.current && entity !== NO_ENTITY) close();
+    }, [open, entity, close]);
     return <>
         <button aria-haspopup="dialog" onClick={() => setOpen(true)}>设置</button>
-        {open && createPortal(<SettingsLayer key={requested ?? ''} runtime={runtime} context={context} initial={requested ?? undefined} close={() => {
-            if (readWorkbenchSelection(location.hash).settings !== null) location.hash = withWorkbenchSelection(location.hash, { settings: null });
-            setOpen(false);
-        }} />, document.body)}
+        {open && createPortal(<SettingsLayer key={requested ?? ''} runtime={runtime} context={context} initial={requested ?? undefined} close={close} />, document.body)}
     </>;
 }
 function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntime; context?: unknown; close(): void; initial?: string | undefined }) {
@@ -701,11 +728,25 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
     const ordered = orderSettingsEntries(entries, nav, recent);
     const needle = query.trim().toLowerCase();
     const searching = needle !== '';
-    const visible = needle ? ordered.filter(entry => entry.label.toLowerCase().includes(needle)) : ordered;
+    const hasCcSwitch = extensions.some(extension => extension.id === 'cc-switch:cc-switch');
+    const [ccSwitchAvailable, setCcSwitchAvailable] = useState<boolean>();
+    useEffect(() => {
+        if (!hasCcSwitch) return;
+        let active = true;
+        void runtime.query<{ state: string }>('cc-switch.status', { cache: 'reload' }).then(
+            status => { if (active) setCcSwitchAvailable(status.state !== 'unconfigured'); },
+            () => { if (active) setCcSwitchAvailable(false); },
+        );
+        return () => { active = false; };
+    }, [hasCcSwitch, runtime]);
+    const showLegacyProxy = !hasCcSwitch || ccSwitchAvailable === false;
+    const navigation = ordered.filter(entry => showLegacyProxy || entry.key !== 'agent-proxy:agent-proxy');
+    const visible = searching ? navigation.filter(entry => entry.label.toLowerCase().includes(needle)) : navigation;
     const agentSection = runtime.listExtensions(AGENT_SETTINGS_SECTIONS).find(extension => extension.id === active);
+    const agentSectionParent = agentSection?.id === 'agent-applications:applications' ? 'agent-proxy:agent-proxy' : 'agent-profiles:agents';
     const current = ordered.find(entry => entry.key === active)
-        ?? (agentSection && ordered.find(entry => entry.key === 'agent-profiles:agents'))
-        ?? visible[0] ?? ordered[0]!;
+        ?? (agentSection && ordered.find(entry => entry.key === agentSectionParent))
+        ?? visible[0] ?? navigation[0]!;
     const groups: { title: string; items: SettingsEntry[] }[] = [
         { title: '基础', items: visible.filter(entry => !entry.extensionId) },
         { title: '扩展', items: visible.filter(entry => entry.extensionId) },
@@ -737,9 +778,12 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
      * their own group: 基础 stays ahead of 扩展 in every order. */
     function commitMove(key: string, order: string[] | undefined) {
         if (!order) return;
-        layout?.save({ settingsNav: { sort: 'custom', order } });
+        const movedKeys = new Set(order);
+        let position = 0;
+        const fullOrder = ordered.map(entry => movedKeys.has(entry.key) ? order[position++]! : entry.key);
+        layout?.save({ settingsNav: { sort: 'custom', order: fullOrder } });
         // A drag has nothing to see for a screen reader: it is told where the entry landed.
-        const shown = orderSettingsEntries(entries, { sort: 'custom', order }, []);
+        const shown = orderSettingsEntries(navigation, { sort: 'custom', order }, []);
         const moved = shown.find(entry => entry.key === key);
         if (!moved) return;
         const group = shown.filter(entry => Boolean(entry.extensionId) === Boolean(moved.extensionId));
@@ -784,7 +828,7 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
         const dragged = dragging;
         setDragging(undefined);
         if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-        if (dragged) commitMove(dragged.key, movedSettingsOrder(ordered, dragged.key, dropAt(event.clientX, event.clientY, dragged.key)));
+        if (dragged) commitMove(dragged.key, movedSettingsOrder(navigation, dragged.key, dropAt(event.clientX, event.clientY, dragged.key)));
         // The click that ends the press arrives after pointerup: it is swallowed once, then clicks select again.
         setTimeout(() => { suppressClick.current = false; }, 0);
     }
@@ -796,7 +840,7 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
     }
     function itemKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, key: string) {
         if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
-        const order = shiftedSettingsOrder(ordered, key, event.key === 'ArrowUp' ? -1 : 1);
+        const order = shiftedSettingsOrder(navigation, key, event.key === 'ArrowUp' ? -1 : 1);
         if (!order) return;
         event.preventDefault();
         commitMove(key, order);
@@ -819,7 +863,13 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
                             className={dragging?.key === entry.key ? `${styles.settingsNavItem} ${styles.settingsNavItemDragging}` : styles.settingsNavItem}
                             aria-label={entry.label} title={entry.label} aria-current={current?.key === entry.key ? 'page' : undefined}
                             aria-describedby={movable ? reorderHint : undefined}
-                            onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } setActive(entry.key); }}
+                            onClick={() => {
+                                if (suppressClick.current) { suppressClick.current = false; return; }
+                                setActive(entry.key);
+                                if (readWorkbenchSelection(location.hash).settings !== null) {
+                                    location.hash = withWorkbenchSelection(location.hash, { settings: entry.key });
+                                }
+                            }}
                             onKeyDown={movable ? event => itemKeyDown(event, entry.key) : undefined}
                             onPointerDown={movable ? event => itemPointerDown(event, entry.key) : undefined}
                             onPointerMove={itemPointerMove} onPointerUp={itemPointerUp} onPointerCancel={itemPointerCancel} onLostPointerCapture={() => setDragging(undefined)}>
@@ -902,6 +952,9 @@ function ThemeGlyph({ kind }: { kind: 'system' | 'light' | 'dark' }) {
     }
     return <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" {...stroke}><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" /></svg>;
 }
+const conversationDisplayLabels: Record<ConversationDisplayMode, string> = {
+    compact: '简洁', standard: '标准', detailed: '详细', verbose: '完全展开',
+};
 function AppearanceSection({ layout }: { layout: LayoutContext | undefined }) {
     const theme = layout?.preferences.theme ?? 'system';
     return <div className={styles.settingsCard}>
@@ -925,7 +978,26 @@ function AppearanceSection({ layout }: { layout: LayoutContext | undefined }) {
                 <button type="button" role="radio" aria-checked={layout?.preferences.sidebarOpen === false} onClick={() => layout?.save({ sidebarOpen: false })}>收起</button>
             </div>
         </div>
+        <label className={styles.settingsRow}>
+            <span className={styles.settingsRowText}><strong>工作步骤展示</strong></span>
+            <select className={styles.settingsSelect} value={layout?.preferences.conversationDisplay ?? defaultConversationDisplay}
+                disabled={!layout || layout.preferencesReady === false} onChange={event => {
+                    const selected = conversationDisplaySchema.safeParse(event.currentTarget.value);
+                    if (selected.success) layout?.save({ conversationDisplay: selected.data });
+                }}>
+                {conversationDisplaySchema.options.map(value => <option key={value} value={value}>{conversationDisplayLabels[value]}</option>)}
+            </select>
+        </label>
     </div>;
+}
+function openOverviewItem({ workspaceId, sessionId }: { workspaceId: string; sessionId: string }, target: 'input' | 'interaction' | 'reply', id: string) {
+    const previous = readWorkbenchSelection(location.hash);
+    const values = new URLSearchParams(withWorkbenchSelection(location.hash, { workspaceId, sessionId, creatingSession: false }));
+    values.set(target, id);
+    location.hash = values.toString();
+    if (target === 'reply' && previous.replyId === id && previous.sessionId === sessionId && previous.workspaceId === workspaceId) {
+        dispatchEvent(new CustomEvent(WORKBENCH_REOPEN_REPLY, { detail: id }));
+    }
 }
 function Pending({ runtime }: ViewProps) {
     const [after, setAfter] = useState('');
@@ -935,33 +1007,44 @@ function Pending({ runtime }: ViewProps) {
     function open(item: PendingIndex['items'][number]) {
         const session = sessions.value?.sessions.find(entry => entry.id === item.sessionId);
         if (!session) return;
-        const values = new URLSearchParams(withWorkbenchSelection(location.hash, { workspaceId: session.workspaceId, sessionId: session.id, creatingSession: false }));
-        values.set(item.kind === 'form' ? 'input' : 'interaction', item.id);
-        location.hash = values.toString();
+        openOverviewItem({ workspaceId: session.workspaceId, sessionId: session.id }, item.kind === 'form' ? 'input' : 'interaction', item.id);
     }
     return <section className={styles.overview} aria-label="待处理请求列表"><h1>待处理请求</h1><p>{pending.value?.count ?? '…'} 个有效请求</p>{(pending.error || sessions.error) && <p role="alert">{pending.error || sessions.error}</p>}{pending.value?.items.map(item => <article key={item.id}><strong>{item.title}</strong><span>{item.kind === 'form' ? '补充信息' : '权限选择'} · {sessions.value?.sessions.find(entry => entry.id === item.sessionId)?.name ?? '未命名会话'}{sessions.value?.sessions.find(entry => entry.id === item.sessionId)?.nameTruncated&&<small>（名称已缩略）</small>}</span><button disabled={!sessions.value?.sessions.some(entry => entry.id === item.sessionId) || Boolean(pending.error)} aria-label={`打开请求：${item.title}`} onClick={() => open(item)}>打开请求</button></article>)}{pending.value?.count === 0 && <p>没有待处理请求。普通回复和问句不需要审批。</p>}<div>{after && <button onClick={() => setAfter('')}>返回第一页</button>}{pending.value?.next && <button onClick={() => setAfter(pending.value!.next!)}>下一页请求</button>}</div></section>;
 }
 function Unread({ runtime }: ViewProps) {
     const [after, setAfter] = useState('');
-    const unread = useSaved<UnreadPage>(runtime, 'workbench.unread', unreadPageSchema.parse, after ? { after } : {});
-    function open(item: UnreadPage['items'][number]) {
-        const values = new URLSearchParams(withWorkbenchSelection(location.hash, { workspaceId: item.workspaceId, sessionId: item.sessionId, creatingSession: false }));
-        values.set('reply', item.activityId);
-        location.hash = values.toString();
-    }
-    return <section className={styles.overview} aria-label="未读回复列表"><h1>未读回复</h1><p>{unread.value?.count ?? '…'} 条完成回复</p>{unread.error && <p role="alert">{unread.error}</p>}{unread.value?.items.map(item => <article key={item.activityId}><strong>{item.sessionName ?? '未命名会话'}</strong><button onClick={() => open(item)}>打开回复</button></article>)}{unread.value?.count === 0 && <p>没有未读回复。</p>}{after && <button onClick={() => setAfter('')}>返回第一页</button>}{unread.value?.next && <button onClick={() => setAfter(unread.value!.next!)}>下一页回复</button>}</section>;
+    const heading = useRef<HTMLHeadingElement>(null);
+    const unread = useUnreadReplies(runtime, after);
+    const newest = !after && unread.value?.items[0];
+    return <section className={styles.overview} aria-label="未读回复列表">
+        <h1 ref={heading} tabIndex={-1}>未读回复</h1>
+        <div className={styles.overviewSummary}>
+            <p>{unread.value?.count ?? '…'} 条完成回复</p>
+            {newest && <MarkAllRepliesRead runtime={runtime} throughActivityId={newest.activityId}
+                unavailable={Boolean(unread.error)} restoreFocus={() => heading.current?.focus()} />}
+        </div>
+        {unread.error && <p role="alert">{unread.error}</p>}
+        {unread.value?.items.map(item => <article key={item.activityId}>
+            <strong>{item.sessionName ?? '未命名会话'}</strong>
+            <button onClick={() => openOverviewItem(item, 'reply', item.activityId)}>打开回复</button>
+        </article>)}
+        {unread.value?.count === 0 && <p>没有未读回复。</p>}
+        {after && <button onClick={() => setAfter('')}>返回第一页</button>}
+        {unread.value?.next && <button onClick={() => setAfter(unread.value!.next!)}>下一页回复</button>}
+    </section>;
 }
 function ReadTracker({ runtime, context }: ViewProps) {
     const value = context as ReadTrackerContext | undefined;
     const sessionId = typeof value?.sessionId === 'string' ? value.sessionId : undefined;
     const activityId = typeof value?.activityId === 'string' ? value.activityId : undefined;
     const payloadKey = sessionId && activityId ? JSON.stringify([sessionId, activityId]) : undefined;
+    const enabled = value?.enabled !== false;
     const node = useRef<HTMLDivElement>(null);
     const generation = useRef(0);
     const [failure, setFailure] = useState<{ key: string; message: string }>();
     useLayoutEffect(() => {
         const currentGeneration = ++generation.current;
-        if (!payloadKey) return;
+        if (!enabled || !payloadKey) return;
         // Public slots may update context without remounting. Capture immutable
         // IDs and bind command identity/in-flight state to this exact payload.
         const payload = { sessionId: sessionId!, activityIds: [activityId!] };
@@ -998,10 +1081,10 @@ function ReadTracker({ runtime, context }: ViewProps) {
         // Layout-effect cleanup fences old attempts at the same commit which
         // exposes a new public context, before observer/network callbacks run.
         return () => { live = false; ++generation.current; visibility?.dispose(); clearRetry(); };
-    }, [runtime, payloadKey, sessionId, activityId]);
+    }, [runtime, payloadKey, sessionId, activityId, enabled]);
     if (!payloadKey) return <p role="alert">READ_TRACKER_CONTEXT_INVALID</p>;
-    return <div ref={node} id={`reply-${activityId}`}>{value!.content}{failure?.key === payloadKey && <small role="status">{failure.message}</small>}</div>;
+    return <div ref={node} id={enabled ? `reply-${activityId}` : undefined}>{value!.content}{enabled && failure?.key === payloadKey && <small role="status">{failure.message}</small>}</div>;
 }
 
 export function activate(context: ClientPluginContext) { for (const [id, view] of Object.entries({ layout: Layout, sidebar: Sidebar, header: Header, main: Main, inspector: Inspector, home: Home, settings: Settings, menu: Menu, notifications: Notifications, pending: Pending, unread: Unread, 'read-tracker': ReadTracker }))
-    context.registerView(id, view); context.registerExtension('pending-link', PendingLink);context.registerExtension('new-session',NewSession);context.registerExtension('menu-pending',()=> <button role="menuitem" onClick={()=>go('pending')}>待处理请求</button>);context.registerExtension('menu-unread',()=> <button role="menuitem" onClick={()=>go('unread')}>未读回复</button>);context.registerExtension('unread-indicator',UnreadIndicator); context.registerTheme('theme', { version: 1, tokens: { ...light, '--aork-font': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif' } }); context.registerIcons('icons', { version: 1, icons: { workspace: '▣', settings: '⚙', diagnostics: 'ⓘ', pending: '◷', session: '◌', files: '▥', unread: '●', plugins: '⬡', terminal: '❯', browser: '◎', preview: '▤' } }); }
+    context.registerView(id, view); context.registerExtension('pending-link', PendingLink);context.registerExtension('new-session',NewSession);context.registerExtension('menu-pending',()=> <button role="menuitem" onClick={()=>go('pending')}>待处理请求</button>);context.registerExtension('menu-unread',()=> <button role="menuitem" onClick={()=>go('unread')}>未读回复</button>);context.registerExtension('unread-indicator',NotificationEntry); context.registerTheme('theme', { version: 1, tokens: { ...light, '--aork-font': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif' } }); context.registerIcons('icons', { version: 1, icons: { workspace: '▣', settings: '⚙', diagnostics: 'ⓘ', pending: '◷', session: '◌', files: '▥', unread: '●', plugins: '⬡', terminal: '❯', browser: '◎', preview: '▤' } }); }

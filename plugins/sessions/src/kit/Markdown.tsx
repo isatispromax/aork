@@ -1,8 +1,6 @@
-/** An Agent's reply as Markdown, in the look of deepseek-harness ui-primitives markdown (MIT):
- * `MarkdownText.module.css` for the prose, `CodeBlock.module.css` for the fenced block. marked parses,
- * DOMPurify sanitises, and only the sanitised result is set as HTML. Browser only — the sanitiser
- * needs a DOM: where it cannot run, nothing is rendered. */
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+/** Conversation Markdown. Marked parses the reply and DOMPurify sanitises the result before it
+ * enters the live DOM. The sanitiser needs a DOM: where it cannot run, nothing is rendered. */
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import type { Config } from 'dompurify';
@@ -27,6 +25,7 @@ import ini from 'highlight.js/lib/languages/ini';
 import plaintext from 'highlight.js/lib/languages/plaintext';
 import css from './markdown.module.css';
 import { cx } from './cx.js';
+import { createMarkdownRenderer } from './markdown-stream.js';
 
 // One grammar per language an Agent is likely to fence; any other fence stays plain. Registering a
 // grammar under its own name brings its aliases (ts, js, sh, md...); the rest are named here.
@@ -45,13 +44,9 @@ for (const [name, alias] of [
  * query or fragment on this page. */
 const SANITIZE: Config = {
   FORBID_TAGS: ['style', 'iframe', 'form', 'object', 'embed', 'link', 'meta', 'base', 'video', 'audio', 'button', 'textarea', 'select', 'option', 'optgroup', 'dialog', 'canvas', 'marquee'],
-  FORBID_ATTR: ['srcset'],
+  FORBID_ATTR: ['srcset', 'data-md-code', 'data-md-code-header', 'data-md-wrap', 'data-md-reveal'],
   ALLOWED_URI_REGEXP: /^(?:https?:|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
 };
-
-const COPY = '复制';
-const COPIED = '已复制';
-const COPY_FAILED = '复制失败';
 
 /** Whether a link target stays on the web: http(s) anywhere, or a path or fragment of this page. */
 function onWeb(target: string): boolean {
@@ -93,22 +88,22 @@ function tidy(root: Element): void {
   }
   for (const table of [...root.querySelectorAll('table')]) {
     const scroll = document.createElement('div');
-    // Few columns, or a table quoted: fill the column rather than sit narrow at the left.
-    const widest = Math.max(0, ...[...table.rows].map((row) => row.cells.length));
-    scroll.className = cx(css.tableScroll, (widest < 4 || table.closest('blockquote') !== null) && css.tableFill);
+    scroll.className = cx(css.tableScroll);
     table.replaceWith(scroll);
     scroll.append(table);
   }
 }
 
-/** Markdown as sanitised HTML, so callers can test what reaches the page without rendering. */
-export function renderMarkdown(text: string): string {
-  if (!DOMPurify.isSupported) return '';
+function parseMarkdown(text: string): Element | null {
+  if (!DOMPurify.isSupported) return null;
   const body = DOMPurify.sanitize(marked.parse(text, { async: false, gfm: true, breaks: false }), { ...SANITIZE, RETURN_DOM: true });
-  // The sanitiser answers null for markup it cannot parse.
-  if (body === null) return '';
-  tidy(body);
-  return body.innerHTML;
+  if (body !== null) tidy(body);
+  return body;
+}
+
+/** Markdown as sanitised HTML, without the interactive code cards. */
+export function renderMarkdown(text: string): string {
+  return parseMarkdown(text)?.innerHTML ?? '';
 }
 
 /** The text on the clipboard, if the page may write it. */
@@ -123,44 +118,92 @@ function textOf(element: HTMLElement): string {
   return ((element as { innerText?: string }).innerText ?? element.textContent ?? '').replace(/\n$/, '');
 }
 
-/** A copy button that confirms in place, then returns to rest. */
-function copyButton(source: HTMLElement): HTMLButtonElement {
+const codeControlPaths = {
+  copy: 'M6 4V3a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-1M3 5h6a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z',
+  copied: 'M3 8l3 3 7-7',
+  failed: 'M8 3v6m0 3h.01',
+  wrap: 'M2 4h12M2 8h9a3 3 0 0 1 0 6H8m2-2-2 2 2 2M2 12h3',
+};
+
+function codeControl(label: string, icon: keyof typeof codeControlPaths) {
+  const namespace = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(namespace, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(namespace, 'path');
+  path.setAttribute('d', codeControlPaths[icon]);
+  svg.append(path);
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = cx(css.codeCopy);
-  button.setAttribute('aria-label', '复制代码');
-  button.textContent = COPY;
+  button.className = cx(css.codeControl);
+  button.setAttribute('aria-label', label);
+  button.title = label;
+  button.append(svg);
+  return { button, path };
+}
+
+/** A copy button that confirms in place, then returns to rest. */
+function copyButton(): HTMLButtonElement {
+  const { button, path } = codeControl('复制代码', 'copy');
   let timer: number | undefined;
   button.addEventListener('click', () => {
+    const source = button.closest('[data-md-code]')?.querySelector('pre');
+    if (!source) return;
     void writeToClipboard(textOf(source)).then((copied) => {
-      button.textContent = copied ? COPIED : COPY_FAILED;
+      path.setAttribute('d', codeControlPaths[copied ? 'copied' : 'failed']);
+      path.setAttribute('data-state', copied ? 'copied' : 'failed');
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => { button.textContent = COPY; }, 1500);
+      timer = window.setTimeout(() => {
+        path.setAttribute('d', codeControlPaths.copy);
+        path.removeAttribute('data-state');
+      }, 1500);
     });
   });
   return button;
 }
 
-/** Every fenced block gets its card: what has a registered grammar is highlighted, and a bar with
- * the language and a copy button is set on top. Built with DOM APIs inside the HTML React owns:
- * React resets the container only when that HTML changes, and the effect runs again with it. */
-function enhanceCodeBlocks(root: HTMLElement): void {
+function wrapButton(): HTMLButtonElement {
+  const { button } = codeControl('自动换行', 'wrap');
+  button.setAttribute('data-md-wrap', '');
+  button.setAttribute('aria-pressed', 'false');
+  button.addEventListener('click', () => {
+    button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
+  });
+  return button;
+}
+
+type Highlights = Map<string, string>;
+const LIVE_HIGHLIGHT_LIMIT = 24_000;
+const LIVE_REVEAL_LIMIT = 2_000;
+
+/** Highlight each fence as it grows. Completed fences reuse their markup on later chunks. */
+function enhanceCodeBlocks(root: Element, previous: Highlights, streaming: boolean): Highlights {
+  const highlights: Highlights = new Map();
   for (const pre of [...root.querySelectorAll<HTMLElement>('pre')]) {
-    if (pre.parentElement?.hasAttribute('data-md-code')) continue;
     const first = pre.firstElementChild;
     const code = first instanceof HTMLElement && first.tagName === 'CODE' ? first : undefined;
     const language = [...(code?.classList ?? [])].find((name) => name.startsWith('language-'))?.slice('language-'.length);
     // Only pure text is highlighted: a fence's content never holds markup, so a block that does came
     // from raw HTML, and a grammar that throws leaves even a clean block plain.
     if (code !== undefined && language !== undefined && code.childElementCount === 0 && hljs.getLanguage(language) !== undefined) {
+      code.classList.add('hljs', `language-${language}`);
       try {
         // highlight() escapes every character of the source, so its markup is safe to set. It is
         // used over highlightElement() because that reads a block's language off its class with a
         // detector that stops at the first character outside words and dashes: `c++` and `c#`
         // would read as `c`, and the block would stay plain with a warning in the console.
-        const result = hljs.highlight(code.textContent ?? '', { language, ignoreIllegals: true });
-        code.innerHTML = result.value;
-        code.classList.add('hljs', `language-${language}`);
+        const source = code.textContent ?? '';
+        // Keep a growing, unusually long fence responsive. The live preview highlights the first
+        // complete lines within the limit and appends the remaining text; settle highlights it all.
+        const end = streaming && source.length > LIVE_HIGHLIGHT_LIMIT ? source.lastIndexOf('\n', LIVE_HIGHLIGHT_LIMIT) + 1 : source.length;
+        if (end > 0) {
+          const prefix = source.slice(0, end);
+          const key = `${language}\0${prefix}`;
+          const highlighted = highlights.get(key) ?? previous.get(key) ?? hljs.highlight(prefix, { language, ignoreIllegals: true }).value;
+          if (streaming) highlights.set(key, highlighted);
+          code.innerHTML = highlighted;
+          if (end < source.length) code.append(source.slice(end));
+        }
       } catch { /* plain */ }
     }
     const block = document.createElement('div');
@@ -171,60 +214,68 @@ function enhanceCodeBlocks(root: HTMLElement): void {
     bar.setAttribute('data-md-code-header', '');
     const label = document.createElement('span');
     label.className = cx(css.codeLanguage);
-    label.textContent = language ?? '';
-    bar.append(label, copyButton(code ?? pre));
+    label.textContent = language ?? 'text';
+    const controls = document.createElement('div');
+    controls.className = cx(css.codeControls);
+    controls.append(wrapButton(), copyButton());
+    bar.append(label, controls);
     pre.replaceWith(block);
     block.append(bar, pre);
   }
+  return highlights;
 }
 
 export interface MarkdownProps {
   /** The reply's Markdown source. */
   text: string;
-  /** The reply is still arriving: a caret rides the last block. */
+  /** The last block is still receiving chunks. */
   streaming?: boolean | undefined;
+  /** Reveal newly streamed prose at a staggered pace. */
+  reveal?: boolean | undefined;
+  /** Existing content on the first snapshot is already settled visually. */
+  revealOnMount?: boolean | undefined;
   className?: string | undefined;
 }
 
 /** Render Markdown as sanitised HTML. */
-export const Markdown = memo(function Markdown({ text, streaming = false, className }: MarkdownProps) {
-  // A streaming reply renders at most once per three animation frames (dsh's assembly cadence):
-  // the first chunk schedules one countdown and chunks arriving under it only refresh the
-  // pending text — a throttle, never a cancel-and-restart debounce, so a fast stream keeps
-  // committing instead of starving until the end. Settled text renders at once.
+export const Markdown = memo(function Markdown({ text, streaming = false, reveal = false, revealOnMount = true, className }: MarkdownProps) {
+  // Match ZCode's live assembly cadence. Chunks refresh the pending text within the window.
   const [shown, setShown] = useState(text);
   const latest = useRef(text);
-  const frame = useRef(0);
+  const timer = useRef<number | undefined>(undefined);
   useEffect(() => {
     latest.current = text;
     if (!streaming) {
-      if (frame.current !== 0) { cancelAnimationFrame(frame.current); frame.current = 0; }
+      window.clearTimeout(timer.current);
+      timer.current = undefined;
       setShown(text);
       return;
     }
-    if (frame.current !== 0) return;
-    let frames = 0;
-    const tick = () => {
-      frame.current = 0;
-      if (++frames >= 3) { setShown(latest.current); return; }
-      frame.current = requestAnimationFrame(tick);
-    };
-    frame.current = requestAnimationFrame(tick);
-  }, [text, streaming]);
-  // The pending countdown belongs to no chunk: it is only torn down when the component goes away.
-  useEffect(() => () => { if (frame.current !== 0) { cancelAnimationFrame(frame.current); frame.current = 0; } }, []);
-  // One object per distinct HTML. React sets innerHTML whenever the markup object's identity changes,
-  // which would discard the cards on any re-render; the effect runs on exactly the change that resets.
-  // A settled render uses the text directly, so the stream's last frame never shows stale content —
-  // and the memo depends on that source alone, so the end-of-stream setShown cannot rebuild the
-  // markup object and destroy the code blocks the enhancer just carded.
+    if (timer.current !== undefined || latest.current === shown) return;
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined;
+      setShown(latest.current);
+    }, 30);
+  }, [text, streaming, shown]);
+  useEffect(() => () => { window.clearTimeout(timer.current); timer.current = undefined; }, []);
   const source = streaming ? shown : text;
-  const markup = useMemo(() => ({ __html: renderMarkdown(source) }), [source]);
   const ref = useRef<HTMLDivElement>(null);
-  // While the reply streams the fenced blocks stay bare — their `pre` already wears the card, so
-  // nothing flashes — and the final render highlights them and seats the bars in one pass.
-  useEffect(() => {
-    if (ref.current !== null && !streaming) enhanceCodeBlocks(ref.current);
-  }, [markup, streaming]);
-  return <div ref={ref} className={cx(css.body, className)} data-streaming={streaming || undefined} dangerouslySetInnerHTML={markup} />;
+  const previous = useRef<{ source: string; streaming: boolean; highlights: Highlights } | undefined>(undefined);
+  const renderer = useRef<ReturnType<typeof createMarkdownRenderer> | undefined>(undefined);
+  useLayoutEffect(() => {
+    const root = ref.current;
+    const prior = previous.current;
+    if (!root || (prior?.source === source && prior.streaming === streaming)) return;
+    const body = parseMarkdown(source);
+    if (!body) return;
+    // A catch-up snapshot can contain far more than one live batch.
+    const animate = reveal && streaming && (prior ? source.startsWith(prior.source) : revealOnMount)
+      && source.length - (prior?.source.length ?? 0) <= LIVE_REVEAL_LIMIT
+      && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const highlights = enhanceCodeBlocks(body, prior?.highlights ?? new Map(), streaming);
+    const current = renderer.current ??= createMarkdownRenderer(root);
+    current.update(body, streaming, animate);
+    previous.current = { source, streaming, highlights };
+  }, [source, streaming, reveal, revealOnMount]);
+  return <div ref={ref} className={cx(css.body, className)} data-streaming={streaming || undefined} />;
 });

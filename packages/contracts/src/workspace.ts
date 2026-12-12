@@ -46,9 +46,10 @@ export interface WorkspaceService {
    * This observation is not a writer reservation or authorization to launch a Run. */
   inspectDirectory(id: string): Promise<WorkspaceDirectoryStatus>;
   readonly files: WorkspaceFileService;
-  /** One coordinator gates file operations and future Run Claim creation. Held across awaited work.
-   * Reservation callbacks persist the real Claim before returning; later inspections retain it. */
+  /** Exclusive permission for ordinary Workspace writes, held across awaited work. */
   withWritePermission<T>(id: string, operation: (workspace: Workspace) => T | Promise<T>): Promise<T>;
+  /** Permits booking a Run Claim while other managed Runs use the Workspace. Earlier providers use withWritePermission. */
+  withRunAdmission?<T>(id: string, operation: (workspace: Workspace) => T | Promise<T>): Promise<T>;
   reserveClaim(transaction: SyncTransaction, owner: OwnerDescriptor, runId: string, workspaceId: string, usedPluginIds: readonly string[]): WorkspaceClaimPermit;
   verifyClaim(transaction:SyncTransaction,permit:WorkspaceClaimPermit,owner:OwnerDescriptor,runId:string,workspaceId:string):void;
   releaseClaim(transaction: SyncTransaction, owner: OwnerDescriptor, runId: string): void;

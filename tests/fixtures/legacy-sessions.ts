@@ -97,6 +97,14 @@ export { persistence } from ${JSON.stringify(join(process.cwd(), 'plugins/sessio
     if (!navigation)
         throw new Error('Accepted legacy Sessions navigation provider moved; update the rows adaptation');
     Object.assign(navigation, { id: 'rows', contract: 'aork.sessions.rows@1' });
+    // The explicit native recovery was retired: a Run now continues the Session's native session by
+    // itself, and neither its control nor the native-history view is a public contract any more.
+    const retired = ['aork.sessions.recovery@1', 'aork.sessions.native-history@1'];
+    const declared = manifest.ui.providers.length;
+    manifest.ui.providers = manifest.ui.providers.filter((provider: { contract: string }) => !retired.includes(provider.contract));
+    if (manifest.ui.providers.length !== declared - retired.length)
+        throw new Error('Accepted legacy Sessions recovery providers moved; update the retirement adaptation');
+    for (const contract of retired) delete options.profile.ui.providers[contract];
     await writeFile(join(current, 'aork.plugin.json'), JSON.stringify(manifest, null, 2) + '\n');
     delete options.profile.ui.providers['aork.sessions.navigation@1'];
     options.profile.ui.providers['aork.sessions.rows@1'] = 'sessions:rows';

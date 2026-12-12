@@ -1,9 +1,6 @@
-/** The composer card of the conversation, in the shape of deepseek-harness's InputBar: a text
- * surface that grows with its draft, and one toolbar row — the context the reader can add on the
- * left, the Agent type, mode and model and the one round primary control on the right. The same
- * card is the centred hero of a new Session and the docked footer of an existing one.
- * Ported from ui-conversation/src/client/skeleton/InputBar.tsx and InputBar.module.css (MIT,
- * Copyright (c) 2026 DeepSeek); its slot system and Lexical editor are replaced by a textarea. */
+/** The shared composer card for a new or existing Session, with a growing text surface and a
+ * split toolbar.
+ * Originally ported from deepseek-harness's InputBar (MIT, Copyright (c) 2026 DeepSeek). */
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { ArrowUpIcon, StopIcon } from './kit/index.js';
@@ -32,7 +29,7 @@ export interface ComposerProps {
   maxLength?: number;
   /** Content above the text: the attachments of the draft. */
   accessories?: ReactNode;
-  /** The toolbar's left group: the context the reader can add. */
+  /** The toolbar's left group for attachments and permissions. */
   leading?: ReactNode;
   /** The toolbar's right group, before the primary control. */
   trailing?: ReactNode;

@@ -52,21 +52,39 @@
   letter-spacing: -0.01em;
 }
 
-/* The Workspace row sits above the input card; the path tells same-named Workspaces apart. */
+/* The Workspace and Agent selectors share the row above the input card. */
 .row {
   position: relative;
   z-index: 10;
   display: flex;
   align-items: center;
-  gap: 2px;
+  justify-content: space-between;
+  gap: 8px;
   min-width: 0;
   margin-top: 4px;
-  padding: 0 16px 0 20px;
+  padding-inline: 16px;
+}
+
+.workspace {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.workspace > :first-child {
+  flex: none;
+  max-width: min(36cqw, 180px);
+}
+
+.agent {
+  display: flex;
+  flex: none;
+  max-width: 48%;
 }
 
 .path {
   min-width: 0;
-  margin-left: 6px;
   overflow: hidden;
   color: var(--aork-text-caption);
   font: 12px/20px var(--aork-font-code);

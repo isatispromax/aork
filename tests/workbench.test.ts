@@ -1,6 +1,9 @@
 import { afterEach, expect, test } from 'vitest';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
+import { replyPageSchema, sessionsOverviewSchema } from '@aork/contracts/session';
+import { unreadPageSchema } from '@aork/contracts/workbench';
 import { sessionHost, sessionEnvironment } from './fixtures/session-host.js';
 import { waitInput } from './fixtures/structured-host.js';
 const cleanup: Array<() => Promise<void>> = [];
@@ -8,6 +11,24 @@ afterEach(async () => { for (const close of cleanup.splice(0).reverse())
     await close(); });
 export const completedAgent = `import{createInterface}from'node:readline';if(process.argv[2]==='--version'){console.log('1.2.3');process.exit(0);}const send=x=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...x})+'\\n');createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);if(r.method==='initialize')send({id:r.id,result:{protocolVersion:1,agentCapabilities:{},authMethods:[]}});if(r.method==='session/new')send({id:r.id,result:{sessionId:'native-read'}});if(r.method==='session/prompt'){send({method:'session/update',params:{sessionId:'native-read',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Completed reply: '+r.params.prompt[0].text}}}});send({id:r.id,result:{stopReason:'end_turn'}});}});`;
 async function snapshot(f: Awaited<ReturnType<typeof sessionHost>>, name: string, parameters: Record<string, string> = {}) { return fetch(`${f.host.url}/api/snapshots/${name}?${new URLSearchParams(parameters)}`, { headers: { Cookie: f.cookie, 'X-Aork-Graph': f.bootstrap.pluginGraphHash } }); }
+
+type Host = Awaited<ReturnType<typeof sessionHost>>;
+
+async function unreadReplies(f: Host, parameters: Record<string, string> = {}) {
+    return unreadPageSchema.parse((await (await snapshot(f, 'workbench.unread', parameters)).json()).snapshot);
+}
+
+async function sessionEntry(f: Host, sessionId: string) {
+    return sessionsOverviewSchema.parse(await (await f.query()).json()).sessions.find(entry => entry.session.id === sessionId)!;
+}
+
+async function stopRun(f: Host, sessionId: string) {
+    const { execution } = await sessionEntry(f, sessionId);
+    if (execution.state !== 'ready') throw new Error('Expected a ready Run');
+    expect((await f.command('sessions.endRun', { runId: execution.runId, requireIdle: true })).status).toBe(200);
+    await waitInput(() => sessionEntry(f, sessionId), entry => entry.execution.state === 'stopped');
+}
+
 test('completed replies have exact owner watermarks; reading one reply leaves other sessions and future content unread across restart', async () => {
     const f = await sessionHost();
     cleanup.push(() => f.close());
@@ -47,6 +68,114 @@ test('completed replies have exact owner watermarks; reading one reply leaves ot
     expect(retained.items.some((v: any) => v.activityId === one.activityId)).toBe(false);
     expect((await snapshot(f, 'workbench.unread', { after: 'invalid' })).status).toBe(400);
 });
+
+test('a bulk read uses the observed reply cutoff and preserves later completions across restart', async () => {
+    const { openWorkbench } = await import('./fixtures/workbench-host.js');
+    const f = await sessionHost();
+    cleanup.push(() => f.close());
+    const first = await openWorkbench(f, 'Earlier reply');
+    await waitInput(() => unreadReplies(f), value => value.count === 1);
+    const second = await openWorkbench(f, 'Newest observed reply');
+    const newest = { order: 'newest' };
+    const observed = await waitInput(() => unreadReplies(f, newest), value => value.count === 2);
+    expect(observed.items.map(item => item.activityId)).toEqual([second.turn.id, first.turn.id]);
+
+    const later = await openWorkbench(f, 'Reply received after opening the center');
+    await waitInput(() => unreadReplies(f), value => value.count === 3);
+    expect((await f.command('workbench.markAllRead', { throughActivityId: crypto.randomUUID() })).status).toBe(404);
+    const payload = { throughActivityId: observed.items[0]!.activityId };
+    const commandId = crypto.randomUUID();
+    const marked = await f.command('workbench.markAllRead', payload, commandId);
+    expect(marked.status).toBe(200);
+    const receipt = await marked.json();
+    expect(receipt.result).toEqual({ count: 2 });
+    expect(await (await f.command('workbench.markAllRead', payload, commandId)).json()).toEqual(receipt);
+
+    await f.restart();
+    const retained = await unreadReplies(f, newest);
+    expect(retained.items.map(item => item.activityId)).toEqual([later.turn.id]);
+    expect(retained.count).toBe(1);
+});
+
+test('archiving a Session clears all of its unread replies while preserving other notices and reply history on restore', async () => {
+    const { openWorkbench } = await import('./fixtures/workbench-host.js');
+    const f = await sessionHost();
+    cleanup.push(() => f.close());
+    const archived = await openWorkbench(f, 'First archived reply');
+    const other = await openWorkbench(f, 'Keep this unread');
+    const sessionId = archived.session.id;
+    expect((await f.command('sessions.sendText', { sessionId, text: 'Second archived reply' })).status).toBe(200);
+    const initial = await waitInput(() => unreadReplies(f), value => value.count === 3);
+    expect(initial.items.filter(item => item.sessionId === sessionId)).toHaveLength(2);
+
+    await stopRun(f, sessionId);
+    expect((await f.command('sessions.archive', { id: sessionId })).status).toBe(200);
+    expect((await sessionEntry(f, sessionId)).session.status).toBe('archived');
+    const cleared = await waitInput(() => unreadReplies(f), value => value.count === 1, 2000);
+    expect(cleared.items.map(item => item.activityId)).toEqual([other.turn.id]);
+    expect((await f.command('workbench.markUnread', { sessionId })).status).toBe(409);
+    const reply = replyPageSchema.parse((await (await snapshot(f, 'sessions.reply', { turnId: archived.turn.id })).json()).snapshot);
+    expect(reply.messages.map(message => message.text).join('')).toContain('First archived reply');
+
+    expect((await f.command('sessions.unarchive', { id: sessionId })).status).toBe(200);
+    expect((await unreadReplies(f)).items.map(item => item.activityId)).toEqual([other.turn.id]);
+    expect((await f.command('sessions.startRun', { sessionId })).status).toBe(200);
+    await waitInput(() => sessionEntry(f, sessionId), entry => entry.execution.state === 'ready');
+    const response = await f.command('sessions.sendText', { sessionId, text: 'New reply after restore' });
+    expect(response.status).toBe(200);
+    const { result: fresh } = await response.json();
+    const updated = await waitInput(() => unreadReplies(f), value => value.count === 2);
+    expect(updated.items.map(item => item.activityId)).toEqual([other.turn.id, fresh.id]);
+
+    await f.offlineRestore(async dataDir => {
+        const database = new Database(join(dataDir, 'aork.sqlite'));
+        try {
+            database.transaction(() => {
+                // Replay the archive after both the old and post-restore replies are already projected.
+                expect(database.prepare('UPDATE plugin_workbench__replies SET opened = 0 WHERE session_id = ? AND id <> ?').run(sessionId, fresh.id).changes).toBe(2);
+                expect(database.prepare(`DELETE FROM fact_offsets
+                    WHERE owner = 'workbench' AND consumer = 'archivedReplyProjection'
+                    AND producer = 'sessions' AND stream = 'archivedReplies'`).run().changes).toBe(1);
+            })();
+        } finally {
+            database.close();
+        }
+    });
+    expect((await unreadReplies(f)).items.map(item => item.activityId)).toEqual([other.turn.id, fresh.id]);
+});
+
+test('Host startup clears notifications for an already archived Session and for a newly auto-archived Session', async () => {
+    const { openWorkbench } = await import('./fixtures/workbench-host.js');
+    const f = await sessionHost();
+    cleanup.push(() => f.close());
+    const legacy = await openWorkbench(f, 'Archived before upgrade');
+    const idle = await openWorkbench(f, 'Due for automatic archival');
+    await waitInput(() => unreadReplies(f), value => value.count === 2);
+    await stopRun(f, legacy.session.id);
+    await stopRun(f, idle.session.id);
+
+    await f.offlineRestore(async dataDir => {
+        const database = new Database(join(dataDir, 'aork.sqlite'));
+        try {
+            database.transaction(() => {
+                // Recreate a pre-upgrade archive without an archive notification fact.
+                database.prepare("DELETE FROM plugin_state WHERE plugin = 'sessions' AND key = 'archiveNotificationsBackfilled'").run();
+                expect(database.prepare("UPDATE plugin_sessions__sessions SET record = json_set(record, '$.status', 'archived') WHERE id = ?").run(legacy.session.id).changes).toBe(1);
+                const oldActivity = new Date(Date.now() - 8 * 86_400_000).toISOString();
+                expect(database.prepare("UPDATE plugin_sessions__sessions SET record = json_set(record, '$.updatedAt', ?) WHERE id = ?").run(oldActivity, idle.session.id).changes).toBe(1);
+            })();
+        } finally {
+            database.close();
+        }
+    });
+
+    expect((await sessionEntry(f, legacy.session.id)).session.status).toBe('archived');
+    expect((await sessionEntry(f, idle.session.id)).session.status).toBe('archived');
+    expect(await unreadReplies(f)).toEqual({ count: 0, items: [] });
+    expect((await f.command('sessions.unarchive', { id: legacy.session.id })).status).toBe(200);
+    expect(await unreadReplies(f)).toEqual({ count: 0, items: [] });
+});
+
 test('pending index covers native permissions and forms across projects without ordinary questions or expired requests', async () => {
     const f = await sessionHost();
     cleanup.push(() => f.close());

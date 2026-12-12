@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { access, realpath, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { basename, isAbsolute, parse as parsePath, relative } from 'node:path';
+import { basename, isAbsolute, parse as parsePath } from 'node:path';
 import { AorkError } from '@aork/sdk';
 import type { ServerPluginContext } from '@aork/sdk/server';
 import { WORKSPACE_SERVICE, browseDirectoryInputSchema, workspaceOverviewSchema, workspaceSchema, createWorkspaceSchema, deleteWorkspaceSchema, entityIdSchema, renameWorkspaceSchema, reorderWorkspacesSchema, workspaceInputSchema } from '@aork/contracts/workspace';
 import { z } from 'zod';
-import { createFileService, createWriteCoordinator, inspectWorkspaceDirectory } from './files.js';
+import { createFileService, createWriteCoordinator, directoriesOverlap, inspectWorkspaceDirectory } from './files.js';
 import { browseDirectory } from './browse.js';
-import type { WorkspaceRunAuthority, WorkspaceRunFiles, Workspace, WorkspaceService } from '@aork/contracts/workspace';
+import type { WorkspaceRunAuthority, WorkspaceRunFiles, Workspace, WorkspaceService, WorkspaceWriterState } from '@aork/contracts/workspace';
 import { workspaceRepository } from './persistence/repository.js';
 export { persistence } from './persistence/repository.js';
 
@@ -21,35 +21,45 @@ export function activate(context: ServerPluginContext) {
     if (!workspace) throw new AorkError('WORKSPACE_UNAVAILABLE', 'Workspace is unavailable', 409);
     return workspace;
   }
-  const overlaps = (a:string,b:string) => {const x=relative(a,b),y=relative(b,a);return !x||(!x.startsWith('../')&&x!=='..'&&!isAbsolute(x))||(!y.startsWith('../')&&y!=='..'&&!isAbsolute(y));};
-  const inspectClaims = (workspace: Workspace): import('@aork/contracts/workspace').WorkspaceWriterState => {
-    const claim=repository.claims().find(claim=>claim.state!=='released'&&((claim.device===workspace.directoryIdentity.device&&claim.inode===workspace.directoryIdentity.inode)||overlaps(claim.root,workspace.directory)));
+  const inspectClaims = (workspace: Workspace, includeHeld: boolean, tx?: import('@aork/sdk/server').SyncTransaction): WorkspaceWriterState => {
+    const claim = repository.claims(tx).find(claim =>
+      (claim.state === 'blocked' || (includeHeld && claim.state === 'held')) &&
+      ((claim.device === workspace.directoryIdentity.device && claim.inode === workspace.directoryIdentity.inode) || directoriesOverlap(claim.root, workspace.directory)));
     return claim?{state:claim.state==='blocked'?'unknown':'blocked',reason:claim.reason||'This directory is held by an active Run'}:{state:'unclaimed'};
   };
   context.transactions.run(tx=>{for(const claim of repository.claims(tx))if(claim.state!=='released'&&claim.hostEpoch!==context.owner.hostEpoch)repository.updateClaim(tx,{...claim,state:'blocked',reason:'Previous Host execution cannot be verified; local maintenance is required. No old PID will be signalled.'});});
   context.lifecycleGuard({acquireChange(affected){const claims=repository.claims().filter(c=>c.state!=='released'&&c.usedPluginIds.some(id=>affected.includes(id)));return {state:claims.some(c=>c.state==='blocked')?'unknown':claims.length?'busy':'idle',release(){}};}});
   const coordinator = createWriteCoordinator(id => requireWorkspace(id), inspectClaims);
-  const {assertCurrentWrite,active:activeWriter,...writeService}=coordinator;
+  const { assertRunAdmission, hasPendingRunWrite, withRunWrite, ...writeService } = coordinator;
   const service: WorkspaceService = {
     reserveClaim(tx, owner, runId, workspaceId, usedPluginIds) {
-      context.verifyOwner(owner); const workspace=requireWorkspace(workspaceId,tx);assertCurrentWrite(workspace);
-      if(inspectClaims(workspace).state!=='unclaimed')throw new AorkError('WORKSPACE_WRITE_BUSY','An overlapping directory is already held',409);
+      context.verifyOwner(owner);
+      const workspace = requireWorkspace(workspaceId, tx);
+      assertRunAdmission(workspace);
+      const writer = inspectClaims(workspace, false, tx);
+      if (writer.state !== 'unclaimed') throw new AorkError('WORKSPACE_WRITER_UNKNOWN', writer.reason, 409);
       repository.insertClaim(tx,{runId,workspaceId,owner:owner.pluginId,hostEpoch:owner.hostEpoch,root:workspace.directory,device:workspace.directoryIdentity.device,inode:workspace.directoryIdentity.inode,usedPluginIds:[...usedPluginIds],state:'held',reason:'Active Run holds this directory'});
       const permit=Object.freeze({}) as import('@aork/contracts/workspace').WorkspaceClaimPermit;permits.set(permit,{runId,workspaceId,owner,transaction:tx});return permit;
     },
-    verifyClaim(tx,permit,owner,runId,workspaceId){context.verifyOwner(owner);const binding=permits.get(permit);const claim=repository.claims(tx).find(c=>c.runId===runId);if(!binding||binding.transaction!==tx||binding.owner!==owner||binding.runId!==runId||binding.workspaceId!==workspaceId||!claim||claim.owner!==owner.pluginId||claim.workspaceId!==workspaceId||claim.hostEpoch!==context.owner.hostEpoch||claim.state!=='held')throw new AorkError('CLAIM_ADMISSION_INVALID','Run needs its own current booked Workspace admission',409);assertCurrentWrite(requireWorkspace(workspaceId,tx));},
-    releaseClaim(tx,owner,runId){context.verifyOwner(owner);const claim=repository.claims(tx).find(c=>c.runId===runId);if(claim&&activeWriter(claim.root))throw new AorkError('WORKSPACE_WRITER_PENDING','Actual Workspace IO must finish before Claim release',409);if(!claim||claim.owner!==owner.pluginId)throw new AorkError('CLAIM_OWNER_INVALID','Claim belongs to a different execution authority',409);repository.updateClaim(tx,{...claim,state:'released',reason:''});},
+    verifyClaim(tx,permit,owner,runId,workspaceId){context.verifyOwner(owner);const binding=permits.get(permit);const claim=repository.claims(tx).find(c=>c.runId===runId);if(!binding||binding.transaction!==tx||binding.owner!==owner||binding.runId!==runId||binding.workspaceId!==workspaceId||!claim||claim.owner!==owner.pluginId||claim.workspaceId!==workspaceId||claim.hostEpoch!==context.owner.hostEpoch||claim.state!=='held')throw new AorkError('CLAIM_ADMISSION_INVALID','Run needs its own current booked Workspace admission',409);assertRunAdmission(requireWorkspace(workspaceId,tx));},
+    releaseClaim(tx, owner, runId) {
+      context.verifyOwner(owner);
+      const claim = repository.claims(tx).find(claim => claim.runId === runId);
+      if (!claim || claim.owner !== owner.pluginId) throw new AorkError('CLAIM_OWNER_INVALID', 'Claim belongs to a different execution authority', 409);
+      if (hasPendingRunWrite(runId)) throw new AorkError('WORKSPACE_WRITER_PENDING', 'Actual Workspace IO must finish before Claim release', 409);
+      repository.updateClaim(tx, { ...claim, state: 'released', reason: '' });
+    },
     blockClaim(tx,owner,runId,reason){context.verifyOwner(owner);const claim=repository.claims(tx).find(c=>c.runId===runId);if(!claim||claim.owner!==owner.pluginId)throw new AorkError('CLAIM_OWNER_INVALID','Claim belongs to a different execution authority',409);repository.updateClaim(tx,{...claim,state:'blocked',reason});}, getWorkspace: repository.workspace, requireWorkspace, ...writeService, get files() { return files; },
     async inspectDirectory(id) { const workspace = repository.workspace(id); return workspace ? inspectWorkspaceDirectory(workspace) : { status: 'unavailable', reason: 'registration-missing' }; },
   };
   type Authority={run:{runId:string;generation:number;hostEpoch:string};workspaceId:string;runtime:import('@aork/sdk/server').OwnerDescriptor;root:string;device:string;inode:string;closed:boolean};
   const authorities=new WeakMap<object,Authority>();
   const role=(owner:import('@aork/sdk/server').OwnerDescriptor,id:string)=>{context.verifyOwner(owner);const selected=context.owner.serviceOwners[id];if(!selected||selected.pluginId!==owner.pluginId||selected.version!==owner.version)throw new AorkError('WORKSPACE_CALLER_INVALID','Only the actual selected lifecycle owner may use Run file authority',403);};
-  function current(authority:WorkspaceRunAuthority){const binding=authorities.get(authority);if(!binding||binding.closed)throw new AorkError('WORKSPACE_AUTHORITY_INVALID','Run file authority is unavailable',403);role(binding.runtime,'aork.runtime.acp@1');const claim=repository.claims().find(claim=>claim.runId===binding.run.runId);const workspace=requireWorkspace(binding.workspaceId);if(binding.run.hostEpoch!==context.owner.hostEpoch||!claim||claim.state!=='held'||claim.hostEpoch!==binding.run.hostEpoch||claim.workspaceId!==binding.workspaceId||claim.root!==binding.root||claim.device!==binding.device||claim.inode!==binding.inode||workspace.directory!==binding.root||workspace.directoryIdentity.device!==binding.device||workspace.directoryIdentity.inode!==binding.inode)throw new AorkError('WORKSPACE_AUTHORITY_INVALID','The exact current Workspace Claim is required',409);for(const other of repository.claims())if(other.runId!==claim.runId&&other.state!=='released'&&overlaps(other.root,claim.root))throw new AorkError('WORKSPACE_WRITE_BUSY','Another Claim overlaps the Run directory',409);return binding;}
+  function current(authority:WorkspaceRunAuthority){const binding=authorities.get(authority);if(!binding||binding.closed)throw new AorkError('WORKSPACE_AUTHORITY_INVALID','Run file authority is unavailable',403);role(binding.runtime,'aork.runtime.acp@1');const claim=repository.claims().find(claim=>claim.runId===binding.run.runId);const workspace=requireWorkspace(binding.workspaceId);if(binding.run.hostEpoch!==context.owner.hostEpoch||!claim||claim.state!=='held'||claim.hostEpoch!==binding.run.hostEpoch||claim.workspaceId!==binding.workspaceId||claim.root!==binding.root||claim.device!==binding.device||claim.inode!==binding.inode||workspace.directory!==binding.root||workspace.directoryIdentity.device!==binding.device||workspace.directoryIdentity.inode!==binding.inode)throw new AorkError('WORKSPACE_AUTHORITY_INVALID','The exact current Workspace Claim is required',409);return binding;}
   context.provideScoped<WorkspaceRunFiles>('aork.workspace.run-files@1',consumer=>({
     bindRunAuthority(tx,permit,claimOwner,run,workspaceId){role(consumer,'aork.runtime.acp@1');service.verifyClaim(tx,permit,claimOwner,run.runId,workspaceId);if(run.hostEpoch!==context.owner.hostEpoch)throw new AorkError('WORKSPACE_AUTHORITY_INVALID','A current Run is required',409);const workspace=requireWorkspace(workspaceId,tx);const authority=Object.freeze({}) as WorkspaceRunAuthority;authorities.set(authority,{run:{...run},workspaceId,runtime:consumer,root:workspace.directory,device:workspace.directoryIdentity.device,inode:workspace.directoryIdentity.inode,closed:false});return authority;},
     close(authority){const binding=authorities.get(authority);if(!binding||binding.runtime!==consumer)throw new AorkError('WORKSPACE_AUTHORITY_INVALID','Only the issuing Runtime may close authority',403);binding.closed=true;},
-    files(authority,signal){role(consumer,'aork.tools@1');const binding=current(authority);const check=()=>{role(consumer,'aork.tools@1');current(authority);if(signal.aborted)throw new AorkError('TOOL_CANCELLED','Tool file access was cancelled',409);};check();const runFiles=createFileService(service,{check,write:(id,operation)=>coordinator.withWritePermission(id,operation,check)});return{preview:async(path,startLine,lines)=>{check();const result=await runFiles.preview(binding.workspaceId,path,startLine,lines);check();return result;},writeText:(path,text,expectedRevision)=>{check();return runFiles.writeText(binding.workspaceId,path,text,expectedRevision);}};
+    files(authority,signal){role(consumer,'aork.tools@1');const binding=current(authority);const check=()=>{role(consumer,'aork.tools@1');current(authority);if(signal.aborted)throw new AorkError('TOOL_CANCELLED','Tool file access was cancelled',409);};check();const runFiles=createFileService(service,{check,write:(id,operation)=>withRunWrite(id,operation,binding.run.runId,check)});return{preview:async(path,startLine,lines)=>{check();const result=await runFiles.preview(binding.workspaceId,path,startLine,lines);check();return result;},writeText:(path,text,expectedRevision)=>{check();return runFiles.writeText(binding.workspaceId,path,text,expectedRevision);}};
     },
   }));
   const files = createFileService(service);
@@ -129,13 +139,11 @@ export function activate(context: ServerPluginContext) {
   context.durableCommand('workspace.delete', {
     version: 1, payload: deleteWorkspaceSchema, result: workspaceSchema,
     events: { 'workspace.deleted': { version: 1, payload: workspaceSchema } },
-    prepare(payload) {
-      const existing = repository.workspace(payload.id); if (!existing) throw new AorkError('WORKSPACE_UNAVAILABLE', 'Workspace is unavailable', 404);
-      const claim = inspectClaims(existing);
+    execute(payload, _prepared, transaction) {
+      const existing = repository.workspace(payload.id, transaction);
+      if (!existing) throw new AorkError('WORKSPACE_UNAVAILABLE', 'Workspace is unavailable', 404);
+      const claim = inspectClaims(existing, true, transaction);
       if (claim.state !== 'unclaimed') throw new AorkError('WORKSPACE_WRITE_BUSY', claim.reason || 'An active Run holds this directory; end it before removing the registration', 409);
-      return existing;
-    },
-    execute(payload, existing, transaction) {
       repository.deleteWorkspace(transaction, payload.id);
       return { result: existing, events: [{ type: 'workspace.deleted', version: 1, entityId: existing.id, payload: existing }] };
     },

@@ -2,7 +2,7 @@
 export { cx } from './cx.js';
 export {
   ChevronDownIcon, ChevronUpIcon, ChevronRightIcon, ChevronLeftIcon, CheckIcon, PlusIcon, CloseIcon, SearchIcon,
-  FolderCloseIcon, FolderOpenIcon, ThinkIcon, AgentIcon, ChecklistIcon, QuestionIcon, WarningIcon, ReadIcon, EditIcon,
+  FolderCloseIcon, FolderOpenIcon, TaijiIcon, AgentIcon, ChecklistIcon, QuestionIcon, WarningIcon, ReadIcon, EditIcon,
   CodeIcon, GlobeIcon, SparkleIcon, InspectIcon, PinIcon, EllipsisIcon, CopyIcon, ClockIcon, RefreshIcon, SlidersIcon,
   CircleCheckIcon, ArrowUpIcon, ArrowRightIcon, ArrowDownIcon, StopIcon, CircleIcon, TerminalIcon, BotIcon, KeyIcon,
 } from './icons.js';

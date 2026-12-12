@@ -1,0 +1,49 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  container-type: inline-size;
+  background: var(--aork-surface);
+  color: var(--aork-text);
+}
+
+.header {
+  display: grid;
+  flex: none;
+  gap: 5px;
+  padding: 14px 15px 12px;
+  border-bottom: 1px solid var(--aork-border);
+  overflow-wrap: anywhere;
+}
+
+.header h2 {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 650;
+}
+
+.workflow,
+.meta,
+.message {
+  margin: 0;
+  color: var(--aork-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.message { padding-block: 8px; }
+.panel > .message { padding-inline: 14px; }
+
+.details { min-height: 0; overflow: auto; }

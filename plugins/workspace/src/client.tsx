@@ -3,7 +3,7 @@ import type { ClientPluginContext, ViewProps } from '@aork/sdk/client';
 import { readWorkbenchSelection, withWorkbenchSelection } from '@aork/contracts/workspace';
 import { SESSION_CREATE } from '@aork/contracts/session';
 import { FileView } from './file-view.js';
-import type { InspectorTabContext } from '@aork/contracts/workbench';
+import type { InspectorTabContext, WorkbenchLayoutContext } from '@aork/contracts/workbench';
 import { WorkspaceBrowser } from './workspace-browser.js';
 import { DirectoryPickerView } from './directory-picker-view.js';
 import styles from './workspace.module.css';
@@ -11,7 +11,7 @@ import styles from './workspace.module.css';
 /** The centre with nothing else selected: the Session detail while one is selected, and otherwise the
  * new-Session surface — dsh's hero, where the Workspace picker lives. There is no Workspace page:
  * Workspaces are managed in the left browser alone. */
-function Page({ runtime }: ViewProps) {
+function Page({ runtime, context }: ViewProps) {
   const [hash, setHash] = useState(location.hash);
   useEffect(() => { const change = () => setHash(location.hash); addEventListener('hashchange', change); return () => removeEventListener('hashchange', change); }, []);
   const chosen = readWorkbenchSelection(hash);
@@ -26,8 +26,9 @@ function Page({ runtime }: ViewProps) {
   }, [paged, chosen.sessionId, chosen.creatingSession]);
   // A replacement creation provider may open a dialog over the current page instead.
   const inline = chosen.creatingSession && runtime.bootstrap.ui.providers[SESSION_CREATE] === 'sessions:create';
+  const mode = (context as Pick<WorkbenchLayoutContext, 'preferences'> | undefined)?.preferences?.conversationDisplay;
   return <>
-    {chosen.sessionId && <div className={styles.sessionHost} hidden={inline}>{runtime.renderView('aork.sessions.detail@1', { embedded: true })}</div>}
+    {chosen.sessionId && <div className={styles.sessionHost} hidden={inline}>{runtime.renderView('aork.sessions.detail@1', { embedded: true, mode })}</div>}
     {runtime.renderView(SESSION_CREATE, inline ? { inline: true } : undefined)}
   </>;
 }

@@ -51,15 +51,15 @@ test('default saved history, tools, draft and cancellation survive observation t
     // The double-Escape stop leaves the draft in place; the cancelled Turn is what changes.
     await input.press('Escape');await input.press('Escape');
     await expect(page.getByRole('region',{name:'会话消息',exact:true}).getByText('已取消',{exact:true})).toBeVisible();
-    await openMenu(page);await page.getByRole('button',{name:'结束运行',exact:true}).click();
-    const start=page.getByRole('button',{name:'新建原生上下文',exact:true});await expect(start).toBeDisabled();await page.getByLabel('选择新的原生上下文，保留已有工作台记录').check();await expect(start).toBeEnabled();
-    failing=true;const priorFailures=failedReads;await expect.poll(()=>failedReads).toBeGreaterThan(priorFailures);await expect(start).toBeDisabled();
+    await openMenu(page);await page.getByRole('button',{name:'结束运行',exact:true}).click();await expect(page.getByText('运行已结束',{exact:true})).toBeVisible();
+    // With the Run ended, the composer's own control is what the environment observation gates: the
+    // next message would start the Run again, so it stays disabled while the observation fails.
+    failing=true;const priorFailures=failedReads;await expect.poll(()=>failedReads).toBeGreaterThan(priorFailures);await expect(queue).toBeDisabled();
     await expect(page.getByRole('region',{name:'会话消息',exact:true}).getByText('Saved content must remain visible',{exact:true})).toBeVisible();
-    failing=false;await expect(start).toBeEnabled();
+    failing=false;await expect(queue).toBeEnabled();
     const directory=(await(await f.query()).json()).sessions[0].session.workspace.directory;
     await rm(directory,{recursive:true});
     await expect(page.getByText('目录不可用；历史仍保留，启动前须重新验证工作区。',{exact:true})).toBeVisible();
-    await expect(start).toBeDisabled();
     // The run's stop pauses dispatch, so the composer's send control reads 加入队列 now;
     // the lost directory is what keeps it disabled.
     await expect(queue).toBeDisabled();

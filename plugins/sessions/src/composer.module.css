@@ -1,6 +1,5 @@
-/* The composer, after deepseek-harness's InputBar.module.css (MIT): the card's width follows the
-   conversation's content column plus its side clearance, the text surface grows to fourteen lines,
-   and the attachment and primary controls share one 32px circle. */
+/* The card follows the conversation column and the attachment and primary controls share a 32px
+   footprint. Originally ported from deepseek-harness's InputBar.module.css (MIT). */
 .root {
   --composer-clearance: 16px;
   --composer-card-max: calc(var(--content-width, 680px) + 32px);
@@ -9,6 +8,10 @@
   align-items: center;
   padding: 0 var(--composer-clearance) 4px;
 }
+
+.docked { --composer-card-max: var(--content-width, 712px); }
+
+.docked .card { box-shadow: none; }
 
 /* No bottom pad in the centred hero: the stack's own gap owns the space below. */
 .hero {
@@ -32,15 +35,16 @@
   --composer-input-floor: 36px;
   box-sizing: border-box;
   position: relative;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 6px;
   width: 100%;
   min-width: 0;
   max-width: var(--composer-card-max);
   padding-top: 8px;
-  border: 0;
-  border-radius: var(--aork-radius-panel);
+  border: 1px solid var(--aork-border);
+  border-radius: var(--aork-radius-xl);
   background: var(--aork-composer);
   box-shadow: var(--aork-shadow-composer);
   font-size: 14px;
@@ -51,9 +55,12 @@
   --composer-input-floor: 52px;
 }
 
+.card:focus-within { border-color: var(--aork-border-strong); }
+
 /* The Workspace-picker trigger state: an inset dashed outline marks the card as a picker, and
    its disabled controls let the press through to the card's own activation. */
-.trigger {
+.card.trigger {
+  border-color: transparent;
   box-shadow: none;
   cursor: pointer;
 }
@@ -126,35 +133,37 @@
 
 .row {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 6px;
   min-width: 0;
   padding: 4px 8px 8px;
-  container-type: inline-size;
 }
 
 .tools,
 .trailing {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: 12px;
+  display: contents;
 }
 
-/* The auto margin re-anchors the trailing group right when the row wraps. */
-.trailing {
-  flex: none;
-  margin-left: auto;
-}
+.trailing > :first-child { margin-inline-start: auto; }
 
-@container (max-width: 560px) {
-  .tools,
-  .trailing {
-    gap: 8px;
+/* Keep the two tool groups intact when the card cannot fit their minimum widths. */
+@container (max-width: 310px) {
+  .row { flex-wrap: wrap; }
+  .tools, .trailing {
+    display: flex;
+    align-items: center;
+    max-width: 100%;
+    gap: 6px;
   }
+  .trailing { margin-inline-start: auto; }
 }
+
+@container (max-width: 218px) {
+  .trailing { flex-wrap: wrap; justify-content: flex-end; }
+  .trailing > :first-child { margin-inline-start: 0; }
+}
+
+.tools:empty { display: none; }
 
 .add {
   display: grid;

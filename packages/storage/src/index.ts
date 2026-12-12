@@ -9,7 +9,7 @@ import { chmod, mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AorkError } from '@aork/sdk';
 import type { DistributionProfile, JsonValue } from '@aork/sdk';
-import type { ScopedState } from '@aork/sdk/server';
+import type { RepositoryDeclaration, ScopedState } from '@aork/sdk/server';
 
 const settings = sqliteTable('host_settings', { key: text('key').primaryKey(), value: text('value').notNull() });
 const state = sqliteTable('plugin_state', { plugin: text('plugin').notNull(), key: text('key').notNull(), value: text('value').notNull() }, table => [primaryKey({ columns: [table.plugin, table.key] })]);
@@ -36,11 +36,11 @@ export async function acquireDataLock(directory: string) {
 }
 
 /** The only routine write connection; callers acquire the data-instance lock first. */
-export async function openStorage(directory: string) {
+export async function openStorage(directory: string, options?: { fileMustExist: boolean }) {
   const { dataDir, release } = await acquireDataLock(directory);
   let sqlite: Database.Database | undefined;
   try {
-    sqlite = new Database(join(dataDir, 'aork.sqlite'));
+    sqlite = new Database(join(dataDir, 'aork.sqlite'), options);
     await chmod(join(dataDir, 'aork.sqlite'), 0o600);
     sqlite.pragma('journal_mode = WAL');
     sqlite.pragma('foreign_keys = ON');
@@ -69,6 +69,12 @@ export async function openStorage(directory: string) {
       }
       return history;
     }
+    const saveProfile = sqlite.transaction((profile: DistributionProfile) => {
+      const history = checkProfile(profile, false);
+      for (const selection of profile.plugins) history[selection.id] = selection.version;
+      db.insert(settings).values({key:'profile',value:JSON.stringify(profile)}).onConflictDoUpdate({target:settings.key,set:{value:JSON.stringify(profile)}}).run();
+      db.insert(state).values({plugin:'@host/lifecycle',key:'selectedVersions',value:JSON.stringify(history)}).onConflictDoUpdate({target:[state.plugin,state.key],set:{value:JSON.stringify(history)}}).run();
+    });
     let closed = false;
     return {
       dataDir,
@@ -85,12 +91,13 @@ export async function openStorage(directory: string) {
         const row = db.select().from(settings).where(eq(settings.key, 'profile')).get();
         return row ? JSON.parse(row.value) as DistributionProfile : undefined;
       },
-      saveProfile(profile: DistributionProfile) {
+      saveProfile,
+      saveProfileWithInitialRepository(profile: DistributionProfile, owner: string, declaration?: RepositoryDeclaration) {
+        // Include statement validation and profile selection in the same commit as the schema.
         sqlite!.transaction(()=>{
-          const history=checkProfile(profile,false);
-          for(const selection of profile.plugins)history[selection.id]=selection.version;
-          db.insert(settings).values({key:'profile',value:JSON.stringify(profile)}).onConflictDoUpdate({target:settings.key,set:{value:JSON.stringify(profile)}}).run();
-          db.insert(state).values({plugin:'@host/lifecycle',key:'selectedVersions',value:JSON.stringify(history)}).onConflictDoUpdate({target:[state.plugin,state.key],set:{value:JSON.stringify(history)}}).run();
+          const existing = sqlite!.prepare('SELECT 1 FROM host_migrations WHERE owner = ? LIMIT 1').get(owner);
+          durable.bind(owner, declaration, { allowMigrations: !existing });
+          saveProfile(profile);
         })();
       },
       scope(pluginId: string): ScopedState {

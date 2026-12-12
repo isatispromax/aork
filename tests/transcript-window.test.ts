@@ -1,0 +1,102 @@
+import { expect, test } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import type { SessionTimeline, ToolDisplay, Turn } from '@aork/contracts/session';
+import { buildTimeline } from '../plugins/sessions/src/timeline-model.js';
+import { boundedTimeline } from '../plugins/sessions/src/timeline.js';
+import { mergeTranscriptWindow } from '../plugins/sessions/src/transcript-window.js';
+
+const sessionId = randomUUID();
+const runId = randomUUID();
+
+function turn(acceptanceOrder: number, state: Turn['state']): Turn {
+  return { id: randomUUID(), sessionId, runId, generation: 1, acceptanceOrder, state, createdAt: '2026-01-01T00:00:00.000Z' };
+}
+
+function reply(turn: Turn, sequence: number, text: string): SessionTimeline['messages'][number] {
+  return { id: `${turn.id}:${sequence}`, turnId: turn.id, role: 'agent', sequence, text, order: sequence };
+}
+
+function tool(turn: Turn, status: ToolDisplay['status']): ToolDisplay {
+  return { turnId: turn.id, toolCallId: 'read-1', title: '读取文件', kind: 'read', status };
+}
+
+function snapshot(data: Partial<SessionTimeline> = {}): SessionTimeline {
+  return { sessionId, turns: [], messages: [], tools: [], completedReplies: [], dispatchPaused: false, truncated: false, ...data };
+}
+
+test('a late bounded snapshot keeps the beginning and the key of a reply already on screen', () => {
+  const active = turn(1, 'running');
+  const input = { id: `${active.id}:user`, turnId: active.id, role: 'user' as const, sequence: 0, text: '我要保留完整内容'.repeat(160) };
+  const beginning = reply(active, 1, '开头。'.repeat(100));
+  const continuation = reply(active, 2, '继续。'.repeat(175));
+  const earlier = snapshot({ turns: [active], messages: [input, beginning] });
+  const projected = boundedTimeline(snapshot({ turns: [active], messages: [input, beginning, continuation] }), 897000);
+
+  expect(projected.truncated).toBe(true);
+  expect(projected.messages.map(message => message.id)).toEqual([input.id, continuation.id]);
+  expect(projected.messages[0]?.truncated).toBe(true);
+
+  const accumulated = mergeTranscriptWindow(earlier, projected);
+  expect(accumulated.messages).toEqual([input, beginning, continuation]);
+  expect(buildTimeline(accumulated)[0]?.blocks).toEqual([
+    { kind: 'assistant', key: 'assistant:1', text: beginning.text + continuation.text, streaming: true },
+  ]);
+});
+
+test('retains settled turns and their replies and reports while updating the current turn', () => {
+  const historical = turn(1, 'completed');
+  const active = turn(2, 'running');
+  const previousTool = tool(historical, 'completed');
+  const currentTool = tool(active, 'in_progress');
+  const completedReply = { activityId: historical.id, turnId: historical.id };
+  const settled = { ...active, state: 'failed' as const, reason: '工具执行失败' };
+  const failedTool = { ...currentTool, status: 'failed' as const, text: '命令退出' };
+  const previous = snapshot({
+    turns: [historical, active], messages: [reply(historical, 1, '已完成。')],
+    tools: [previousTool, currentTool], completedReplies: [completedReply],
+    plan: [{ content: '上一计划', priority: 'medium', status: 'in_progress' }],
+  });
+  const next = snapshot({ turns: [settled], tools: [failedTool], dispatchPaused: true, truncated: true });
+  const accumulated = mergeTranscriptWindow(previous, next);
+
+  expect(accumulated.turns).toEqual([historical, settled]);
+  expect(accumulated.messages).toEqual(previous.messages);
+  expect(accumulated.tools).toEqual([previousTool, failedTool]);
+  expect(accumulated.completedReplies).toEqual([completedReply]);
+  expect(accumulated.dispatchPaused).toBe(true);
+  expect(accumulated.plan).toBeUndefined();
+});
+
+test('an absent protected turn cannot retain a stale active status', () => {
+  const active = turn(1, 'running');
+  const upcoming = turn(2, 'queued');
+  const previous = snapshot({ turns: [active, upcoming], messages: [reply(active, 1, '运行中。')], tools: [tool(active, 'in_progress')] });
+  const next = snapshot({ turns: [upcoming], truncated: true });
+
+  expect(mergeTranscriptWindow(previous, next)).toEqual(next);
+});
+
+test('recovering omitted turn details keeps known attachments and respects the latest configuration revision', () => {
+  const active = turn(1, 'running');
+  const attachments = [{ path: 'example.md', kind: 'text' as const, size: 12, sha256: 'a'.repeat(64) }];
+  const configuration = { revision: 1, prompt: { image: false, audio: false, embeddedContext: false }, configOptions: [] };
+  const previous = snapshot({ turns: [{ ...active, attachments, configuration }] });
+  const preview = { ...active, detailsOmitted: true as const, attachmentCount: 1, configurationRevision: 2 };
+  const next = snapshot({ turns: [preview], truncated: true });
+
+  expect(mergeTranscriptWindow(previous, next).turns).toEqual([
+    { ...active, attachments, detailsOmitted: true, configurationRevision: 2 },
+  ]);
+  expect(mergeTranscriptWindow(previous, { ...next, turns: [{ ...preview, configurationRevision: 1 }] }).turns).toEqual([
+    { ...active, attachments, configuration },
+  ]);
+});
+
+test('an uncut projection or selection of another session starts from its own facts', () => {
+  const previous = snapshot({ turns: [turn(1, 'completed')] });
+  const otherSession = snapshot({ sessionId: randomUUID(), truncated: true });
+  const uncut = snapshot();
+
+  expect(mergeTranscriptWindow(previous, otherSession)).toBe(otherSession);
+  expect(mergeTranscriptWindow(previous, uncut)).toBe(uncut);
+});

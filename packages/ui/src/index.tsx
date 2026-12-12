@@ -6,6 +6,8 @@ import type { Disposer } from '@aork/sdk/server';
 import type { SnapshotEnvelope } from '@aork/sdk/durable';
 import { observeSavedSnapshot, validSnapshot } from './snapshot-stream.js';
 
+export { ActivityIndicator } from './activity-indicator.js';
+
 export function BootstrapFailure({ diagnostics, maintenance }: { diagnostics: Diagnostic[]; maintenance: string }) {
   return <main role="alert" style={{ maxWidth: 720, margin: '12vh auto', padding: 24, fontFamily: 'system-ui' }}>
     <h1 style={{ display: 'flex', alignItems: 'center', gap: 12 }}><img src="/assets/aork-mark.svg" width={36} height={36} alt="" draggable={false} />Aork 启动失败</h1>
@@ -98,7 +100,11 @@ export async function createUiRuntime(bootstrap: Bootstrap) {
     const visible = Object.freeze(declared.map(extension => ({ ...extension, ...bootstrap.ui.extensions.find(preference => preference.id === extension.id) }))
       .filter(extension => !extension.hidden)
       .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-      .map(({ id, label, icon, multiple, description, opensWith }) => Object.freeze({ id, ...(label ? { label } : {}), ...(icon ? { icon } : {}), ...(multiple ? { multiple } : {}), ...(description ? { description } : {}), ...(opensWith ? { opensWith } : {}) })));
+      .map(({ id, label, icon, multiple, description, opensWith, triggerOnly, defaultContent }) => Object.freeze({
+        id, ...(label ? { label } : {}), ...(icon ? { icon } : {}), ...(multiple ? { multiple } : {}),
+        ...(description ? { description } : {}), ...(opensWith ? { opensWith } : {}),
+        ...(triggerOnly ? { triggerOnly } : {}), ...(defaultContent ? { defaultContent } : {}),
+      })));
     extensionTargets.set(target, visible);
     return visible;
   }
@@ -134,12 +140,12 @@ export async function createUiRuntime(bootstrap: Bootstrap) {
         throw error;
       } finally { requests.delete(controller); }
     },
-    async command<T>(name: string, payload: unknown, commandId: string, options?: { version?: number }): Promise<T> {
+    async command<T>(name: string, payload: unknown, commandId: string, options?: { version?: number; signal?: AbortSignal }): Promise<T> {
       if (disposed || bootstrap.access.state !== 'authenticated') throw new Error('Open the local Host access URL to continue');
       if (name === 'auth.logout') accessRevision++;
       const started = generation;
       try {
-        const response = await fetch(`/api/commands/${encodeURIComponent(name)}`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Aork-CSRF': bootstrap.access.csrfToken ?? '' }, body: JSON.stringify({ apiVersion: 1, commandVersion: options?.version ?? 1, commandId, pluginGraphHash: bootstrap.pluginGraphHash, payload }) });
+        const response = await fetch(`/api/commands/${encodeURIComponent(name)}`, { method: 'POST', credentials: 'same-origin', ...(options?.signal ? { signal: options.signal } : {}), headers: { 'Content-Type': 'application/json', 'X-Aork-CSRF': bootstrap.access.csrfToken ?? '' }, body: JSON.stringify({ apiVersion: 1, commandVersion: options?.version ?? 1, commandId, pluginGraphHash: bootstrap.pluginGraphHash, payload }) });
         const value = await result<T>(response);
         if (name === 'auth.logout') {
           if (started === generation) setAccess({ state: 'unauthenticated' });

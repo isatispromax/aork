@@ -1,0 +1,136 @@
+.center { flex: none; }
+
+.trigger, .close, .action, .row {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font: inherit;
+}
+
+.trigger, .close {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--aork-radius-sm, 8px);
+    color: var(--aork-muted);
+}
+
+.trigger { position: relative; }
+.trigger[aria-expanded=true] { background: var(--aork-hover); color: var(--aork-text); }
+
+.badge {
+    position: absolute;
+    inset: 0 -3px auto auto;
+    min-width: 15px;
+    padding: 0 3px;
+    border: 1px solid var(--aork-surface);
+    border-radius: 999px;
+    background: var(--aork-primary-fill);
+    color: var(--aork-on-primary);
+    font-size: 9px;
+    font-weight: 650;
+    line-height: 13px;
+    pointer-events: none;
+}
+
+.panel {
+    position: fixed;
+    z-index: 6;
+    display: flex;
+    flex-direction: column;
+    width: min(358px, calc(100vw - 16px));
+    max-height: min(470px, var(--notice-available-height, 75dvh));
+    overflow: hidden;
+    border: 1px solid var(--aork-border);
+    border-radius: var(--aork-radius-lg, 16px);
+    background: var(--aork-surface);
+    color: var(--aork-text);
+    box-shadow: var(--aork-menu-shadow);
+}
+
+.header {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 49px;
+    padding: 0 9px 0 16px;
+    border-bottom: 1px solid var(--aork-border);
+}
+
+.header h2, .groupHeading h3 { margin: 0; }
+.header h2 { font-size: 14px; font-weight: 650; }
+.close { font-size: 18px; line-height: 1; }
+.body { overflow-y: auto; overscroll-behavior: contain; }
+.group { padding: 8px; }
+.group + .group { border-top: 1px solid var(--aork-border); }
+
+.groupHeading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 30px;
+    padding: 0 4px 0 8px;
+    color: var(--aork-text-secondary);
+}
+
+.groupHeading h3 { font-size: 12px; font-weight: 600; }
+.groupCount { margin-inline-start: 2px; color: var(--aork-muted); font-weight: 500; }
+.pager { display: flex; justify-content: flex-end; gap: 6px; padding: 4px; }
+.action { padding: 3px 4px; border-radius: 4px; color: var(--aork-info-text); font-size: 12px; }
+.action[aria-disabled=true] { color: var(--aork-muted); cursor: default; }
+.markAll { display: inline-flex; flex-direction: column; align-items: flex-start; }
+.actionError { color: var(--aork-muted); font-size: 11px; }
+.list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.list > li { min-width: 0; }
+
+.row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    min-height: 48px;
+    padding: 7px 8px;
+    border-radius: var(--aork-radius-sm, 8px);
+    color: inherit;
+    line-height: 1.35;
+    text-align: start;
+}
+
+.dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--aork-primary-fill); }
+.row[data-kind=pending] .dot { background: var(--aork-success); }
+.rowText { display: grid; flex: 1; min-width: 0; gap: 3px; }
+.rowText > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rowText strong { font-size: 13px; font-weight: 560; }
+.rowText > span { color: var(--aork-muted); font-size: 11px; }
+
+.statusTag {
+    flex: none;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: var(--aork-hover);
+    color: var(--aork-text-secondary);
+    font-size: 11px;
+}
+
+.row[data-kind=background] .dot { background: var(--aork-muted); }
+.row[data-kind=background][data-state=running] .dot { background: var(--aork-primary-fill); }
+.row[data-kind=background][data-state=completed] .dot { background: var(--aork-success); }
+.row[data-kind=background][data-state=failed] .dot { background: var(--aork-error); }
+.row[data-kind=pending] .statusTag, .row[data-state=completed] .statusTag {
+    background: var(--aork-success-soft);
+    color: var(--aork-success-text);
+}
+.row[data-state=running] .statusTag { color: var(--aork-info-text); }
+.row[data-state=failed] .statusTag { color: var(--aork-error); }
+
+.chevron { flex: none; color: var(--aork-muted); }
+.message { margin: 4px 8px; color: var(--aork-muted); font-size: 12px; }
+.empty { display: grid; justify-items: center; gap: 8px; padding: 30px 12px; color: var(--aork-muted); }
+.empty p { margin: 0; font-size: 13px; }
+
+@media (hover: hover) {
+    .trigger:hover, .close:hover, .action:hover, .row:hover:not(:disabled) { background: var(--aork-hover); }
+}

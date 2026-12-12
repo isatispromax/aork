@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { AorkError, isAorkError } from '@aork/sdk';
 import type { ServerPluginContext, ReadSnapshot, SyncTransaction } from '@aork/sdk/server';
 import { SESSIONS_SERVICE, type SessionsService } from '@aork/contracts/session';
-import { readPreferences, preferencesSchema, markReadSchema, pageParametersSchema, replySummarySchema, unreadPageSchema } from '@aork/contracts/workbench';
+import { readPreferences, preferencesSchema, markReadSchema, markAllReadSchema, markAllReadResultSchema, markUnreadSchema, pageParametersSchema, replySummarySchema, unreadPageSchema } from '@aork/contracts/workbench';
 export { persistence } from './persistence/repository.js';
 export function activate(context: ServerPluginContext) {
     const repository = context.repository;
@@ -18,18 +18,39 @@ export function activate(context: ServerPluginContext) {
     if (sessions)
         context.consumeFacts(sessions.replyFacts, { id: 'completedReplyProjection', events: changed, apply(fact, tx) {
                 const { principal, source: _source, ...value } = fact.payload;
+                if (!sessions?.getSession(value.sessionId, tx)) return { principal, events: [] };
                 const summary = replySummarySchema.parse(value);
                 repository.run(tx, 'insert', [summary.activityId, principal, summary.sessionId, JSON.stringify(summary)]);
                 return { principal, events: [{ type: 'workbench.unreadChanged', version: 1, entityId: summary.sessionId, payload: { sessionId: summary.sessionId } }] };
             } });
+    // Register after the completion projection so catch-up resolves the archive's exact cutoff.
+    if (sessions?.archivedReplyFacts) {
+        context.consumeFacts(sessions.archivedReplyFacts, {
+            id: 'archivedReplyProjection', events: changed,
+            apply({ payload: { principal, sessionId, throughActivityId } }, tx) {
+                const { changes } = repository.run(tx, 'readThrough', [principal, sessionId, principal, sessionId, throughActivityId]);
+                return { principal, events: changes ? [{ type: 'workbench.unreadChanged', version: 1, entityId: sessionId, payload: { sessionId } }] : [] };
+            },
+        });
+    }
+    if (sessions?.deletedSessionFacts) {
+        context.consumeFacts(sessions.deletedSessionFacts, {
+            id: 'deletedSessionProjection', events: changed,
+            apply({ payload: { principal, sessionId } }, tx) {
+                const { changes } = repository.run(tx, 'deleteSessionReplies', [principal, sessionId]);
+                return { principal, events: changes ? [{ type: 'workbench.unreadChanged', version: 1, entityId: sessionId, payload: { sessionId } }] : [] };
+            },
+        });
+    }
     function unread(identity: string, parameters: Readonly<Record<string, string>>, tx?: ReadSnapshot | SyncTransaction) {
         const parsed = pageParametersSchema.safeParse(parameters);
         if (!parsed.success)
             throw new AorkError('WORKBENCH_QUERY_INVALID', 'Choose a valid page cursor', 400);
+        const statement = parsed.data.order === 'newest' ? 'listNewest' : 'list';
         const rows = repository.all<{
             cursor: string;
             record: string;
-        }>('list', [identity, parsed.data.after], tx);
+        }>(statement, [identity, parsed.data.after], tx);
         const count = repository.all<{
             count: number;
         }>('count', [identity], tx)[0]!.count;
@@ -45,6 +66,36 @@ export function activate(context: ServerPluginContext) {
                 repository.run(tx, 'read', [request.identity!, payload.sessionId, id]);
             return { result: payload, events: [{ type: 'workbench.unreadChanged', version: 1, entityId: payload.sessionId, payload: { sessionId: payload.sessionId } }] };
         } });
+    context.durableCommand('workbench.markAllRead', {
+        version: 1, payload: markAllReadSchema, result: markAllReadResultSchema,
+        events: { 'workbench.unreadBatchChanged': { version: 1, payload: markAllReadResultSchema } },
+        execute({ throughActivityId }, _prepared, tx, request) {
+            const principal = request.identity!;
+            // The cutoff comes from the newest reply in the caller's snapshot. A reply
+            // committed after that snapshot must remain unread, even during a retry.
+            const reply = repository.all<{ cursor: string }>('getOwnedReply', [principal, throughActivityId], tx)[0];
+            if (!reply) throw new AorkError('REPLY_UNAVAILABLE', '用于标记已读的回复暂不可用', 404);
+            const { changes: count } = repository.run(tx, 'readAllThrough', [principal, reply.cursor]);
+            const result = { count };
+            const events = count ? [{ type: 'workbench.unreadBatchChanged', version: 1, entityId: throughActivityId, payload: result }] : [];
+            return { result, events };
+        },
+    });
+    context.durableCommand('workbench.markUnread', {
+        version: 1, payload: markUnreadSchema, result: markReadSchema, events: changed,
+        execute({ sessionId }, _prepared, tx, request) {
+            const principal = request.identity!;
+            const reply = repository.all<{ id: string; opened: number }>('latestReply', [principal, sessionId], tx)[0];
+            if (!reply) throw new AorkError('REPLY_UNAVAILABLE', '没有可标记的已完成回复', 404);
+            const session = sessions?.getSession(sessionId, tx);
+            if (!session) throw new AorkError('SESSION_UNAVAILABLE', '会话暂不可用', 404);
+            if (session.status === 'archived') throw new AorkError('SESSION_ARCHIVED', '已归档的会话无法标记为未读', 409);
+            const result = { sessionId, activityIds: [reply.id] };
+            if (!reply.opened) return { result, events: [] };
+            repository.run(tx, 'reopenReply', [principal, sessionId, reply.id]);
+            return { result, events: [{ type: 'workbench.unreadChanged', version: 1, entityId: sessionId, payload: { sessionId } }] };
+        },
+    });
     function preferences(identity: string, tx?: ReadSnapshot | SyncTransaction) { const row = repository.all<{
         record: string;
     }>('preferences', [identity], tx)[0]; return readPreferences(row ? JSON.parse(row.record) : undefined); }

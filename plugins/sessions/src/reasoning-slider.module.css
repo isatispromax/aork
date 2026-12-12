@@ -1,0 +1,151 @@
+.section {
+  flex: none;
+  margin: 3px 4px 0;
+  padding: 8px 8px 5px;
+  border-top: 1px solid var(--aork-border);
+}
+
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  color: var(--aork-text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.value {
+  color: var(--aork-text);
+  font-weight: 550;
+  animation: reasoning-value-in 160ms ease-out;
+}
+
+@keyframes reasoning-value-in {
+  from { opacity: 0.65; transform: translateY(3px); }
+}
+
+.control {
+  --reasoning-thumb-size: 28px;
+  --reasoning-stop-size: 4px;
+  /* The first and last stops sit half a native thumb in from either edge. */
+  --reasoning-position: calc(var(--reasoning-thumb-size) / 2 + (100% - var(--reasoning-thumb-size)) * var(--reasoning-progress));
+  position: relative;
+  height: 32px;
+  margin-top: 2px;
+  direction: ltr;
+}
+
+.visual {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.track {
+  position: absolute;
+  inset: 4px 0;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--aork-selected);
+  box-shadow: inset 0 0 0 1px var(--aork-border);
+}
+
+.fill {
+  position: relative;
+  width: var(--reasoning-position);
+  height: 100%;
+  border-radius: inherit;
+  background: var(--aork-primary-fill);
+  transition: width 120ms ease-out;
+}
+
+.fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--aork-primary-fill), color-mix(in srgb, var(--aork-primary-fill) 78%, var(--aork-on-primary)));
+  opacity: 0;
+  transition: opacity 200ms ease-out;
+}
+
+.fill[data-max]::after { opacity: 1; }
+
+.stops {
+  position: absolute;
+  inset-block: 0;
+  inset-inline: calc((var(--reasoning-thumb-size) - var(--reasoning-stop-size)) / 2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.stops span {
+  flex: none;
+  width: var(--reasoning-stop-size);
+  height: var(--reasoning-stop-size);
+  border-radius: 50%;
+  background: var(--aork-text-caption);
+  transition: background-color 120ms ease-out;
+}
+
+.stops span[data-passed] { background: color-mix(in srgb, var(--aork-on-primary) 58%, transparent); }
+
+.thumb {
+  position: absolute;
+  top: 50%;
+  left: var(--reasoning-position);
+  width: var(--reasoning-thumb-size);
+  height: var(--reasoning-thumb-size);
+  border-radius: 50%;
+  background: var(--aork-on-primary);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 20%), 0 0 0 0.5px rgb(0 0 0 / 8%);
+  transform: translate(-50%, -50%);
+  transition: left 120ms ease-out;
+}
+
+.input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  appearance: none;
+  opacity: 0;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.input::-webkit-slider-thumb {
+  width: var(--reasoning-thumb-size);
+  height: var(--reasoning-thumb-size);
+  margin-top: 2px;
+  border: 0;
+  appearance: none;
+}
+
+.input::-webkit-slider-runnable-track { height: 32px; }
+.input::-moz-range-track { height: 32px; }
+
+.input::-moz-range-thumb {
+  width: var(--reasoning-thumb-size);
+  height: var(--reasoning-thumb-size);
+  border: 0;
+}
+
+.control:has(.input:focus-visible) .thumb {
+  outline: 2px solid var(--aork-accent);
+  outline-offset: 3px;
+}
+
+.control[data-disabled] .visual { opacity: 0.65; }
+.control[data-disabled] .input { cursor: default; }
+
+@media (prefers-reduced-motion: reduce) {
+  .value { animation: none; }
+  .fill, .fill::after, .stops span, .thumb { transition: none; }
+}

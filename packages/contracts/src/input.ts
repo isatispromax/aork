@@ -21,7 +21,11 @@ export const configurationChangeSchema=z.discriminatedUnion('kind',[
   z.object({kind:z.literal('option'),configId:identifier,value:z.union([identifier,z.boolean()])}).strict(),
 ]);
 export type ConfigurationChange=z.infer<typeof configurationChangeSchema>;
-export const configureRunSchema=z.object({runId:z.uuid(),generation:z.number().int().positive(),expectedRevision:z.number().int().positive(),change:configurationChangeSchema}).strict();
+export const configureRunSchema = z.object({
+  runId: z.uuid(), generation: z.number().int().positive(), expectedRevision: z.number().int().positive(),
+  change: configurationChangeSchema, duringTurn: z.literal(true).optional(),
+}).strict();
+export type ConfigureRunInput = z.infer<typeof configureRunSchema>;
 export const configurationOperationSchema=z.object({id:z.uuid(),expectedRevision:z.number().int().positive().optional(),sequence:z.number().int().positive().optional(),state:z.enum(['accepted','dispatching','applied','failed','delivery_unknown']),change:configurationChangeSchema,reason:z.string().max(500).optional()}).strict();
 /** Attachments either reference a Workspace file path or a registered Artifact version.
  * Both forms capture immutable content at acceptance; capability rules apply equally. */

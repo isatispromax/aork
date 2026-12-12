@@ -1,0 +1,215 @@
+.details {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--aork-border);
+  border-radius: var(--aork-radius-xl);
+  background: color-mix(in srgb, var(--aork-surface) 40%, var(--aork-background));
+  color: var(--aork-text-secondary);
+}
+
+.details[data-execution] {
+  padding-inline: 16px;
+  background: var(--aork-surface);
+}
+
+.section {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.section + .section {
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--aork-border);
+}
+
+.sectionHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.section h4 {
+  margin: 0;
+  color: var(--aork-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.viewport {
+  max-height: 240px;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.commandResult {
+  max-height: 5lh;
+  line-height: 20px;
+}
+
+.text {
+  margin: 0;
+  color: var(--aork-text-secondary);
+  font: 13px/20px var(--aork-font);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.text[data-monospace] { font-family: var(--aork-font-code); }
+.section[data-error] :is(h4, .text) { color: var(--aork-error); }
+
+:is(.viewport, .code):focus-visible {
+  outline: 2px solid var(--aork-accent);
+  outline-offset: -2px;
+}
+
+.file,
+.references {
+  min-width: 0;
+  border: 1px solid var(--aork-border);
+  border-radius: var(--aork-radius-lg);
+  background: var(--aork-surface);
+  overflow: hidden;
+}
+
+.file, .code {
+  --diff-add-text: color-mix(in srgb, var(--aork-success) 70%, var(--aork-text));
+  --diff-remove-text: color-mix(in srgb, var(--aork-error) 70%, var(--aork-text));
+}
+
+.fileHeader {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 12px;
+  color: var(--aork-text-secondary);
+  font: 12px/18px var(--aork-font-code);
+}
+
+.fileHeader svg,
+.references svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--aork-text-tertiary);
+}
+
+.path {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
+.counts {
+  display: inline-flex;
+  flex: none;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.added { color: var(--diff-add-text); }
+.removed { color: var(--diff-remove-text); }
+
+.code {
+  max-height: 240px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--aork-border);
+  background: var(--aork-code);
+  color: var(--aork-text);
+  font: 12px/20px var(--aork-font-code);
+  font-variant-numeric: tabular-nums;
+}
+
+.line {
+  display: grid;
+  grid-template-columns: repeat(2, 4ch) 2ch minmax(0, 1fr);
+  min-height: 20px;
+  padding: 0 8px 0 2px;
+}
+
+.line[data-change='add'] {
+  background: color-mix(in srgb, var(--aork-success) 11%, transparent);
+  --change-color: var(--diff-add-text);
+}
+
+.line[data-change='remove'] {
+  background: color-mix(in srgb, var(--aork-error) 10%, transparent);
+  --change-color: var(--diff-remove-text);
+}
+
+.lineNumber,
+.lineMark {
+  color: var(--change-color, var(--aork-text-secondary));
+  user-select: none;
+}
+
+.lineNumber {
+  overflow: hidden;
+  padding-right: 1ch;
+  text-align: right;
+  text-overflow: ellipsis;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+
+.lineMark { text-align: center; }
+
+.line code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  font: inherit;
+}
+
+.lineEnding {
+  margin-inline-start: 1ch;
+  color: var(--aork-text-secondary);
+  font-size: 11px;
+  user-select: none;
+}
+
+.gap {
+  padding-inline: 10px;
+  color: var(--aork-text-tertiary);
+  background: var(--aork-surface);
+}
+
+.references {
+  margin: 0;
+  padding: 2px 12px;
+  list-style: none;
+}
+
+.references li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 0;
+  color: var(--aork-text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.references li + li { border-top: 1px solid var(--aork-border); }
+.references li > :nth-child(2) { flex-shrink: 0; }
+
+.referenceName {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--aork-text-tertiary);
+}
+
+.note {
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--aork-text-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+}

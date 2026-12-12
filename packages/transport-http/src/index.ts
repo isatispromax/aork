@@ -180,6 +180,9 @@ export function createHttpTransport(options: {
   app.server.on('upgrade', (request, socket, head) => {
     const reject = (status: number, reason: string) => { if (!socket.destroyed) socket.end(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); };
     const admissionTimer = setTimeout(() => socket.destroy(), 5000); admissionTimer.unref();
+    // Node hands the upgrade socket over without an error listener. A client that resets the
+    // connection during the handshake would raise an unhandled 'error' event and stop the host.
+    socket.on('error', () => { clearTimeout(admissionTimer); socket.destroy(); });
     void (async () => {
       requireOrigin(request.headers.origin);
       const original = requestContext({ headers: request.headers, ip: request.socket.remoteAddress ?? 'unknown' });

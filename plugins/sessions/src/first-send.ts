@@ -4,6 +4,7 @@ import type { NegotiatedInput } from '@aork/contracts/input';
 import { useMemo, useSyncExternalStore } from 'react';
 import { composerState } from './composer-draft.js';
 import { negotiatedInputSchema } from '@aork/contracts/input';
+import { sendTextSchema } from '@aork/contracts/session';
 import type { AgentOptionRecord } from '@aork/contracts/session';
 import type { ProviderDetection } from '@aork/contracts/agent';
 
@@ -15,9 +16,13 @@ export interface FirstSend {
   attachments: AttachmentReference[];
   /** The mode and options chosen before the Agent advertised its own; applied once it has. */
   configuration: { modeId?: string | undefined; options: Record<string, string> };
+  /** The selected thinking level only applies if its model is active after negotiation. */
+  modelReasoning?: ModelReasoningChoice;
   /** Command identities kept across retries: a replayed receipt starts no second Run or Turn. */
   startCommandId: string;
   sendCommandId: string;
+  /** The configuration used by an in-flight send. Retries reuse it with the original command ID. */
+  expectedConfiguration?: { runId: string; revision: number };
 }
 const firstSendKey = (identity: string, sessionId: string) => `aork.firstSend:${identity}:${sessionId}`;
 function read(key: string): unknown { try { return JSON.parse(sessionStorage.getItem(key) ?? 'null'); } catch { return null; /* storage unavailable: nothing is handed over */ } }
@@ -29,13 +34,41 @@ function configurationOf(value: Record<string, unknown>): FirstSend['configurati
   if (value.options && typeof value.options === 'object' && !Array.isArray(value.options)) for (const [name, choice] of Object.entries(value.options as Record<string, unknown>)) if (typeof choice === 'string') options[name] = choice;
   return { ...(modeId !== undefined ? { modeId } : {}), options };
 }
+
+export interface ModelReasoningChoice { modelId: string; optionId: string; value: string }
+export type SavedAgentConfiguration = FirstSend['configuration'] & { modelReasoning?: ModelReasoningChoice[] };
+
+function isModelReasoningChoice(value: unknown): value is ModelReasoningChoice {
+  if (!value || typeof value !== 'object') return false;
+  const choice = value as Record<string, unknown>;
+  return typeof choice.modelId === 'string' && typeof choice.optionId === 'string' && typeof choice.value === 'string';
+}
+
+export function savedAgentConfiguration(value: unknown): SavedAgentConfiguration {
+  if (!value || typeof value !== 'object') return { options: {} };
+  const raw = value as Record<string, unknown>;
+  const configuration = configurationOf(raw);
+  const modelReasoning = Array.isArray(raw.modelReasoning) ? raw.modelReasoning.filter(isModelReasoningChoice).slice(0, 16) : [];
+  return modelReasoning.length ? { ...configuration, modelReasoning } : configuration;
+}
+
+export function rememberModelReasoning(configuration: SavedAgentConfiguration, choice: ModelReasoningChoice): SavedAgentConfiguration {
+  return { ...configuration, modelReasoning: [choice, ...(configuration.modelReasoning ?? []).filter(item => item.modelId !== choice.modelId)].slice(0, 16) };
+}
 export function readFirstSend(identity: string, sessionId: string): FirstSend | undefined {
   const saved = read(firstSendKey(identity, sessionId));
   if (!saved || typeof saved !== 'object') return undefined;
   const value = saved as Record<string, unknown>;
   const attachments = attachmentReferenceSchema.array().max(INPUT_LIMITS.attachments).safeParse(value.attachments ?? []);
   if (typeof value.text !== 'string' || !value.text.trim() || !attachments.success || typeof value.startCommandId !== 'string' || typeof value.sendCommandId !== 'string') return undefined;
-  return { text: value.text, attachments: attachments.data, configuration: configurationOf(value.configuration && typeof value.configuration === 'object' ? value.configuration as Record<string, unknown> : {}), startCommandId: value.startCommandId, sendCommandId: value.sendCommandId };
+  const expectedConfiguration = sendTextSchema.shape.expectedConfiguration.safeParse(value.expectedConfiguration);
+  return {
+    text: value.text, attachments: attachments.data,
+    configuration: configurationOf(value.configuration && typeof value.configuration === 'object' ? value.configuration as Record<string, unknown> : {}),
+    ...(isModelReasoningChoice(value.modelReasoning) ? { modelReasoning: value.modelReasoning } : {}),
+    startCommandId: value.startCommandId, sendCommandId: value.sendCommandId,
+    ...(expectedConfiguration.success && expectedConfiguration.data ? { expectedConfiguration: expectedConfiguration.data } : {}),
+  };
 }
 export const writeFirstSend = (identity: string, sessionId: string, value: FirstSend) => write(firstSendKey(identity, sessionId), value);
 export const clearFirstSend = (identity: string, sessionId: string) => remove(firstSendKey(identity, sessionId));
@@ -61,18 +94,21 @@ export function readAgentOptions(identity: string, providerId: string): Negotiat
 }
 export const writeAgentOptions = (identity: string, providerId: string, negotiated: NegotiatedInput) => write(optionsKey(identity, providerId), negotiated);
 /** What the new-Session surface offers a type: what the Sessions owner kept from the type's latest Run, when that Run ran the adapter the type now shows; otherwise what this tab kept itself. A kept record of another adapter version is not offered: the type's choices may have changed with it. */
+export function matchingAgentOptionRecord(choice: AgentChoice | undefined, kept: readonly AgentOptionRecord[] | undefined, detected: ProviderDetection | undefined) {
+  return kept?.find(item => item.providerId === choice?.providerId && detected?.status === 'available' && detected.version === item.adapterVersion);
+}
+
 export function offeredAgentOptions(identity: string, choice: AgentChoice | undefined, kept: readonly AgentOptionRecord[] | undefined, detected: ProviderDetection | undefined): NegotiatedInput | undefined {
   if (!choice) return undefined;
-  const record = kept?.find(item => item.providerId === choice.providerId && detected?.status === 'available' && detected.version === item.adapterVersion);
+  const record = matchingAgentOptionRecord(choice, kept, detected);
   return record?.negotiated ?? readAgentOptions(identity, choice.providerId);
 }
 /** The mode and options chosen for an Agent type, kept across Sessions. */
 const configurationKey = (identity: string, providerId: string) => `aork.agentConfiguration:${identity}:${providerId}`;
-export function readAgentConfiguration(identity: string, providerId: string): FirstSend['configuration'] {
-  const saved = read(configurationKey(identity, providerId));
-  return saved && typeof saved === 'object' ? configurationOf(saved as Record<string, unknown>) : { options: {} };
+export function readAgentConfiguration(identity: string, providerId: string): SavedAgentConfiguration {
+  return savedAgentConfiguration(read(configurationKey(identity, providerId)));
 }
-export const writeAgentConfiguration = (identity: string, providerId: string, configuration: FirstSend['configuration']) => write(configurationKey(identity, providerId), configuration);
+export const writeAgentConfiguration = (identity: string, providerId: string, configuration: SavedAgentConfiguration) => write(configurationKey(identity, providerId), configuration);
 
 /** Where a Session's first input is: shown by the transcript as the message waiting to go, and
  * driven by its composer. Shared in memory so both read one state; a fresh page reads the tab's

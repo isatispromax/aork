@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 
 /** The default settings layer, opened when it is closed and showing `section`: the name its
- * navigation lists — 外观, or a section's own label such as 插件 or Agent 配置. Opening lands on
+ * navigation lists — 外观, or a section's own label such as 插件 or Agent 选项. Opening lands on
  * 外观, so a caller wanting another section always names it. A layer left open is reused rather
  * than opened again: it covers the button that opened it. Returns the layer. */
 export async function openSettings(page: Page, section?: string): Promise<Locator> {

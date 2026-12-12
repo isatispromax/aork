@@ -16,7 +16,7 @@ type Host = Awaited<ReturnType<typeof import('../fixtures/session-host.js').sess
 /** The panel types the installed profile offers the right region, in the order the start page lists them. */
 function panelTypes(host: Host) {
     return host.bootstrap.plugins.flatMap(plugin => plugin.manifest.ui.extensions
-        .filter(extension => extension.target === 'aork.workbench.inspector-tabs@1')
+        .filter(extension => extension.target === 'aork.workbench.inspector-tabs@1' && !extension.triggerOnly)
         .map(extension => ({ id: `${plugin.id}:${extension.id}`, label: extension.label ?? extension.id, order: extension.order ?? 0 })))
         .map(type => ({ ...type, ...host.bootstrap.profile.ui.extensions.find(preference => preference.id === type.id) }))
         .filter(type => !type.hidden)
@@ -40,8 +40,9 @@ test('the right region opens on its start page, where a picked panel type become
         expect(types.length).toBeGreaterThan(1);
         await expect(chipIn(right, '开始')).toHaveAttribute('aria-selected', 'true');
         for (const name of ['全屏右侧栏', '切换右侧栏宽度', '关闭右侧栏']) await expect(control(right, name)).toBeVisible();
-        // One capsule per installed panel type, in the profile's order, naming the type and what it is for.
+        // Both Agent panels need a specific target. Neither appears among manual choices.
         await expect(entries).toHaveCount(types.length);
+        await expect(entries.filter({ hasText: /工作流 Agent|子代理/ })).toHaveCount(0);
         for (const [index, type] of types.entries()) await expect(entries.nth(index)).toContainText(type.label);
         expect(types[0]!.label).toBe('文件');
         // Four types or fewer each get a line under the name; a longer list keeps names only.
@@ -61,6 +62,8 @@ test('the right region opens on its start page, where a picked panel type become
         await control(right, '新建标签页').click();
         await expect(strip.getByRole('tab')).toHaveCount(2);
         await expect(chipIn(right, '开始')).toHaveAttribute('aria-selected', 'true');
+        await expect(entries).toHaveCount(types.length);
+        await expect(entries.filter({ hasText: /工作流 Agent|子代理/ })).toHaveCount(0);
         await expect(control(right, '新建标签页')).toHaveCount(0);
         // Chips select on click, and on the keyboard in the tabs pattern.
         await chipIn(right, '文件').click();
@@ -90,8 +93,21 @@ test('the right region opens on its start page, where a picked panel type become
         await expect(strip.getByRole('tab')).toHaveCount(1);
         await expect(chipIn(right, '开始')).toBeVisible();
         await expect(right.getByRole('region', { name: '文件分区', exact: true })).toHaveCount(0);
+        // Restore a previous layout with both retired landing pages behind a real tab.
+        await page.evaluate(sessionId => {
+            const key = `aork.inspector.v1.${sessionId}`;
+            const saved = JSON.parse(localStorage.getItem(key)!);
+            const { layout } = saved;
+            for (const [kind, content] of [['sessions:subagents', 'directory'], ['sessions:workflow-agent', 'intro']]) {
+                const id = `t-old-${content}`;
+                layout.tabs[id] = { id, kind, content };
+                layout.nodes[layout.rootId].tabs.push(id);
+            }
+            localStorage.setItem(key, JSON.stringify(saved));
+        }, session.id);
         await show(page, env, session.id);
         await expect(chipIn(right, '文件')).toHaveAttribute('aria-selected', 'true');
+        await expect(strip.getByRole('tab')).toHaveCount(1);
         await page.reload();
         await expect(chipIn(right, '文件')).toHaveAttribute('aria-selected', 'true');
         await expect(strip.getByRole('tab')).toHaveCount(1);
@@ -196,9 +212,9 @@ test('the right region splits beside itself, floats a dragged tab and goes fulls
 /** Every abort of a tab's signal that a probe body saw, in order. */
 const aborted = (page: import('@playwright/test').Page): Promise<string[]> => page.evaluate(() => (window as unknown as { __aorkInspectorProbes?: { aborted: string[] } }).__aorkInspectorProbes?.aborted ?? []);
 
-test('a region with a single panel type opens on that type, and the add control still opens the start page', async ({ page }) => {
+test('a region with one manual panel type opens it even with trigger-only panels installed', async ({ page }) => {
     const { inspectorProbes } = await import('../fixtures/workbench-host.js');
-    // Every other declared type is hidden, so Files is the region's one type.
+    // Both Agent panels are still registered. Only Files can open without a target.
     const f = await inspectorProbes('workspace:files-section');
     try {
         await page.setViewportSize({ width: 1440, height: 940 });

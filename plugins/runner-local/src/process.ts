@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { isAbsolute } from 'node:path';
 import { AorkError } from '@aork/sdk';
-import { HOST_LAUNCH_ENVIRONMENT_NAMES, PROVIDER_LAUNCH_ENVIRONMENT_NAMES } from '@aork/contracts/agent';
+import { HOST_LAUNCH_ENVIRONMENT_NAMES, NATIVE_EXECUTABLE_ENVIRONMENT_NAMES, PROVIDER_LAUNCH_ENVIRONMENT_NAMES } from '@aork/contracts/agent';
 import type { LocalRunner, ManagedProcess, ManagedWorkObserver } from '@aork/contracts/runner';
 
 type Launch = Parameters<LocalRunner['spawn']>[1];
@@ -9,6 +9,7 @@ type Launch = Parameters<LocalRunner['spawn']>[1];
 // Provider-controlled names arriving only through the Profiles launch environment grant; the
 // Runner still enforces the same fixed allowlist at spawn time.
 const environmentNames = new Set<string>([...HOST_LAUNCH_ENVIRONMENT_NAMES, ...PROVIDER_LAUNCH_ENVIRONMENT_NAMES]);
+const nativeExecutableNames = new Set<string>(NATIVE_EXECUTABLE_ENVIRONMENT_NAMES);
 const pollMilliseconds = 20;
 const inputGraceMilliseconds = 100;
 const terminateMilliseconds = 1000;
@@ -23,7 +24,8 @@ function environment(launch: Launch): Record<string, string> {
   const values: Record<string, string> = Object.create(null);
   let bytes = 0;
   for (const [name, value] of Object.entries(launch.environment)) {
-    if (!environmentNames.has(name) || typeof value !== 'string' || value.includes('\0')) throw new AorkError('RUNNER_ENVIRONMENT_INVALID', 'Run environment contains an unsupported value');
+    const nativeExecutable = nativeExecutableNames.has(name);
+    if (typeof value !== 'string' || value.includes('\0') || (nativeExecutable ? !isAbsolute(value) : !environmentNames.has(name))) throw new AorkError('RUNNER_ENVIRONMENT_INVALID', 'Run environment contains an unsupported value');
     bytes += Buffer.byteLength(name) + Buffer.byteLength(value);
     if (bytes > 32768) throw new AorkError('RUNNER_ENVIRONMENT_INVALID', 'Run environment exceeds the supported size');
     values[name] = value;

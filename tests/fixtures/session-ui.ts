@@ -97,9 +97,10 @@ export async function openSessionDetails(page: Page): Promise<Locator> {
 }
 
 /** Switches the workbench theme through the settings layer. */
-export async function setTheme(page: Page, theme: '浅色' | '深色'): Promise<void> {
+export async function setTheme(page: Page, theme: 'light' | 'dark'): Promise<void> {
     await openSettings(page, '外观');
-    await page.getByRole('dialog', { name: '设置', exact: true }).getByRole('radio', { name: theme, exact: true }).click();
+    const name = theme === 'dark' ? '月之暗面' : '月之亮面';
+    await page.getByRole('dialog', { name: '设置', exact: true }).getByRole('radio', { name, exact: true }).click();
     await page.getByRole('button', { name: '返回工作台', exact: true }).click();
 }
 
@@ -113,12 +114,19 @@ export function completedTurn(page: Page, order: number): Locator {
     return page.locator(`article[data-state="completed"][aria-label="轮次 ${order}"]`);
 }
 
-/** A finished Turn whose process group is open: the group folds to its summary once the Turn
- * finished and is no longer the latest one, so reading its tool rows expands the group first. */
+/** Reveals each process subgroup, opening the whole-turn work disclosure first if it exists. */
+export async function revealProcessGroups(turn: Locator): Promise<void> {
+    const work = turn.locator('button[data-turn-work][aria-expanded="false"]');
+    if (await work.isVisible()) await work.click();
+    for (const toggle of await turn.locator('[data-chat-group]:not([data-flat]) > button').all()) {
+        if (await toggle.isVisible() && (await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
+    }
+}
+
+/** A finished Turn, with its process rows accessible. */
 export async function openProcessGroup(page: Page, order: number): Promise<Locator> {
     const turn = completedTurn(page, order);
     await expect(turn).toBeVisible();
-    const group = turn.locator('[data-chat-group] > button');
-    if ((await group.getAttribute('aria-expanded')) === 'false') await group.click();
+    await revealProcessGroups(turn);
     return turn;
 }

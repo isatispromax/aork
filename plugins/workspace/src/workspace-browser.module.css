@@ -272,6 +272,7 @@
 
 /* The folder of the Workspace the shown Session belongs to — or that contains it — carries the accent. */
 .browser .folderActive { color: var(--aork-accent); }
+.browser .activity { pointer-events: none; }
 
 /* Leading cell: the folder by default; under the pointer it gives way to the disclosure triangle. */
 .browser .chevron { display: none; color: var(--aork-muted); }

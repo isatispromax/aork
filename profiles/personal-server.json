@@ -116,6 +116,12 @@
       "id": "agent-applications",
       "version": "0.1.0",
       "enabled": true
+    },
+    {
+      "id": "cc-switch",
+      "version": "0.1.0",
+      "enabled": true,
+      "grants": ["process.spawn"]
     }
   ],
   "ui": {
@@ -155,8 +161,6 @@
       "aork.workspace.page@1": "workspace:page",
       "aork.sessions.header@1": "sessions:header",
       "aork.sessions.actions@1": "sessions:actions",
-      "aork.sessions.recovery@1": "sessions:recovery",
-      "aork.sessions.native-history@1": "sessions:native-history",
       "aork.artifacts.registration@1": "artifacts:registration",
       "aork.artifacts.list@1": "artifacts:list",
       "aork.artifacts.versions@1": "artifacts:versions",

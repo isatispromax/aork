@@ -4,8 +4,9 @@ import type { UiRuntime, ViewProps } from '@aork/sdk/client';
 import type { CommandReceipt } from '@aork/sdk/durable';
 import { readWorkbenchSelection, withWorkbenchSelection, workspaceOverviewSchema } from '@aork/contracts/workspace';
 import type { Workspace, WorkspaceOverview } from '@aork/contracts/workspace';
-import { SESSION_ROWS, sessionsProjectionSchema } from '@aork/contracts/session';
+import { isSessionWorking, SESSION_ROWS, sessionsProjectionSchema } from '@aork/contracts/session';
 import type { SessionRowsContext, SessionsProjection } from '@aork/contracts/session';
+import { ActivityIndicator } from '@aork/ui';
 import { DirectoryPicker } from './directory-picker.js';
 import { FileMenu } from './file-menu.js';
 import type { MenuAnchor, MenuItem } from './file-menu.js';
@@ -140,7 +141,7 @@ export function WorkspaceBrowser({ runtime }: ViewProps): ReactNode {
   const currentWorkspaceId = sessionWorkspace(chosen.sessionId ?? null) ?? (chosen.sessionId ? undefined : chosen.workspaceId ?? undefined);
   const registered = new Set(workspaces.map(item => item.id));
   // Sessions whose registration is gone trail in 未分组; until the Workspace list lands none is known to be there.
-  const ungrouped = rowsAvailable && overview !== undefined && projection !== undefined && projection.sessions.some(item => !registered.has(item.session.workspaceId));
+  const ungrouped = rowsAvailable && overview !== undefined && projection !== undefined && projection.sessions.some(item => item.session.status === 'open' && !registered.has(item.session.workspaceId));
 
   const toggle = (id: string) => updateView({ collapsed: view.collapsed[id] ? omit(view.collapsed, [id]) : { ...view.collapsed, [id]: true } });
   const createIn = (workspaceId: string) => select({ workspaceId, sessionId: null, creatingSession: true });
@@ -236,6 +237,21 @@ export function WorkspaceBrowser({ runtime }: ViewProps): ReactNode {
   }, [searchOpen, query]);
 
   const nodes = navTree(workspaces, treeMode, new Set(Object.keys(view.collapsed)));
+  const workingGroups = new Set<string>();
+  for (const entry of projection?.sessions ?? []) {
+    if (isSessionWorking(entry)) workingGroups.add(entry.session.workspaceId);
+  }
+  const ungroupedWorking = [...workingGroups].some(id => !registered.has(id));
+  // The navigation tree keeps folded descendants, so their activity can still reach a visible parent.
+  function rollUpActivity({ workspace, children }: NavNode<Workspace>): boolean {
+    let working = workingGroups.has(workspace.id);
+    for (const child of children) {
+      if (rollUpActivity(child)) working = true;
+    }
+    if (working) workingGroups.add(workspace.id);
+    return working;
+  }
+  if (treeMode && workingGroups.size > 0) nodes.forEach(rollUpActivity);
   const rowsContext = (scope: SessionRowsContext['scope']): SessionRowsContext => ({ scope, orderBy: view.orderBy, depth: 0, onManualOrder: () => updateView({ orderBy: 'manual' }), ...(reveal ? { revealSessionId: reveal } : {}), onRevealed });
   const containsCurrent = (id: string): boolean => currentWorkspaceId === id || (treeMode && currentWorkspaceId !== undefined && isDescendant(id, currentWorkspaceId, workspaces));
   const renderNode = (node: NavNode<Workspace>, depth: number): ReactNode => {
@@ -243,7 +259,7 @@ export function WorkspaceBrowser({ runtime }: ViewProps): ReactNode {
     const marker = dragging?.over?.id === workspace.id ? dragging.over.half : undefined;
     return <div key={workspace.id} className={styles.groupSection} data-workspace-group={workspace.id} data-drop={marker}
       style={{ '--workspace-indent': `${depth * 12}px` } as CSSProperties}>
-      <WorkspaceRow workspace={workspace} expanded={expanded} active={containsCurrent(workspace.id)} dragging={dragging?.workspaceId === workspace.id}
+      <WorkspaceRow workspace={workspace} expanded={expanded} active={containsCurrent(workspace.id)} working={workingGroups.has(workspace.id)} dragging={dragging?.workspaceId === workspace.id}
         menuOpen={menu !== undefined && menuFor.current?.id === workspace.id}
         onToggle={() => toggle(workspace.id)} onCreate={() => createIn(workspace.id)} onMenu={event => openMenu(event, workspace)}
         onPointerDown={event => rowPointerDown(event, workspace)} onPointerMove={rowPointerMove} onPointerEnd={rowPointerEnd}
@@ -281,7 +297,7 @@ export function WorkspaceBrowser({ runtime }: ViewProps): ReactNode {
           ? rowsAvailable && runtime.renderView(SESSION_ROWS, rowsContext({ kind: 'flat' }))
           : <div role="tree" aria-label="工作区">
             {nodes.map(node => renderNode(node, 0))}
-            {ungrouped && <UngroupedGroup expanded={!view.collapsed[UNGROUPED]} onToggle={() => toggle(UNGROUPED)}
+            {ungrouped && <UngroupedGroup expanded={!view.collapsed[UNGROUPED]} working={ungroupedWorking} onToggle={() => toggle(UNGROUPED)}
               rows={rowsAvailable ? runtime.renderView(SESSION_ROWS, rowsContext({ kind: 'group', workspaceId: null })) : null} />}
           </div>)}
       {empty && !searching && <div className={styles.emptyState}>
@@ -305,28 +321,37 @@ export function WorkspaceBrowser({ runtime }: ViewProps): ReactNode {
 }
 
 /** The trailing group of Sessions without a Workspace: a folder row that only folds. */
-function UngroupedGroup({ expanded, onToggle, rows }: { expanded: boolean; onToggle(): void; rows: ReactNode }) {
+function UngroupedGroup({ expanded, working, onToggle, rows }: { expanded: boolean; working: boolean; onToggle(): void; rows: ReactNode }) {
   return <div className={styles.groupSection} data-workspace-group={UNGROUPED}>
-    <div role="treeitem" aria-expanded={expanded} tabIndex={0} className={styles.projectRow} onClick={onToggle}
+    <div role="treeitem" aria-label="未分组" aria-expanded={expanded} aria-description={working ? '有会话正在运行' : undefined} tabIndex={0} className={styles.projectRow} onClick={onToggle}
       onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ') && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) { event.preventDefault(); onToggle(); } }}>
       <span className={styles.slot}>{expanded ? <FolderOpenIcon /> : <FolderCloseIcon />}</span>
       <span className={`${styles.slot} ${styles.chevron}`}><TriangleRightIcon className={expanded ? styles.arrowOpen : undefined} /></span>
       <span className={styles.projectText}><span className={styles.title}>未分组</span></span>
+      <WorkspaceActivity working={working} />
     </div>
     {expanded && rows}
   </div>;
 }
 
+function WorkspaceActivity({ working }: { working: boolean }) {
+  return <span className={`${styles.slot} ${styles.activity}`} role={working ? 'img' : undefined}
+    aria-label={working ? '有会话正在运行' : undefined} data-workspace-activity={working || undefined}>
+    {working && <ActivityIndicator size={12} />}
+  </span>;
+}
+
 /** One Workspace's header row: folder + title, the chevron it becomes under the pointer, and — on
  * hover, or while its menu is open — its two actions. Clicking the row folds and unfolds the group;
  * right-click and ··· raise the same menu; dwelling shows the hover card. */
-function WorkspaceRow({ workspace, expanded, active, dragging, menuOpen, onToggle, onCreate, onMenu, onClick, onPointerDown, onPointerMove, onPointerEnd }: {
-  workspace: Workspace; expanded: boolean; active: boolean; dragging: boolean; menuOpen: boolean;
+function WorkspaceRow({ workspace, expanded, active, working, dragging, menuOpen, onToggle, onCreate, onMenu, onClick, onPointerDown, onPointerMove, onPointerEnd }: {
+  workspace: Workspace; expanded: boolean; active: boolean; working: boolean; dragging: boolean; menuOpen: boolean;
   onToggle(): void; onCreate(): void; onMenu(event: ReactMouseEvent<HTMLElement>): void; onClick(): void;
   onPointerDown(event: ReactPointerEvent<HTMLElement>): void; onPointerMove(event: ReactPointerEvent<HTMLElement>): void; onPointerEnd(): void;
 }) {
   const label = workspace.name;
   const row = <div role="treeitem" aria-expanded={expanded} aria-label={label} tabIndex={0} data-row-key={`workspace:${workspace.id}`}
+    aria-description={working ? '有会话正在运行' : undefined}
     className={`${styles.projectRow}${menuOpen ? ` ${styles.menuOpen}` : ''}${dragging ? ` ${styles.dragging}` : ''}`}
     onClick={onClick}
     onKeyDown={event => {
@@ -339,6 +364,7 @@ function WorkspaceRow({ workspace, expanded, active, dragging, menuOpen, onToggl
     <span className={`${styles.slot} ${styles.folder}${active ? ` ${styles.folderActive}` : ''}`}>{expanded ? <FolderOpenIcon /> : <FolderCloseIcon />}</span>
     <span className={`${styles.slot} ${styles.chevron}`}><TriangleRightIcon className={expanded ? styles.arrowOpen : undefined} /></span>
     <span className={styles.projectText}><span className={styles.title}>{label}</span></span>
+    <WorkspaceActivity working={working} />
     {/* The strip's clicks stay in the strip: neither button also folds the row. */}
     <span className={styles.rowActions} onClick={event => event.stopPropagation()}>
       <button type="button" className={styles.iconButton} aria-label={`工作区“${label}”的操作`} title="更多操作" onClick={onMenu}><EllipsisIcon /></button>

@@ -158,8 +158,8 @@ test('undeclared external writer coverage stays unknown even after all visible m
         await f.close();
     }
 });
-test('native load receives a new actual MCP grant, denies replay-time execution and runs tools only after ordered ready', async () => {
-    const f = await mcpHost(async (options) => { const provider = join(options.distributionDir, 'plugins/session-test-agent/0.1.0/server.js'); const source = await readFile(provider, 'utf8'); await writeFile(provider, `import{existsSync}from'node:fs';\n` + source.replace('parseParameters(value)', `inspectNativeSession({nativeSessionId}){return{available:nativeSessionId==='mcp-native'&&existsSync(${JSON.stringify(join(options.directory, 'mcp-native-state.json'))})};},parseParameters(value)`)); });
+test('a continued Run receives a new actual MCP grant, denies replay-time execution and runs tools only after ordered ready', async () => {
+    const f = await mcpHost();
     try {
         const env = await (await import('./fixtures/session-host.js')).sessionEnvironment(f);
         await writeFile(join(env.workspace.directory, 'mcp-native-config.json'), JSON.stringify({ loadSession: true }));
@@ -177,27 +177,26 @@ test('native load receives a new actual MCP grant, denies replay-time execution 
         await f.command('sessions.endRun', { runId: initial.runId });
         await waitMcp(() => execution(f, session.id), value => value.state === 'stopped');
         const firstGrant = (await (await fetch(`${f.host.url}/api/resources/tools.session?sessionId=${session.id}`, { headers: { Cookie: f.cookie } })).json()).runs[0].snapshot.grantId;
-        const recovered = await f.command('sessions.recoverNative', { sessionId: session.id });
-        expect(recovered.status).toBe(200);
-        const next = (await recovered.json()).result;
+        // The next Run is an ordinary start: it continues the Session's native session by itself.
+        const continued = await f.command('sessions.startRun', { sessionId: session.id });
+        expect(continued.status).toBe(200);
+        const next = (await continued.json()).result;
         expect(next.runId).not.toBe(initial.runId);
         await waitMcp(async () => readFile(join(env.workspace.directory, 'mcp-load-entered'), 'utf8').catch(() => ''), value => value === 'entered');
         expect(JSON.parse(await readFile(join(env.workspace.directory, 'mcp-load-gate.json'), 'utf8'))).toEqual({ denied: true });
         expect((await execution(f, session.id)).state).toBe('starting');
         await expect(readFile(join(env.workspace.directory, 'replay-must-not-write.txt'))).rejects.toHaveProperty('code', 'ENOENT');
         expect((await f.command('sessions.sendText', { sessionId: session.id, text: 'must not run during native replay' })).status).toBe(409);
-        const during = (await (await fetch(`${f.host.url}/api/resources/sessions.nativeHistory?sessionId=${session.id}`, { headers: { Cookie: f.cookie } })).json());
-        expect(during.entries).toEqual([]);
         await writeFile(join(env.workspace.directory, 'mcp-load-release'), 'ready after replay');
         await waitMcp(() => execution(f, session.id), value => value.state === 'ready');
-        const restored = (await (await fetch(`${f.host.url}/api/resources/sessions.nativeHistory?sessionId=${session.id}`, { headers: { Cookie: f.cookie } })).json());
-        expect(restored.entries.map((entry: {
-            text: string;
-        }) => entry.text)).toEqual(['Saved MCP answer']);
+        expect((await execution(f, session.id)).nativeResume).toEqual({ kind: 'resumed', sourceRunId: initial.runId });
         const scope = (await (await fetch(`${f.host.url}/api/resources/tools.session?sessionId=${session.id}`, { headers: { Cookie: f.cookie } })).json());
         expect(scope.runs[0].snapshot.grantId).not.toBe(firstGrant);
+        // History the Agent replayed while the native session loaded is its own context, not live work.
+        const timeline = await (await fetch(`${f.host.url}/api/resources/sessions.timeline?sessionId=${session.id}`, { headers: { Cookie: f.cookie } })).text();
+        expect(timeline).not.toContain('Saved MCP answer');
         expect((await (await f.query()).json()).sessions[0].dispatchPaused).toBe(true);
-        await f.command('sessions.continueQueue', { sessionId: session.id, runId: next.runId, allowNewContext: true });
+        await f.command('sessions.continueQueue', { sessionId: session.id, runId: next.runId });
         expect((await callMcp(f, session.id, 'Write workspace text', { path: 'native-after.txt', text: 'fresh grant after ordered ready' })).calls[0].state).toBe('succeeded');
         const display = JSON.stringify(await (await f.query()).json());
         expect(display).not.toContain('mcp-native');

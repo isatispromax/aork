@@ -1,4 +1,3 @@
-import {nativeHistoryChangedSchema,nativeHistoryQuerySchema,nativeHistoryPageSchema,recoverNativeSchema} from '@aork/contracts/recovery';
 import { z } from 'zod';
 import {TOOLS_SERVICE} from '@aork/contracts/tools';
 import type {ToolsService} from '@aork/contracts/tools';
@@ -8,29 +7,62 @@ import { ACP_RUNTIME, runSchema,publicRun,publicRunSchema } from '@aork/contract
 import type { AcpRuntime, RuntimeRun } from '@aork/contracts/runtime';
 import { createHash, randomUUID } from 'node:crypto';
 import { AorkError, isAorkError } from '@aork/sdk';
-import type { ServerPluginContext, ReadSnapshot, SyncTransaction, RequestContext, ScopedState } from '@aork/sdk/server';
+import type { BrowserEventDraft, ServerPluginContext, ReadSnapshot, SyncTransaction, RequestContext, ScopedState } from '@aork/sdk/server';
 import { WORKSPACE_SERVICE } from '@aork/contracts/workspace';
 import type { WorkspaceService } from '@aork/contracts/workspace';
 import { AGENT_PROFILES_SERVICE, AGENT_PROVIDER_REGISTRY, LAUNCH_OVERRIDES } from '@aork/contracts/agent';
-import type { AgentProfilesService, AgentProviderRegistry } from '@aork/contracts/agent';
-import { sessionReferencesSchema, completedReplyFactSchema, SESSIONS_SERVICE, archiveSessionSchema, createSessionSchema, renameSessionSchema, setPinSchema, reorderSchema, sessionEntrySchema, sessionSchema, sessionsOverviewSchema, sessionsProjectionSchema, sessionEnvironmentsSchema, turnSchema, sendTextSchema, cancelTurnSchema, timelineMessageSchema, toolDisplaySchema, removeQueuedTurnSchema, continueQueueSchema, queueStateSchema, SESSION_TURN_DETAIL, turnDetailSchema, createLinkedSessionSchema, sendHandoffSchema, handoffRecordSchema, handoffPageSchema, agentOptionsSchema, agentOptionRecordSchema } from '@aork/contracts/session';
+import type { AgentProfilesService, AgentProviderRegistry, LaunchEnvironmentOverrides } from '@aork/contracts/agent';
+import { sessionReferencesSchema, completedReplyFactSchema, archivedSessionRepliesFactSchema, deletedSessionFactSchema, SESSIONS_SERVICE, archiveSessionSchema, createSessionSchema, renameSessionSchema, setPinSchema, reorderSchema, sessionEntrySchema, sessionSchema, sessionsOverviewSchema, sessionsProjectionSchema, sessionEnvironmentsSchema, turnSchema, sendTextSchema, cancelTurnSchema, timelineMessageSchema, toolDisplaySchema, removeQueuedTurnSchema, continueQueueSchema, queueStateSchema, SESSION_TURN_DETAIL, turnDetailSchema, createLinkedSessionSchema, sendHandoffSchema, startRunSchema, handoffRecordSchema, handoffPageSchema, agentOptionsSchema, agentOptionRecordSchema, sessionArchivePolicySchema, setArchivePolicySchema } from '@aork/contracts/session';
 import type { Turn, SessionHandoff, ArtifactVersionReader, AgentOptionRecord } from '@aork/contracts/session';
 import type { Session } from '@aork/contracts/session';
 import type { SessionsService } from '@aork/contracts/session';
+import { SESSION_SUBAGENT_DETAIL, SESSION_WORKFLOW_AGENT_DETAIL, WORKFLOW_AGENT_DETAIL_LIMITS, workflowAgentDetailSchema } from '@aork/contracts/session';
+import { projectWorkflowPhases } from '@aork/contracts/workflow-phases';
+import { BACKGROUND_TASKS_LIMIT, SESSION_BACKGROUND_TASK_INDEX, SESSION_BACKGROUND_TASKS, backgroundTaskIndexSchema, backgroundTasksSchema } from '@aork/contracts/session';
+import type { BackgroundTasks } from '@aork/contracts/session';
 import { sessionRepository } from './persistence/repository.js';
+import { autoArchiveCandidates, archivePolicyKey, keptArchivePolicy } from './archive-policy.js';
 import { boundedTimeline } from './timeline.js';
 import { captureInput } from './input.js';
 import { configureRunSchema } from '@aork/contracts/input';
+import { clearConfiguration, exactNativeForkSource, keepNegotiatedConfiguration, portableTranscript, registerFork, savedConfiguration, withForkTranscript } from './fork.js';
 export { persistence } from './persistence/repository.js';
-/** Where the Sessions owner keeps what an Agent type last negotiated: one record per type, in this Plugin's own state as the record's JSON text. */
-const agentOptionsKey = (providerId: string) => `agentOptions:${providerId}`;
-/** The record kept for a type, or nothing: absent, unreadable or malformed. */
-function keptAgentOptions(state: ScopedState, providerId: string): AgentOptionRecord | undefined {
-  const raw = state.get(agentOptionsKey(providerId));
+/** Observations include Profile and Workspace IDs and are visible only to the same identity. */
+const agentOptionsKey = (principal: string, providerId: string) => `agent-options:${JSON.stringify([principal, providerId])}`;
+function readAgentOptions(state: ScopedState, key: string): AgentOptionRecord | undefined {
+  const raw = state.get(key);
   if (typeof raw !== 'string') return undefined;
   try { const record = agentOptionRecordSchema.safeParse(JSON.parse(raw)); return record.success ? record.data : undefined; } catch { return undefined; }
 }
 
+function keptAgentOptions(state: ScopedState, principal: string, providerId: string): AgentOptionRecord | undefined {
+  const recent = readAgentOptions(state, agentOptionsKey(principal, providerId));
+  if (recent) return recent;
+  const legacy = readAgentOptions(state, `agentOptions:${providerId}`);
+  return legacy && { providerId: legacy.providerId, adapterVersion: legacy.adapterVersion, negotiated: legacy.negotiated };
+}
+
+function keepAgentOptions(state: ScopedState, principal: string, session: Session, run: RuntimeRun) {
+  if (!run.negotiated) return;
+  const { id: profileId, providerId, origin } = session.profile;
+  const { detectedVersion: adapterVersion, profileRevision, negotiated } = run;
+  const key = agentOptionsKey(principal, providerId);
+  const previous = readAgentOptions(state, key);
+  let modelReasoning = previous?.adapterVersion === adapterVersion ? previous.modelReasoning : undefined;
+  const model = negotiated.configOptions.find(option => option.type === 'select' && option.category === 'model');
+  if (model?.type === 'select') {
+    const workspaceId = origin === 'connection' || (origin === 'default' && profileRevision === 1) ? session.workspaceId : undefined;
+    const thought = negotiated.configOptions.find(option => option.type === 'select' && option.category === 'thought_level') ?? null;
+    const observation = { modelId: model.currentValue, profileId, profileRevision, ...(workspaceId ? { workspaceId } : {}), thought };
+    const remaining = modelReasoning?.filter(item => item.modelId !== observation.modelId || item.profileId !== profileId
+      || item.profileRevision !== profileRevision || item.workspaceId !== workspaceId) ?? [];
+    modelReasoning = [observation, ...remaining].slice(0, 16);
+  }
+  state.set(key, JSON.stringify(agentOptionRecordSchema.parse({ providerId, adapterVersion, negotiated, modelReasoning })));
+}
+
+/** How often the automatic archival rule is checked between the start-up check and a saved rule. */
+const ARCHIVE_CHECK_MS = 60 * 60 * 1000;
 export async function activate(context: ServerPluginContext) {
   const repository = sessionRepository(context.repository);
   const tools=context.service<ToolsService>(TOOLS_SERVICE);
@@ -43,8 +75,16 @@ export async function activate(context: ServerPluginContext) {
   let artifactVersions:ArtifactVersionReader|undefined;
   const participants = new Map<string, Parameters<SessionsService['registerArchiveParticipant']>[0] | undefined>();
   const replyStream=context.factStream('completedReplies',completedReplyFactSchema);
+  const archivedReplyStream = context.factStream('archivedReplies', archivedSessionRepliesFactSchema);
+  const deletedSessionStream = context.factStream('deletedSessions', deletedSessionFactSchema);
+  function recordArchivedReplies(tx: SyncTransaction, principal: string, sessionId: string) {
+    const throughActivityId = repository.latestLiveReply(sessionId, tx);
+    if (throughActivityId) archivedReplyStream.append(tx, sessionId, { principal, sessionId, throughActivityId });
+  }
   const service: SessionsService = {
     replyFacts:replyStream.source,
+    archivedReplyFacts: archivedReplyStream.source,
+    deletedSessionFacts: deletedSessionStream.source,
     requireSource(principal,source,tx){const row=repository.get(source.sessionId,tx);const turn=repository.turn(source.turnId,tx);if(!row||row.principal!==principal||!turn||turn.sessionId!==source.sessionId||turn.state==='removed')throw new AorkError('SESSION_SOURCE_UNAVAILABLE','Choose an owned Session and an existing, non-removed Turn',404);return{sessionId:source.sessionId,turnId:source.turnId,workspaceId:row.session.workspaceId};},
     getSession: (id, tx) => repository.get(id, tx)?.session,
     requireOpenSession(id, tx) {
@@ -61,37 +101,116 @@ export async function activate(context: ServerPluginContext) {
     registerArtifactVersions(reader) { artifactVersions = reader; return () => { if (artifactVersions === reader) artifactVersions = undefined; }; },
   };
   context.provide(SESSIONS_SERVICE, service);
-  context.transactions.run(tx=>{for(const row of repository.allSessions()){tools.createSelection(tx,{sessionId:row.session.id,principal:row.principal,workspaceId:row.session.workspaceId},[]);if(row.session.status==='archived')tools.archiveSelection(tx,row.session.id);}});
+  context.transactions.run(tx => {
+    const backfillArchivedReplies = context.state.get('archiveNotificationsBackfilled') !== true;
+    for (const { principal, session } of repository.allSessions()) {
+      tools.createSelection(tx, { sessionId: session.id, principal, workspaceId: session.workspaceId }, []);
+      if (session.status === 'archived') {
+        tools.archiveSelection(tx, session.id);
+        if (backfillArchivedReplies) recordArchivedReplies(tx, principal, session.id);
+      }
+    }
+    if (backfillArchivedReplies) context.state.set('archiveNotificationsBackfilled', true);
+  });
   const activeTurn=(turn:Turn)=>['dispatching','running','cancelling'].includes(turn.state);
   const queuedTurn=(turn:Turn)=>turn.state==='queued'||turn.state==='accepted';
+  const nextAcceptanceOrder = (turns: Turn[]) => turns.reduce((latest, turn) => Math.max(latest, turn.acceptanceOrder), 0) + 1;
   const sessionEvents={'sessions.sessionChanged':{version:1,payload:sessionSchema}};
-  const turnEvents={'sessions.queueChanged':{version:1,payload:queueStateSchema},'sessions.turnChanged':{version:1,payload:turnSchema},'sessions.messageAdded':{version:1,payload:timelineMessageSchema},'sessions.toolChanged':{version:1,payload:toolDisplaySchema},...sessionEvents};
+  const replyCompletedSchema = completedReplyFactSchema.pick({ activityId: true, sessionId: true, turnId: true });
+  const turnEvents={'sessions.queueChanged':{version:1,payload:queueStateSchema},'sessions.turnChanged':{version:1,payload:turnSchema},'sessions.replyCompleted':{version:1,payload:replyCompletedSchema},'sessions.messageAdded':{version:1,payload:timelineMessageSchema},'sessions.toolChanged':{version:1,payload:toolDisplaySchema},...sessionEvents};
   const handoffEvents={...turnEvents,'sessions.handoffChanged':{version:1,payload:handoffRecordSchema}};
   /** Session browser recency: presentation-only, tolerant of old records without it. */
   const touchSession=(tx:SyncTransaction,sessionId:string)=>{const row=repository.get(sessionId,tx);if(!row)return;const updated=sessionSchema.parse({...row.session,updatedAt:new Date().toISOString()});repository.update(tx,updated);};
   if(runtime)context.consumeFacts(runtime.turnFacts,{id:'turnProjection',events:turnEvents,apply(fact,tx){
-    const turn=repository.turn(fact.payload.turnId,tx);if(!turn)return{principal:'',events:[]};const row=repository.get(turn.sessionId,tx);const run=repository.run(turn.runId,tx);if(!row||!run||run.generation!==fact.payload.generation||run.hostEpoch!==fact.payload.hostEpoch||!activeTurn(turn))return{principal:row?.principal??'',events:[]};
-    const value=fact.payload;if(value.kind==='state'&&(value.dispatchPaused||['cancelled','failed','interrupted','delivery_unknown'].includes(value.state))){repository.pause(tx,turn.sessionId);context.publishEvents(tx,row.principal,[{type:'sessions.queueChanged',version:1,entityId:turn.sessionId,payload:{sessionId:turn.sessionId,dispatchPaused:true}}],turnEvents);}
+    const value=fact.payload;
+    const turn=repository.turn(value.turnId,tx);if(!turn)return{principal:'',events:[]};const row=repository.get(turn.sessionId,tx);const run=repository.run(turn.runId,tx);
+    if(!row||!run||run.runId!==value.runId||run.generation!==value.generation||run.hostEpoch!==value.hostEpoch)return{principal:row?.principal??'',events:[]};
+    const workflowUpdate = value.kind === 'tool' && value.workflowUpdate === true;
+    const backgroundSubagentUpdate = value.kind === 'tool' && value.backgroundSubagentUpdate === true;
+    if(!activeTurn(turn)&&!workflowUpdate&&!backgroundSubagentUpdate)return{principal:row.principal,events:[]};
+    if (value.kind === 'state') {
+      // The stop command already paused any retained queue. A cooperative cancel or an input
+      // cancelled before writing may release the current Turn without blocking a later message.
+      const cleanCancel = turn.state === 'cancelling' && value.state === 'cancelled'
+        && (value.stopReason === 'cancelled' || value.dispatchPaused === false);
+      if (value.dispatchPaused || (!cleanCancel && ['cancelled', 'failed', 'interrupted', 'delivery_unknown'].includes(value.state))) {
+        repository.pause(tx, turn.sessionId);
+        context.publishEvents(tx, row.principal, [{ type: 'sessions.queueChanged', version: 1, entityId: turn.sessionId, payload: { sessionId: turn.sessionId, dispatchPaused: true } }], turnEvents);
+      }
+    }
     // Thought is the Agent's reasoning, kept beside its reply; each record takes the Session's next arrival order.
     if(value.kind==='text'){const thought=value.channel==='thought';const message={id:`${turn.id}:${thought?'thought:':''}${value.sequence}`,turnId:turn.id,role:thought?'thought' as const:'agent' as const,sequence:value.sequence,text:value.text,order:repository.nextOrder(turn.sessionId,tx),...(value.messageId?{messageId:value.messageId}:{})};repository.insertMessage(tx,turn.sessionId,message);return{principal:row.principal,events:[{type:'sessions.messageAdded',version:1,entityId:turn.id,payload:message}]};}
     if(value.kind==='tool'){
       // A report keeps the place where it first arrived: a later update of the same call
       // replaces it there instead of moving it to the end of the Turn.
-      const detail=value.tool.detail?.kind==='plan'?value.tool.detail:undefined;const prior=repository.tool(`${value.tool.turnId}:${value.tool.toolCallId}`,tx);
-      const tool={...value.tool,order:prior?.order??repository.nextOrder(turn.sessionId,tx)};repository.putTool(tx,turn.sessionId,tool);if(detail)repository.putPlan(tx,turn.sessionId,detail.entries);
+      if(value.tool.turnId!==turn.id)return{principal:row.principal,events:[]};
+      const { detail } = value.tool;
+      const prior=repository.tool(`${turn.id}:${value.tool.toolCallId}`,tx);
+      if (workflowUpdate) {
+        const previous = prior?.detail;
+        if (detail?.kind !== 'workflow' || previous?.kind !== 'workflow' ||
+          (!detail.taskId && (!detail.runId || detail.runId !== previous.runId)) ||
+          (previous.taskId !== undefined && detail.taskId !== previous.taskId) ||
+          (previous.runId !== undefined && detail.runId !== previous.runId)) return { principal: row.principal, events: [] };
+      }
+      if (backgroundSubagentUpdate && (detail?.kind !== 'subagent' || detail.background !== true ||
+        prior?.detail?.kind !== 'subagent' || prior.detail.background !== true ||
+        ((prior.status === 'completed' || prior.status === 'failed') && prior.status !== value.tool.status))) {
+        return { principal: row.principal, events: [] };
+      }
+      const tool={...value.tool,order:prior?.order??repository.nextOrder(turn.sessionId,tx)};repository.putTool(tx,turn.sessionId,tool);if(detail?.kind==='plan')repository.putPlan(tx,turn.sessionId,detail.entries);
       return{principal:row.principal,events:[{type:'sessions.toolChanged',version:1,entityId:turn.id,payload:tool}]};}
-    const updated=turnSchema.parse(value.kind==='usage'?{...turn,usage:value.usage}:{...turn,...(value.state==='running'?{hasAgentProgress:true}:{}),...(value.stopReason?{stopReason:value.stopReason}:{}),...(value.reason?{reason:value.reason}:{}),...(value.kind==='state'&&!turn.endedAt&&['completed','cancelled','failed','interrupted','delivery_unknown'].includes(value.state)?{endedAt:new Date().toISOString()}:{}),state:turn.state==='cancelling'&&['dispatching','running'].includes(value.state)?'cancelling':value.state});repository.updateTurn(tx,updated);
-    if(value.kind==='state'&&['completed','cancelled','failed','interrupted','delivery_unknown'].includes(updated.state))touchSession(tx,turn.sessionId);
-    if(value.kind==='state'&&updated.state==='completed'){
-      const count=repository.agentMessageCount(turn.sessionId,turn.id,tx);
-      if(count){repository.insertReply(tx,turn.sessionId,turn.id,count);replyStream.append(tx,turn.id,{principal:row.principal,activityId:turn.id,sessionId:turn.sessionId,turnId:turn.id,workspaceId:row.session.workspaceId,...(row.session.name!==undefined?{sessionName:row.session.name}:{}),source:'live-completion'});}
+    const update = { ...turn };
+    if (value.kind === 'usage') update.usage = value.usage;
+    else if (value.kind === 'promptSent') update.promptSentAt = value.sentAt;
+    else if (value.kind === 'promptRateLimited') update.rateLimited = true;
+    else {
+      update.state = turn.state === 'cancelling' && ['dispatching', 'running'].includes(value.state) ? 'cancelling' : value.state;
+      if (value.state === 'running') update.hasAgentProgress = true;
+      if (value.stopReason) update.stopReason = value.stopReason;
+      if (value.reason) update.reason = value.reason;
+      if (value.state === 'failed' && value.authenticationRequired) update.authenticationRequired = true;
+      if (!turn.endedAt && ['completed', 'cancelled', 'failed', 'interrupted', 'delivery_unknown'].includes(value.state)) update.endedAt = new Date().toISOString();
     }
-    return{principal:row.principal,events:[{type:'sessions.turnChanged',version:1,entityId:turn.id,payload:updated}]};
+    const updated = turnSchema.parse(update);
+    repository.updateTurn(tx, updated);
+    if(value.kind==='state'&&['completed','cancelled','failed','interrupted','delivery_unknown'].includes(updated.state))touchSession(tx,turn.sessionId);
+    const replyMessageCount = value.kind === 'state' && updated.state === 'completed'
+      ? repository.agentMessageCount(turn.sessionId, turn.id, tx)
+      : 0;
+    const events: BrowserEventDraft[] = [];
+    if (replyMessageCount) {
+      const reply = { activityId: turn.id, sessionId: turn.sessionId, turnId: turn.id };
+      repository.insertReply(tx, turn.sessionId, turn.id, replyMessageCount);
+      replyStream.append(tx, turn.id, {
+        ...reply,
+        principal: row.principal,
+        workspaceId: row.session.workspaceId,
+        ...(row.session.name !== undefined ? { sessionName: row.session.name } : {}),
+        source: 'live-completion',
+      });
+      // Consumers can prefer the exact reply before handling the generic completion.
+      events.push({ type: 'sessions.replyCompleted', version: 1, entityId: turn.id, payload: reply });
+    }
+    events.push({ type: 'sessions.turnChanged', version: 1, entityId: turn.id, payload: updated });
+    return { principal: row.principal, events };
   }});
   const runEvents={...turnEvents,'sessions.runChanged':{version:1,payload:publicRunSchema}};
   context.durableCommand('sessions.configureRun',{
     version:1,payload:configureRunSchema,result:publicRunSchema,events:runEvents,
-    execute(payload,_prepared,tx,request){const run=repository.run(payload.runId,tx);if(!run)throw new AorkError('RUN_UNAVAILABLE','Run is unavailable',404);const session=requireOwnedSession(run.sessionId,request.identity,tx);service.requireOpenSession(session.id,tx);if(repository.turns(tx).some(turn=>turn.runId===run.runId&&activeTurn(turn)))throw new AorkError('RUN_CONFIGURATION_BUSY','Wait for the current Turn before changing configuration',409);const configuration=requireRuntime().acceptConfiguration(tx,context.owner,{...payload,id:randomUUID()});const updated={...run,configuration};repository.updateRun(tx,updated);return{result:publicRun(updated),events:[{type:'sessions.runChanged',version:1,entityId:run.runId,payload:publicRun(updated)}]};},
+    execute(payload, _prepared, tx, request) {
+      const run = repository.run(payload.runId, tx);
+      if (!run) throw new AorkError('RUN_UNAVAILABLE', 'Run is unavailable', 404);
+      const session = requireOwnedSession(run.sessionId, request.identity, tx);
+      service.requireOpenSession(session.id, tx);
+      if (!payload.duringTurn && repository.turns(tx).some(turn => turn.runId === run.runId && activeTurn(turn))) {
+        throw new AorkError('RUN_CONFIGURATION_BUSY', 'Wait for the current Turn before changing configuration', 409);
+      }
+      const configuration = requireRuntime().acceptConfiguration(tx, context.owner, { ...payload, id: randomUUID() });
+      const updated = { ...run, configuration };
+      repository.updateRun(tx, updated);
+      return { result: publicRun(updated), events: [{ type: 'sessions.runChanged', version: 1, entityId: run.runId, payload: publicRun(updated) }] };
+    },
   });
   if(runtime)context.consumeFacts(runtime.facts,{id:'runProjection',events:runEvents,apply(fact,tx){
     const run=repository.run(fact.entityId,tx);if(!run)return{principal:'',events:[]};
@@ -103,8 +222,11 @@ export async function activate(context: ServerPluginContext) {
     if(details.configuration&&(details.configuration.sequence??0)<(run.configuration?.sequence??0))delete details.configuration;
     if(details.negotiated&&run.negotiated&&details.negotiated.revision<run.negotiated.revision)delete details.negotiated;
     const updated=runSchema.parse({...run,...details,state:fact.payload.state});repository.updateRun(tx,updated);
-    // What a ready Run negotiated is what its type offers the next new Session before that has a Run to ask: kept per type, the type's latest Run wins.
-    if(updated.state==='ready'&&updated.negotiated)context.state.set(agentOptionsKey(row.session.profile.providerId),JSON.stringify(agentOptionRecordSchema.parse({providerId:row.session.profile.providerId,adapterVersion:updated.detectedVersion,negotiated:updated.negotiated})));
+    const applied = details.configuration?.state === 'applied' ? details.configuration.change : undefined;
+    if (updated.state === 'ready') {
+      if (details.negotiated || applied) keepNegotiatedConfiguration(context.state, row.session.id, run.negotiated, updated.negotiated, applied);
+      if (details.negotiated) keepAgentOptions(context.state, row.principal, row.session, updated);
+    }
     if(['stopped','unknown'].includes(updated.state)&&repository.turns(tx).some(turn=>turn.sessionId===run.sessionId&&(activeTurn(turn)||queuedTurn(turn)))){repository.pause(tx,run.sessionId);context.publishEvents(tx,row.principal,[{type:'sessions.queueChanged',version:1,entityId:run.sessionId,payload:{sessionId:run.sessionId,dispatchPaused:true}}],turnEvents);}
     if(updated.state==='stopped')workspaces.releaseClaim(tx,context.owner,run.runId);
     else if(updated.state==='unknown')workspaces.blockClaim(tx,context.owner,run.runId,updated.reason??'Execution stop is unverified');
@@ -112,11 +234,15 @@ export async function activate(context: ServerPluginContext) {
   }});
   context.transactions.run(tx=>{for(const run of repository.runs(tx))if(run.state!=='stopped'&&run.state!=='unknown'&&run.hostEpoch!==context.owner.hostEpoch){const updated={...run,...(run.configuration&&['accepted','dispatching'].includes(run.configuration.state)?{configuration:{...run.configuration,state:run.configuration.state==='accepted'?'failed' as const:'delivery_unknown' as const,reason:'Host restarted before a definitive configuration result; no configuration is automatically resent.'}}:{}),state:'unknown' as const,reason:'Previous Host execution cannot be verified. No operation is automatically resent.'};repository.updateRun(tx,updated);workspaces.blockClaim(tx,context.owner,run.runId,updated.reason);const row=repository.get(run.sessionId,tx);if(row)context.publishEvents(tx,row.principal,[{type:'sessions.runChanged',version:1,entityId:run.runId,payload:publicRun(updated)}],runEvents);}});
   const requireOwnedSession=(id:string,identity:string|undefined,tx?:import('@aork/sdk/server').SyncTransaction)=>{const row=repository.get(id,tx);if(!row||row.principal!==identity)throw new AorkError('SESSION_UNAVAILABLE','Session is unavailable',404);if(row.session.status!=='open')throw new AorkError('SESSION_UNAVAILABLE','Session is archived',409);return row.session;};
-  function registerStart(name:string,recover:boolean){context.durableCommand(name,{
-    version:1,payload:recoverNativeSchema,result:publicRunSchema,events:runEvents,
-    admit(payload,request,commit){const session=requireOwnedSession(payload.sessionId,request.identity);return requireRuntime().withAdmission([],()=>workspaces.withWritePermission(session.workspaceId,()=>commit()),session.profile.providerId);},
-    async prepare(payload,request){const session=requireOwnedSession(payload.sessionId,request.identity);const agent=await profiles.prepareLaunch(session.profile);if((await workspaces.inspectDirectory(session.workspaceId)).status!=='available')throw new AorkError('WORKSPACE_DIRECTORY_CHANGED','Registered directory changed during Run preparation',409);const source=repository.runs().filter(run=>run.sessionId===session.id&&(run.nativeBound||run.nativeSessionId)).at(-1);
-      if(recover){if(repository.runs().some(run=>run.sessionId===session.id&&run.state!=='stopped'))throw new AorkError('SESSION_RUN_ACTIVE','Old managed writers must be confirmed stopped before native recovery',409);if(!source||!runtime?.recovery)throw new AorkError('NATIVE_RECOVERY_UNAVAILABLE','Native recovery is unavailable; saved history remains readable',409);return{agent,recovery:await runtime.recovery.prepareRecovery(source.runId,request.identity!,agent)};}return{agent};},
+  context.durableCommand('sessions.startRun',{
+    version:1,payload:startRunSchema,result:publicRunSchema,events:runEvents,
+    admit(payload, request, commit) {
+      const session = requireOwnedSession(payload.sessionId, request.identity);
+      return requireRuntime().withAdmission([], () => workspaces.withRunAdmission
+        ? workspaces.withRunAdmission(session.workspaceId, commit)
+        : workspaces.withWritePermission(session.workspaceId, commit), session.profile.providerId);
+    },
+    async prepare(payload,request){const session=requireOwnedSession(payload.sessionId,request.identity);const agent=await profiles.prepareLaunch(session.profile);if((await workspaces.inspectDirectory(session.workspaceId)).status!=='available')throw new AorkError('WORKSPACE_DIRECTORY_CHANGED','Registered directory changed during Run preparation',409);return{agent};},
     execute(payload,prepared,tx,request){const {agent}=prepared;
       const session=requireOwnedSession(payload.sessionId,request.identity,tx);service.requireOpenSession(session.id,tx);profiles.validateLaunch(agent,tx);
       if(agent.profile.revision!==session.profile.revision)throw new AorkError('PROFILE_REVISION_CHANGED','Saved Session Profile changed; create a new Session explicitly',409);
@@ -126,26 +252,46 @@ export async function activate(context: ServerPluginContext) {
       const toolSnapshot=tools.captureRun(tx,{sessionId:session.id,run:runRef});
       const usedPluginIds=[...new Set([context.pluginId,...(context.owner.serviceOwners[EXECUTION_WRITERS]?[context.owner.serviceOwners[EXECUTION_WRITERS]!.pluginId]:[]),context.owner.serviceOwners[TOOLS_SERVICE]!.pluginId,...toolSnapshot.tools.map(tool=>tool.ownerPluginId),...(context.owner.serviceOwners['aork.interactions@1']?[context.owner.serviceOwners['aork.interactions@1']!.pluginId]:[]),...(context.owner.serviceOwners[LAUNCH_OVERRIDES]?[context.owner.serviceOwners[LAUNCH_OVERRIDES]!.pluginId]:[]),agent.providerOwner.pluginId,...['aork.workspace@1','aork.agent.profiles@1','aork.agent.providers@1','aork.runtime.acp@1','aork.runner.local@1'].map(id=>context.owner.serviceOwners[id]!.pluginId)])];
       const run:RuntimeRun=runSchema.parse({...runRef,sessionId:session.id,tools:{grantId:toolSnapshot.grantId,selectionRevision:toolSnapshot.selectionRevision,tools:toolSnapshot.tools.map(({id,definitionVersion})=>({id,definitionVersion}))},state:'starting',directory:workspace.directory,profileRevision:agent.profile.revision,providerDefinitionVersion:agent.providerDefinitionVersion,detectedVersion:agent.detectedVersion,runtime:requireRuntime().versions,environment:{inherited:false,names:requireRuntime().environmentNames},pluginGraphHash:context.owner.pluginGraphHash,usedPluginIds});
-      const claim=workspaces.reserveClaim(tx,context.owner,run.runId,workspace.id,usedPluginIds);repository.insertRun(tx,run);requireRuntime().acceptStart(tx,{run,toolSnapshot,claim,principal:request.identity!,owner:context.owner,workspace,agent},prepared.recovery);
+      const initialConfiguration = savedConfiguration(context.state, session.id, prior.findLast(run => run.negotiated)?.negotiated);
+      const nativeForkSourceRunId = prior.length ? undefined : exactNativeForkSource(repository, session, request.identity!, tx);
+      // The Session's latest Run that left a native session is continued: the Runtime loads it when the
+      // Agent can and otherwise opens a fresh native context, reporting which on the Run. Every prior
+      // Run is stopped here, so none of their writers can still hold the Workspace.
+      const resumeSource = prior.filter(run => run.nativeBound).at(-1);
+      const claim=workspaces.reserveClaim(tx,context.owner,run.runId,workspace.id,usedPluginIds);repository.insertRun(tx,run);requireRuntime().acceptStart(tx,{run,toolSnapshot,claim,principal:request.identity!,owner:context.owner,workspace,agent,...(initialConfiguration?.length?{initialConfiguration}:{}),...(nativeForkSourceRunId?{nativeForkSourceRunId}:{})},resumeSource?{sourceRunId:resumeSource.runId}:undefined);
 
-      return{result:publicRun(run),events:[{type:'sessions.runChanged',version:1,entityId:run.runId,payload:publicRun(run)}]};
+      const result = publicRun(run);
+      const events: BrowserEventDraft[] = [{ type: 'sessions.runChanged', version: 1, entityId: run.runId, payload: result }];
+      // Stop and recovery can leave a pause with no pending input. A new Run can take fresh
+      // messages immediately in that case. Any retained input still requires explicit continuation.
+      if (repository.paused(session.id, tx) && !repository.turnsOf(session.id, tx).some(turn => queuedTurn(turn) || activeTurn(turn))) {
+        repository.resume(tx, session.id);
+        events.push({ type: 'sessions.queueChanged', version: 1, entityId: session.id, payload: { sessionId: session.id, runId: run.runId, dispatchPaused: false } });
+      }
+      return { result, events };
 
     },
-  });}
-  registerStart('sessions.startRun',false);registerStart('sessions.recoverNative',true);
-  const nativeEvents={'sessions.nativeHistoryChanged':{version:1,payload:nativeHistoryChangedSchema}};
-  if(runtime?.recovery)context.consumeFacts(runtime.recovery.historyFacts,{id:'nativeHistoryProjection',events:nativeEvents,apply(fact,tx){const value=fact.payload;const run=repository.run(value.generation,tx);const row=run&&repository.get(value.sessionId,tx);if(!run||!row||run.sessionId!==value.sessionId)return{principal:row?.principal??'',events:[]};if(value.kind==='entry'){repository.insertNative(tx,value.generation,value.sequence,value.entry);return{principal:row.principal,events:[]};}const active=repository.nativeActive(value.sessionId,tx);const prior=active&&repository.run(active.generation,tx);if(prior&&prior.generation>run.generation)return{principal:row.principal,events:[]};repository.activateNative(tx,value.sessionId,value.generation,value.sourceRunId);const {kind:_kind,count:_count,...changed}=value;return{principal:row.principal,events:[{type:'sessions.nativeHistoryChanged',version:1,entityId:value.sessionId,payload:changed}]};}});
-  function readNativeHistory(parameters:Readonly<Record<string,string>>,request:RequestContext,tx?:ReadSnapshot|SyncTransaction){
-    const parsed=nativeHistoryQuerySchema.safeParse(parameters);if(!parsed.success)throw new AorkError('NATIVE_HISTORY_QUERY_INVALID','Choose a valid Session and history page',400);const {sessionId,after,generation}=parsed.data;const row=repository.get(sessionId,tx);if(!row||row.principal!==request.identity)throw new AorkError('SESSION_UNAVAILABLE','Session is unavailable',404);
-    const active=repository.nativeActive(sessionId,tx);if(generation&&generation!==active?.generation)throw new AorkError('NATIVE_HISTORY_CHANGED','History changed; reload its first page',409);const entries=[];let bytes=512;if(active)for(const entry of repository.nativeEntries(active.generation,after,tx)){const size=Buffer.byteLength(JSON.stringify(entry));if(bytes+size>50*1024)break;entries.push(entry);bytes+=size;}return nativeHistoryPageSchema.parse({sessionId,generation:active?.generation??null,sourceRunId:active?.sourceRunId??null,entries,next:active&&entries.length&&repository.nativeEntries(active.generation,after+entries.length,tx).length?after+entries.length:null});
-  }
-  context.snapshot('sessions.nativeHistory',{maxBytes:64*1024,read:readNativeHistory});
-  context.resource('sessions.nativeHistory',{maxBytes:64*1024,read(parameters,request){return{bytes:Buffer.from(JSON.stringify(readNativeHistory(parameters,request))),mediaType:'application/json'};}});
+  });
   context.durableCommand('sessions.endRun',{
-    version:1,payload:z.object({runId:z.uuid()}).strict(),result:publicRunSchema,events:{...runEvents,...turnEvents},
+    version:1,payload:z.object({runId:z.uuid(),requireIdle:z.literal(true).optional()}).strict(),result:publicRunSchema,events:{...runEvents,...turnEvents},
     execute(payload,_prepared,tx,request){const run=repository.run(payload.runId,tx);if(!run)throw new AorkError('RUN_UNAVAILABLE','Run is unavailable',404);requireOwnedSession(run.sessionId,request.identity,tx);
       if(run.state==='stopped')return{result:publicRun(run),events:[]};if(run.state==='unknown')throw new AorkError('RUN_OWNERSHIP_UNKNOWN','This Run has no live owned process handle; Workspace remains blocked. Use local maintenance.',409);
-      requireRuntime().acceptStop(tx,context.owner,run.runId,run.generation);repository.pause(tx,run.sessionId);const updated={...run,state:'stopping' as const};repository.updateRun(tx,updated);return{result:publicRun(updated),events:[{type:'sessions.queueChanged',version:1,entityId:run.sessionId,payload:{sessionId:run.sessionId,dispatchPaused:true}},{type:'sessions.runChanged',version:1,entityId:run.runId,payload:publicRun(updated)}]};
+      // Releasing the directory for a fork must preserve source work accepted since the reader saw it idle.
+      if(payload.requireIdle){
+        const hasPendingTurn=repository.turns(tx).some(turn=>turn.sessionId===run.sessionId&&(activeTurn(turn)||queuedTurn(turn)));
+        const hasPendingConfiguration=run.configuration&&['accepted','dispatching','delivery_unknown'].includes(run.configuration.state);
+        if(run.state!=='ready'||hasPendingTurn||hasPendingConfiguration)throw new AorkError('SESSION_RUN_NOT_IDLE','原会话正在处理任务或还有排队消息。请等它空闲后再结束运行。',409);
+      }
+      requireRuntime().acceptStop(tx,context.owner,run.runId,run.generation);
+      const events: import('@aork/sdk/server').BrowserEventDraft[] = [];
+      if (!payload.requireIdle) {
+        repository.pause(tx,run.sessionId);
+        events.push({type:'sessions.queueChanged',version:1,entityId:run.sessionId,payload:{sessionId:run.sessionId,dispatchPaused:true}});
+      }
+      const updated={...run,state:'stopping' as const};
+      repository.updateRun(tx,updated);
+      events.push({type:'sessions.runChanged',version:1,entityId:run.runId,payload:publicRun(updated)});
+      return{result:publicRun(updated),events};
     },
   });
   context.transactions.run(tx=>{for(const turn of repository.turns(tx))if(activeTurn(turn)||queuedTurn(turn)){const run=repository.run(turn.runId,tx);if(!run||run.hostEpoch!==context.owner.hostEpoch){const row=repository.get(turn.sessionId,tx);if(!row)continue;if(!repository.paused(turn.sessionId,tx)){repository.pause(tx,turn.sessionId);context.publishEvents(tx,row.principal,[{type:'sessions.queueChanged',version:1,entityId:turn.sessionId,payload:{sessionId:turn.sessionId,dispatchPaused:true}}],turnEvents);}if(activeTurn(turn)){const updated={...turn,state:turn.hasAgentProgress||turn.state==='running'?'interrupted' as const:'delivery_unknown' as const,reason:'Host restarted; dispatch is paused and no input is automatically resent.'};repository.updateTurn(tx,updated);context.publishEvents(tx,row.principal,[{type:'sessions.turnChanged',version:1,entityId:turn.id,payload:updated}],turnEvents);}}}});
@@ -198,18 +344,68 @@ export async function activate(context: ServerPluginContext) {
   }
   context.snapshot(SESSION_RECONCILIATION,{maxBytes:4096,read:readReconciliation});
   context.resource(SESSION_RECONCILIATION,{maxBytes:4096,read(parameters,request){return{bytes:Buffer.from(JSON.stringify(readReconciliation(parameters,request))),mediaType:'application/json'};}});
+  function nativeRunLineage(run: RuntimeRun, findRun: (id: string) => RuntimeRun | undefined) {
+    const lineage = new Map<string, RuntimeRun>();
+    let current: RuntimeRun | undefined = run;
+    while (current?.sessionId === run.sessionId && !lineage.has(current.runId)) {
+      lineage.set(current.runId, current);
+      current = current.nativeRecoveredFrom ? findRun(current.nativeRecoveredFrom) : undefined;
+    }
+    return lineage;
+  }
+  function queueRequiresNewContext(run: RuntimeRun, runs: readonly RuntimeRun[], queued: readonly Turn[]) {
+    if (!queued.length) return false;
+    const byId = new Map(runs.map(candidate => [candidate.runId, candidate]));
+    const lineage = nativeRunLineage(run, id => byId.get(id));
+    return queued.some(turn => lineage.get(turn.runId)?.generation !== turn.generation);
+  }
+  /** Recent conversation prefixed to a prompt whose native context does not already contain it: a
+   * fork's prompt before its own first completed Turn, or any Session's later Run that continued no
+   * native session (the Agent cannot load it, or the load was rejected). A Run natively continuous
+   * with the latest completed Turn carries nothing; the Agent already holds that history. */
+  function carriedTranscriptForRun(session: Session, run: RuntimeRun, tx?: SyncTransaction) {
+    const nativeRuns = nativeRunLineage(run, id => repository.run(id, tx));
+    for (const nativeRun of nativeRuns.values()) if (nativeRun.nativeForked) return;
+    const completed = repository.turnsOf(session.id, tx).filter(turn => !turn.inherited && turn.state === 'completed');
+    if (completed.some(turn => nativeRuns.has(turn.runId))) return;
+    const history = repository.forkTranscript(session.id, tx);
+    if (!session.forkedFrom) return history.length ? portableTranscript(history).transcript : undefined;
+    if (!history.length) throw new AorkError('SESSION_FORK_CONTEXT_UNAVAILABLE', '分叉会话的来源对话内容不可用。', 409);
+    return portableTranscript(history).transcript;
+  }
   context.durableCommand('sessions.sendText',{
     version:1,payload:sendTextSchema,result:turnSchema,events:turnEvents,
-    async prepare(payload,request){const session=requireOwnedSession(payload.sessionId,request.identity);const run=repository.runs().filter(run=>run.sessionId===session.id).at(-1);if(!run||run.state!=='ready')throw new AorkError('RUN_NOT_READY','Prepare a ready Run before sending input',409);const captured=await captureInput(workspaces,artifactVersions,request.identity!,session.workspaceId,payload.text,payload.attachments??[],run.negotiated);return{...captured,runId:run.runId,generation:run.generation,revision:run.negotiated?.revision};},
+    async prepare(payload, request) {
+      const session = requireOwnedSession(payload.sessionId, request.identity);
+      const run = repository.runs().filter(item => item.sessionId === session.id).at(-1);
+      if (!run || run.state !== 'ready') throw new AorkError('RUN_NOT_READY', 'Prepare a ready Run before sending input', 409);
+      const expected = payload.expectedConfiguration;
+      if (expected && (expected.runId !== run.runId || expected.revision !== run.negotiated?.revision))
+        throw new AorkError('RUN_CONFIGURATION_CHANGED', 'Agent 配置已变化，请确认当前选项后重新发送。', 409);
+      const captured = await captureInput(workspaces, artifactVersions, request.identity!, session.workspaceId, payload.text, payload.attachments ?? [], run.negotiated);
+      const transcript = carriedTranscriptForRun(session, run);
+      if (transcript && Buffer.byteLength(JSON.stringify(withForkTranscript(captured.content, transcript))) > 512 * 1024)
+        throw new AorkError('RUN_INPUT_TOO_LARGE', '本次消息与继承的上下文合计超出 ACP 输入大小上限。', 413);
+      return { ...captured, runId: run.runId, generation: run.generation, revision: run.negotiated?.revision };
+    },
     execute(payload,prepared,tx,request){
       const session=requireOwnedSession(payload.sessionId,request.identity,tx);service.requireOpenSession(session.id,tx);
-      const turns=repository.turns(tx);if(turns.filter(turn=>turn.sessionId===session.id&&queuedTurn(turn)).length>=100)throw new AorkError('SESSION_QUEUE_FULL','Remove queued inputs or wait before adding more',409);
+      const turns = repository.turns(tx);
+      const sessionTurns = turns.filter(turn => turn.sessionId === session.id);
+      const queued = sessionTurns.filter(queuedTurn);
+      if (queued.length >= 100) throw new AorkError('SESSION_QUEUE_FULL','Remove queued inputs or wait before adding more',409);
       const run=repository.runs(tx).filter(run=>run.sessionId===session.id).at(-1);if(!run||run.state!=='ready')throw new AorkError('RUN_NOT_READY','Prepare a ready Run before sending text',409);
       if(run.runId!==prepared.runId||run.generation!==prepared.generation||run.negotiated?.revision!==prepared.revision)throw new AorkError('RUN_CONFIGURATION_CHANGED','Run configuration changed while preparing input; retry with current options',409);
       if(run.configuration&&['accepted','dispatching','delivery_unknown'].includes(run.configuration.state))throw new AorkError('RUN_CONFIGURATION_BUSY','Wait for a confirmed Run configuration',409);
-      const turn=turnSchema.parse({id:randomUUID(),sessionId:session.id,runId:run.runId,generation:run.generation,configuration:run.negotiated,configurationRun:{runId:run.runId,generation:run.generation},...(prepared.attachments.length?{attachments:prepared.attachments}:{}),state:'queued',acceptanceOrder:(turns.at(-1)?.acceptanceOrder??0)+1,createdAt:new Date().toISOString()});
+      const events: BrowserEventDraft[] = [];
+      // An explicit new send is sufficient to move on from an empty, idle pause.
+      if (!queued.length && !sessionTurns.some(activeTurn) && repository.paused(session.id, tx)) {
+        repository.resume(tx, session.id);
+        events.push({ type: 'sessions.queueChanged', version: 1, entityId: session.id, payload: { sessionId: session.id, runId: run.runId, dispatchPaused: false } });
+      }
+      const turn=turnSchema.parse({id:randomUUID(),sessionId:session.id,runId:run.runId,generation:run.generation,configuration:run.negotiated,configurationRun:{runId:run.runId,generation:run.generation},...(prepared.attachments.length?{attachments:prepared.attachments}:{}),state:'queued',acceptanceOrder:nextAcceptanceOrder(turns),createdAt:new Date().toISOString()});
       repository.insertTurn(tx,turn);repository.insertInput(tx,turn.id,prepared.content);touchSession(tx,session.id);const message={id:`${turn.id}:user`,turnId:turn.id,role:'user' as const,sequence:0,text:payload.text,order:repository.nextOrder(session.id,tx)};repository.insertMessage(tx,session.id,message);
-      const events:import('@aork/sdk/server').BrowserEventDraft[]=[{type:'sessions.turnChanged',version:1,entityId:turn.id,payload:turn},{type:'sessions.messageAdded',version:1,entityId:turn.id,payload:message}];
+      events.push({type:'sessions.turnChanged',version:1,entityId:turn.id,payload:turn},{type:'sessions.messageAdded',version:1,entityId:turn.id,payload:message});
       // An untitled Session takes its name from the next accepted input that yields one.
       const title=session.autoTitle&&session.name===undefined?titleOf(payload.text):undefined;
       // The title replaces the provisional one: the flag leaves the record entirely rather than
@@ -235,9 +431,17 @@ export async function activate(context: ServerPluginContext) {
         service.requireOpenSession(sessionId,tx);
         const run=repository.runs(tx).filter(run=>run.sessionId===sessionId).at(-1);
         if(!run||run.runId!==turn.runId||run.generation!==turn.generation||run.hostEpoch!==context.owner.hostEpoch||run.state!=='ready')return;
+        if (run.configuration && ['accepted', 'dispatching', 'delivery_unknown'].includes(run.configuration.state)) return;
         const text=repository.message(`${turn.id}:user`,tx)?.text;if(text===undefined)throw new AorkError('TURN_INPUT_MISSING','Accepted input is unavailable',500);
         const updated={...turn,state:'dispatching' as const};if(!repository.dispatchTurn(tx,updated))return;
-        requireRuntime().acceptPrompt(tx,context.owner,{turnId:turn.id,runId:run.runId,generation:run.generation,text,content:repository.input(turn.id,tx)??[{type:'text',text}],configurationRevision:turn.configuration?.revision,configuration:turn.configuration});
+        const content=withForkTranscript(repository.input(turn.id,tx)??[{type:'text',text}],carriedTranscriptForRun(row.session,run,tx));
+        // Revisions are local to each Run. Use the replacement Run's revision for dispatch while
+        // retaining the captured settings for Runtime's equality check and the original Turn record.
+        const fromPreviousRun = turn.configurationRun && turn.configurationRun.runId !== run.runId;
+        const configuration = fromPreviousRun && turn.configuration && run.negotiated
+          ? { ...turn.configuration, revision: run.negotiated.revision }
+          : turn.configuration;
+        requireRuntime().acceptPrompt(tx,context.owner,{turnId:turn.id,runId:run.runId,generation:run.generation,text,content,configurationRevision:configuration?.revision,configuration});
         context.publishEvents(tx,row.principal,[{type:'sessions.turnChanged',version:1,entityId:turn.id,payload:updated}],turnEvents);
       });}catch(error){
         if(isAorkError(error)&&error.status===409){
@@ -254,15 +458,40 @@ export async function activate(context: ServerPluginContext) {
   });
   context.durableCommand('sessions.continueQueue',{
     version:1,payload:continueQueueSchema,result:queueStateSchema,events:turnEvents,
-    execute(payload,_prepared,tx,request){const session=requireOwnedSession(payload.sessionId,request.identity,tx);service.requireOpenSession(session.id,tx);requireRuntime();const run=repository.runs(tx).filter(run=>run.sessionId===session.id).at(-1);if(!run||run.runId!==payload.runId||run.state!=='ready'||run.hostEpoch!==context.owner.hostEpoch)throw new AorkError('RUN_NOT_READY','Continue requires the current ready Run',409);
+    execute(payload,_prepared,tx,request){const session=requireOwnedSession(payload.sessionId,request.identity,tx);service.requireOpenSession(session.id,tx);requireRuntime();const runs=repository.runs(tx).filter(run=>run.sessionId===session.id);const run=runs.at(-1);if(!run||run.runId!==payload.runId||run.state!=='ready'||run.hostEpoch!==context.owner.hostEpoch)throw new AorkError('RUN_NOT_READY','Continue requires the current ready Run',409);
       const turns=repository.turns(tx).filter(turn=>turn.sessionId===session.id);if(turns.some(activeTurn))throw new AorkError('SESSION_TURN_ACTIVE','Wait for the current prompt to finish before continuing the queue',409);
-      const queued=turns.filter(queuedTurn);if(queued.some(turn=>turn.runId!==run.runId||turn.generation!==run.generation)&&!payload.allowNewContext)throw new AorkError('QUEUE_NEW_CONTEXT_CONFIRMATION_REQUIRED','Queued inputs belong to a previous Run. Explicitly choose the new native context before continuing.',409);
-      const events:import('@aork/sdk/server').BrowserEventDraft[]=[];for(const turn of queued)if(turn.runId!==run.runId||turn.generation!==run.generation){const updated={...turn,runId:run.runId,generation:run.generation};repository.updateTurn(tx,updated);events.push({type:'sessions.turnChanged',version:1,entityId:turn.id,payload:updated});}
+      // A Run that continued the previous native session kept the context those inputs were written for;
+      // only a fresh native context asks the reader to confirm them again.
+      const queued = turns.filter(queuedTurn);
+      if (!payload.allowNewContext && queueRequiresNewContext(run, runs, queued)) throw new AorkError('QUEUE_NEW_CONTEXT_CONFIRMATION_REQUIRED','Queued inputs belong to a previous Run. Explicitly choose the new native context before continuing.',409);
+      const events: BrowserEventDraft[] = [];
+      for (const turn of queued) {
+        if (turn.runId === run.runId && turn.generation === run.generation) continue;
+        const configurationRun = turn.configurationRun ?? { runId: turn.runId, generation: turn.generation };
+        const updated = { ...turn, runId: run.runId, generation: run.generation, ...(turn.configuration ? { configurationRun } : {}) };
+        repository.updateTurn(tx, updated);
+        events.push({ type: 'sessions.turnChanged', version: 1, entityId: turn.id, payload: updated });
+      }
       repository.resume(tx,session.id);const result={sessionId:session.id,dispatchPaused:false,runId:run.runId};return{result,events:[...events,{type:'sessions.queueChanged',version:1,entityId:session.id,payload:result}]};},
   });
   context.durableCommand('sessions.cancelTurn',{
     version:1,payload:cancelTurnSchema,result:turnSchema,events:turnEvents,
-    execute(payload,_prepared,tx,request){const turn=repository.turn(payload.turnId,tx);if(!turn)throw new AorkError('TURN_UNAVAILABLE','Turn is unavailable',404);requireOwnedSession(turn.sessionId,request.identity,tx);if(!activeTurn(turn)&&!queuedTurn(turn))return{result:turn,events:[]};repository.pause(tx,turn.sessionId);if(activeTurn(turn))requireRuntime().acceptCancel(tx,context.owner,turn.id);const updated={...turn,state:queuedTurn(turn)?'cancelled' as const:'cancelling' as const};repository.updateTurn(tx,updated);return{result:updated,events:[{type:'sessions.turnChanged',version:1,entityId:turn.id,payload:updated},{type:'sessions.queueChanged',version:1,entityId:turn.sessionId,payload:{sessionId:turn.sessionId,dispatchPaused:true}}]};},
+    execute(payload, _prepared, tx, request) {
+      const turn = repository.turn(payload.turnId, tx);
+      if (!turn) throw new AorkError('TURN_UNAVAILABLE', 'Turn is unavailable', 404);
+      requireOwnedSession(turn.sessionId, request.identity, tx);
+      if (turn.state === 'cancelling') return { result: turn, events: [] };
+      if (!activeTurn(turn) && !queuedTurn(turn)) return { result: turn, events: [] };
+      if (activeTurn(turn)) requireRuntime().acceptCancel(tx, context.owner, turn.id);
+      const updated = { ...turn, state: queuedTurn(turn) ? 'cancelled' as const : 'cancelling' as const };
+      repository.updateTurn(tx, updated);
+      const events: BrowserEventDraft[] = [{ type: 'sessions.turnChanged', version: 1, entityId: turn.id, payload: updated }];
+      if (!repository.paused(turn.sessionId, tx) && repository.turnsOf(turn.sessionId, tx).some(queuedTurn)) {
+        repository.pause(tx, turn.sessionId);
+        events.push({ type: 'sessions.queueChanged', version: 1, entityId: turn.sessionId, payload: { sessionId: turn.sessionId, dispatchPaused: true } });
+      }
+      return { result: updated, events };
+    },
   });
   /** The title an untitled Session takes from its first input: its first line without heading,
    * quote or list markers, to sixty characters. Whitespace-only input yields none. */
@@ -304,7 +533,7 @@ export async function activate(context: ServerPluginContext) {
     const value=boundedTimeline({sessionId:id.data,completedReplies:[],dispatchPaused:repository.paused(id.data,tx),turns,messages:[...retained,...recent],tools,...(plan?{plan}:{}),truncated:recent.length===1000||tools.length===200},Math.min(150,replies.length)*110);
     // Read IDs describe only the final display result, after all accepted input
     // summaries, protected previews and Agent-chunk byte compaction have run.
-    const included=new Set(value.turns.map(turn=>turn.id));
+    const included=new Set(value.turns.filter(turn=>!turn.inherited).map(turn=>turn.id));
     value.completedReplies=replies.filter(reply=>included.has(reply.id)&&value.messages.filter(message=>message.turnId===reply.id&&message.role==='agent'&&!message.truncated).length===reply.message_count).map(reply=>({activityId:reply.id,turnId:reply.id}));
     return value;
   }
@@ -315,9 +544,94 @@ export async function activate(context: ServerPluginContext) {
   }
   context.resource(SESSION_TURN_DETAIL,{maxBytes:64*1024,read(parameters,request){return{bytes:Buffer.from(JSON.stringify(readTurnDetail(parameters,request))),mediaType:'application/json'};}});
   context.snapshot(SESSION_TURN_DETAIL,{maxBytes:64*1024,read:readTurnDetail});
+  const agentToolAddress = z.object({ sessionId: z.uuid(), turnId: z.uuid(), toolCallId: z.string().min(1).max(200) });
+  function agentToolAccess({ sessionId, turnId, toolCallId }: z.infer<typeof agentToolAddress>, request: RequestContext) {
+    const row = repository.get(sessionId);
+    const turn = repository.turn(turnId);
+    if (!row || row.principal !== request.identity || !turn || turn.sessionId !== sessionId) {
+      throw new AorkError('AGENT_TRANSCRIPT_UNAVAILABLE', 'Agent transcript is unavailable', 404);
+    }
+    const tool = repository.tool(`${turnId}:${toolCallId}`);
+    return { tool, location: {
+      principal: row.principal, workspaceId: row.session.workspaceId, sessionId, turnId,
+      runId: turn.runId, generation: turn.generation, inherited: turn.inherited === true,
+    } };
+  }
+  context.resource(SESSION_WORKFLOW_AGENT_DETAIL, { maxBytes: WORKFLOW_AGENT_DETAIL_LIMITS.bytes, async read(parameters, request) {
+    const parsed = agentToolAddress.extend({ agentId: z.string().min(1).max(128) }).strict().safeParse(parameters);
+    if (!parsed.success) throw new AorkError('WORKFLOW_AGENT_QUERY_INVALID', 'Choose a workflow Agent', 400);
+    const { turnId, agentId } = parsed.data;
+    const { tool, location } = agentToolAccess(parsed.data, request);
+    const workflow = tool?.turnId === turnId && tool.detail?.kind === 'workflow' ? tool.detail : undefined;
+    const agent = workflow?.agents?.find(candidate => candidate.id === agentId);
+    if (!agent) throw new AorkError('WORKFLOW_AGENT_UNAVAILABLE', 'Workflow Agent is unavailable', 404);
+
+    const native = workflow?.runId && runtime?.workflowAgentDetail ? await runtime.workflowAgentDetail({
+      ...location, workflowRunId: workflow.runId, agentId,
+    }) : undefined;
+    const ongoing = ['start', 'running', 'in_progress', 'pending', 'waiting', 'queued', 'paused'].includes(agent.state);
+    const preview = {
+      entries: agent.result ? [{ id: 'preview', kind: ongoing ? 'text' as const : 'result' as const, text: agent.result }] : [],
+      ...(agent.resultTruncated ? { truncated: true as const } : {}),
+    };
+    const value = workflowAgentDetailSchema.parse({ label: agent.label, ...(native ?? preview) });
+    return { bytes: Buffer.from(JSON.stringify(value)), mediaType: 'application/json' };
+  } });
+  context.resource(SESSION_SUBAGENT_DETAIL, { maxBytes: WORKFLOW_AGENT_DETAIL_LIMITS.bytes, async read(parameters, request) {
+    const parsed = agentToolAddress.strict().safeParse(parameters);
+    if (!parsed.success) throw new AorkError('SUBAGENT_QUERY_INVALID', 'Choose a subagent', 400);
+    const { turnId, toolCallId } = parsed.data;
+    const { tool, location } = agentToolAccess(parsed.data, request);
+    if (!tool || tool.turnId !== turnId || tool.detail?.kind !== 'subagent') {
+      throw new AorkError('AGENT_TRANSCRIPT_UNAVAILABLE', 'Agent transcript is unavailable', 404);
+    }
+    const nativeId = /^subagent:([\w-]{1,100})(?::generation:[0-9]+)?$/u.exec(toolCallId)?.[1];
+    const native = nativeId ? await runtime?.subagentDetail?.({ ...location, agentId: nativeId }) : undefined;
+    const value = workflowAgentDetailSchema.parse({ label: tool.detail.name, entries: [], ...native });
+    return { bytes: Buffer.from(JSON.stringify(value)), mediaType: 'application/json' };
+  } });
   context.resource('sessions.timeline',{maxBytes:1024*1024,read(parameters,request){return{bytes:Buffer.from(JSON.stringify(readTimeline(parameters,request))),mediaType:'application/json'};}});
   context.snapshot('sessions.timeline',{maxBytes:1024*1024,read:readTimeline});
-  function projection(session:Session,tx?:ReadSnapshot|SyncTransaction){const turns=repository.turns(tx).filter(turn=>turn.sessionId===session.id);const runs=repository.runs(tx).filter(run=>run.sessionId===session.id);return {session,dispatchPaused:repository.paused(session.id,tx),linkedTo:repository.handoffsBySource(session.id,tx).map(value=>({sessionId:value.sessionId})),currentTurn:turns.filter(activeTurn).at(-1)??turns.filter(turn=>!queuedTurn(turn)).at(-1),execution:runs.length?publicRun(runs.at(-1)!):{state:'not-started' as const},nativeHistory:{restorable:false as const,reason:!runs.length?'never-started' as const:!runtime?.recovery?'runtime-unavailable' as const:runs.some(run=>run.state!=='stopped')?'execution-active' as const:runs.some(run=>(run.nativeBound||run.nativeSessionId)&&run.loadSession)?'check-required' as const:'load-unsupported' as const}};}
+  const backgroundTasksMaxBytes = 1024 * 1024;
+  context.snapshot(SESSION_BACKGROUND_TASKS, { maxBytes: backgroundTasksMaxBytes, read(parameters, request, tx) {
+    const parsed = z.object({ sessionId: z.uuid() }).strict().safeParse(parameters);
+    if (!parsed.success) throw new AorkError('SESSION_QUERY_INVALID', 'Choose a Session', 400);
+    const { sessionId } = parsed.data;
+    const row = repository.get(sessionId, tx);
+    if (!row || row.principal !== request.identity) throw new AorkError('SESSION_UNAVAILABLE', 'Session is unavailable', 404);
+    const value: BackgroundTasks = { sessionId, tasks: [] };
+    let bytes = Buffer.byteLength(JSON.stringify(value)) + Buffer.byteLength(',"truncated":true');
+    for (const record of repository.backgroundTasks(sessionId, tx)) {
+      const task = record.tool.detail?.kind === 'workflow'
+        ? { ...record, tool: { ...record.tool, detail: projectWorkflowPhases(record.tool.detail) } }
+        : record;
+      bytes += Buffer.byteLength(JSON.stringify(task)) + (value.tasks.length ? 1 : 0);
+      if (value.tasks.length >= BACKGROUND_TASKS_LIMIT || bytes > backgroundTasksMaxBytes) {
+        value.truncated = true;
+        break;
+      }
+      value.tasks.push(task);
+    }
+    return backgroundTasksSchema.parse(value);
+  } });
+  context.snapshot(SESSION_BACKGROUND_TASK_INDEX, { maxBytes: 128 * 1024, read(parameters, request, tx) {
+    if (Object.keys(parameters).length) throw new AorkError('SESSION_QUERY_INVALID', 'The background task index accepts no parameters', 400);
+    if (!request.identity) throw new AorkError('AUTHENTICATION_REQUIRED', 'Sign in to view background tasks', 401);
+    return backgroundTaskIndexSchema.parse(repository.backgroundTaskIndex(request.identity, tx));
+  } });
+  function projection(session: Session, tx?: ReadSnapshot | SyncTransaction) {
+    const turns = repository.turnsOf(session.id, tx);
+    const runs = repository.runs(tx).filter(run => run.sessionId === session.id);
+    const run = runs.at(-1);
+    const dispatchPaused = repository.paused(session.id, tx);
+    return {
+      session, dispatchPaused,
+      ...(dispatchPaused && run?.state === 'ready' && queueRequiresNewContext(run, runs, turns.filter(queuedTurn)) ? { queueRequiresNewContext: true as const } : {}),
+      linkedTo: repository.handoffsBySource(session.id, tx).map(value => ({ sessionId: value.sessionId })),
+      currentTurn: turns.filter(activeTurn).at(-1) ?? turns.filter(turn => !queuedTurn(turn)).at(-1),
+      execution: run ? publicRun(run) : { state: 'not-started' as const },
+    };
+  }
   context.snapshot('sessions.overview',{maxBytes:1024*1024,read(_parameters,request,tx){return sessionsProjectionSchema.parse({sessions:repository.list(request.identity!,tx).map(session=>projection(session,tx))});}});
   async function entry(session: Session) {
     let status = 'open'; try { workspaces.requireWorkspace(session.workspaceId); } catch { status = 'unavailable'; }
@@ -328,19 +642,34 @@ export async function activate(context: ServerPluginContext) {
     return sessionsOverviewSchema.parse({ sessions: await Promise.all(repository.list(request.identity!).map(entry)) });
   } });
   // The version is compared by the reader against the type's current detection; detecting here would probe every adapter again.
-  context.query('sessions.agentOptions', { access: 'authenticated', execute() {
-    return agentOptionsSchema.parse({ options: providers.list().flatMap(provider => { const record = keptAgentOptions(context.state, provider.id); return record ? [record] : []; }) });
+  context.query('sessions.agentOptions', { access: 'authenticated', execute(request) {
+    return agentOptionsSchema.parse({ options: providers.list().flatMap(provider => {
+      const record = keptAgentOptions(context.state, request.identity!, provider.id);
+      return record ? [record] : [];
+    }) });
   } });
   context.resource('sessions.detail', { maxBytes: 1024 * 1024, async read(parameters, request) {
     const input = archiveSessionSchema.safeParse(parameters); if (!input.success) throw new AorkError('SESSION_QUERY_INVALID', 'Choose a valid Session ID');
     const row = repository.get(input.data.id); if (!row || row.principal !== request.identity) throw new AorkError('SESSION_UNAVAILABLE', 'Session is unavailable', 404);
     return { bytes: Buffer.from(JSON.stringify(await entry(row.session))), mediaType: 'application/json' };
   } });
+  async function selectProfile(input: { workspaceId: string; profileId?: string | undefined; providerId?: string | undefined }, principal: string) {
+    if (input.providerId === undefined) return input.profileId;
+    const connection = context.owner.serviceOwners[LAUNCH_OVERRIDES]
+      ? context.service<LaunchEnvironmentOverrides>(LAUNCH_OVERRIDES)
+      : undefined;
+    const usesSupplier = connection?.connectionUsesCredential?.(input.workspaceId, input.providerId);
+    const profile = usesSupplier && profiles.ensureConnectionDefault
+      ? await profiles.ensureConnectionDefault(input.providerId, principal)
+      : await profiles.ensureDefault(input.providerId, principal);
+    return profile.id;
+  }
   context.durableCommand('sessions.create', {
     version: 1, payload: createSessionSchema, result: sessionSchema,
     events: { 'sessions.created': { version: 1, payload: sessionSchema } },
-    // An Agent type chosen alone names no Profile: the type's default one is used, and created now if missing.
-    async prepare(payload, request) { return { profileId: payload.providerId === undefined ? payload.profileId! : (await profiles.ensureDefault(payload.providerId, request.identity!)).id }; },
+    async prepare(payload, request) {
+      return { profileId: (await selectProfile(payload, request.identity!))! };
+    },
     execute(payload, prepared, transaction, request) {
       const workspace = workspaces.requireWorkspace(payload.workspaceId, transaction);
       const profile = profiles.snapshot(prepared.profileId, transaction);
@@ -355,29 +684,83 @@ export async function activate(context: ServerPluginContext) {
       return { result: session, events: [{ type: 'sessions.created', version: 1, entityId: session.id, payload: session }] };
     },
   });
+  registerFork(context, repository, { tools, workspaces, profiles, providers }, selectProfile);
+  const archivedEvents={'sessions.archived':{version:1,payload:sessionSchema}};
+  function assertSessionRunsStopped(tx: SyncTransaction, id: string, message: string) {
+    if (repository.runs(tx).some(run => run.sessionId === id && run.state !== 'stopped')) {
+      throw new AorkError('SESSION_RUN_ACTIVE', message, 409);
+    }
+  }
+  /** Archives one Session and its tool selection. The command and the automatic check share it: what
+   * archival must refuse is thrown here, before anything of this Session is written. */
+  function archiveSession(tx: SyncTransaction, principal: string, session: Session) {
+    assertSessionRunsStopped(tx, session.id, 'Active or unknown Runs must be resolved before archival');
+    for (const participant of participants.values()) {
+      if (!participant) throw new AorkError('SESSION_ARCHIVE_POLICY_UNAVAILABLE', 'Execution ownership must be verified before archiving', 409);
+      const outcome: unknown = participant.assertCanArchive(structuredClone(session), tx);
+      if (outcome && typeof outcome === 'object' && 'then' in outcome) {
+        void Promise.resolve(outcome).catch(() => {});
+        throw new AorkError('SESSION_ARCHIVE_POLICY_INVALID', 'Archive policy must complete synchronously', 409);
+      }
+    }
+    tools.archiveSelection(tx,session.id);
+    const archived = { ...session, status: 'archived' as const }; repository.update(tx, archived);
+    if (session.status !== 'archived') recordArchivedReplies(tx, principal, session.id);
+    return archived;
+  }
   context.durableCommand('sessions.archive', {
     version: 1, payload: archiveSessionSchema, result: sessionSchema,
-    events: { 'sessions.archived': { version: 1, payload: sessionSchema } },
-    execute(payload, _prepared, transaction, request) {
-      const row = repository.get(payload.id, transaction);
+    events: archivedEvents,
+    execute({ id }, _prepared, transaction, request) {
+      const row = repository.get(id, transaction);
       if (!row || row.principal !== request.identity) throw new AorkError('SESSION_UNAVAILABLE', 'Session is unavailable', 404);
-      if(repository.runs(transaction).some(run=>run.sessionId===row.session.id&&run.state!=='stopped'))throw new AorkError('SESSION_RUN_ACTIVE','Active or unknown Runs must be resolved before archival',409);
-      for (const participant of participants.values()) {
-        if (!participant) throw new AorkError('SESSION_ARCHIVE_POLICY_UNAVAILABLE', 'Execution ownership must be verified before archiving', 409);
-        const outcome: unknown = participant.assertCanArchive(structuredClone(row.session), transaction);
-        if (outcome && typeof outcome === 'object' && 'then' in outcome) {
-          void Promise.resolve(outcome).catch(() => {});
-          throw new AorkError('SESSION_ARCHIVE_POLICY_INVALID', 'Archive policy must complete synchronously', 409);
-        }
-      }
-      tools.archiveSelection(transaction,row.session.id);
-      const session = { ...row.session, status: 'archived' as const }; repository.update(transaction, session);
+      const session = archiveSession(transaction, row.principal, row.session);
       return { result: session, events: [{ type: 'sessions.archived', version: 1, entityId: session.id, payload: session }] };
     },
   });
   // Session browser presentation commands. They never change execution state and
   // publish the same sessionChanged event the browser snapshot resyncs on.
   const requireOwnedRow=(id:string,identity:string|undefined,tx?:SyncTransaction)=>{const row=repository.get(id,tx);if(!row||row.principal!==identity)throw new AorkError('SESSION_UNAVAILABLE','Session is unavailable',404);return row;};
+  context.durableCommand('sessions.unarchive', {
+    version: 1, payload: archiveSessionSchema, result: sessionSchema, events: sessionEvents,
+    execute({ id }, _prepared, tx, request) {
+      const { session } = requireOwnedRow(id, request.identity, tx);
+      if (session.status === 'open') return { result: session, events: [] };
+      if (!tools.restoreSelection) throw new AorkError('TOOL_SELECTION_RESTORE_UNAVAILABLE', '当前工具插件不支持恢复已归档的会话配置', 409);
+      tools.restoreSelection(tx, id);
+      // Restoring counts as activity: the Session has otherwise been idle since before its archival,
+      // and the next automatic check would archive it again at once.
+      const restored = sessionSchema.parse({ ...session, status: 'open' as const, updatedAt: new Date().toISOString() });
+      repository.update(tx, restored);
+      return { result: restored, events: [{ type: 'sessions.sessionChanged', version: 1, entityId: id, payload: restored }] };
+    },
+  });
+  context.durableCommand('sessions.delete', {
+    version: 1, payload: archiveSessionSchema, result: archiveSessionSchema,
+    events: { 'sessions.deleted': { version: 1, payload: archiveSessionSchema } },
+    execute({ id }, _prepared, tx, request) {
+      const { principal, session } = requireOwnedRow(id, request.identity, tx);
+      if (session.status !== 'archived') throw new AorkError('SESSION_NOT_ARCHIVED', '请先归档会话再删除', 409);
+      assertSessionRunsStopped(tx, id, '会话的运行仍在进行或状态未知，请先确认运行已停止');
+      tools.deleteSelection?.(tx, id);
+      repository.delete(tx, id);
+      clearConfiguration(context.state, id);
+      deletedSessionStream.append(tx, id, { principal, sessionId: id });
+      const result = { id };
+      return { result, events: [{ type: 'sessions.deleted', version: 1, entityId: id, payload: result }] };
+    },
+  });
+  context.snapshot('sessions.archivePolicy',{maxBytes:4096,read(_parameters,request){return keptArchivePolicy(context.state,request.identity!);}});
+  context.query('sessions.archivePolicy',{access:'authenticated',execute(request){return keptArchivePolicy(context.state,request.identity!);}});
+  context.command('sessions.setArchivePolicy',{access:'authenticated',execute(payload,request){
+    const parsed=setArchivePolicySchema.safeParse(payload);
+    if(!parsed.success)throw new AorkError('SESSION_ARCHIVE_POLICY_INVALID','Choose a whole number of days from 0 to 3650',400);
+    const kept=keptArchivePolicy(context.state,request.identity!);
+    context.state.set(archivePolicyKey(request.identity!),JSON.stringify(sessionArchivePolicySchema.parse({...kept,inactiveDays:parsed.data.inactiveDays})));
+    // A saved rule applies at once rather than at the next hourly check.
+    autoArchive();
+    return keptArchivePolicy(context.state,request.identity!);
+  }});
   context.durableCommand('sessions.rename',{
     version:1,payload:renameSessionSchema,result:sessionSchema,events:sessionEvents,
     execute(payload,_prepared,tx,request){const row=requireOwnedRow(payload.id,request.identity,tx);if(row.session.status!=='open')throw new AorkError('SESSION_UNAVAILABLE','Session is archived',409);
@@ -485,7 +868,7 @@ export async function activate(context: ServerPluginContext) {
       const run=repository.runs(transaction).filter(run=>run.sessionId===session.id).at(-1);if(!run||run.state!=='ready')throw new AorkError('RUN_NOT_READY','Prepare a ready Run before sending handoff context',409);
       if(run.runId!==prepared.runId||run.generation!==prepared.generation||run.negotiated?.revision!==prepared.revision)throw new AorkError('RUN_CONFIGURATION_CHANGED','Run configuration changed while preparing handoff context; retry with current options',409);
       if(run.configuration&&['accepted','dispatching','delivery_unknown'].includes(run.configuration.state))throw new AorkError('RUN_CONFIGURATION_BUSY','Wait for a confirmed Run configuration',409);
-      const turn=turnSchema.parse({id:randomUUID(),sessionId:session.id,runId:run.runId,generation:run.generation,configuration:run.negotiated,configurationRun:{runId:run.runId,generation:run.generation},...(prepared.attachments.length?{attachments:prepared.attachments}:{}),state:'queued',acceptanceOrder:(turns.at(-1)?.acceptanceOrder??0)+1,createdAt:new Date().toISOString()});
+      const turn=turnSchema.parse({id:randomUUID(),sessionId:session.id,runId:run.runId,generation:run.generation,configuration:run.negotiated,configurationRun:{runId:run.runId,generation:run.generation},...(prepared.attachments.length?{attachments:prepared.attachments}:{}),state:'queued',acceptanceOrder:nextAcceptanceOrder(turns),createdAt:new Date().toISOString()});
       repository.insertTurn(transaction,turn);repository.insertInput(transaction,turn.id,prepared.content);
       const message={id:`${turn.id}:user`,turnId:turn.id,role:'user' as const,sequence:0,text:prepared.text,order:repository.nextOrder(session.id,transaction)};
       repository.insertMessage(transaction,session.id,message);
@@ -494,6 +877,41 @@ export async function activate(context: ServerPluginContext) {
       return {result:turn,events:[{type:'sessions.handoffChanged',version:1,entityId:session.id,payload:sent},{type:'sessions.turnChanged',version:1,entityId:turn.id,payload:turn},{type:'sessions.messageAdded',version:1,entityId:turn.id,payload:message}]};
     },
   });
+  /** One automatic archival check, identity by identity: each gets one short transaction, and a
+   * Session that archival refuses — an archive participant's, for one — is skipped alone. Returns
+   * how many Sessions were archived. */
+  function autoArchive(): number {
+    let archived = 0;
+    for (const principal of new Set(repository.allSessions().map(row => row.principal))) {
+      archived += context.transactions.run(tx => {
+        const policy = keptArchivePolicy(context.state, principal);
+        if (policy.inactiveDays === 0) return 0;
+        const sessions = repository.list(principal, tx);
+        const ids = new Set(sessions.map(session => session.id));
+        const events: import('@aork/sdk/server').BrowserEventDraft[] = [];
+        for (const session of autoArchiveCandidates({
+          sessions,
+          runs: repository.runs(tx).filter(run => ids.has(run.sessionId)),
+          turns: repository.turns(tx).filter(turn => ids.has(turn.sessionId)),
+        }, policy, Date.now())) {
+          try { const archivedSession = archiveSession(tx, principal, session); events.push({ type: 'sessions.archived', version: 1, entityId: archivedSession.id, payload: archivedSession }); }
+          catch (error) { if (!isAorkError(error)) throw error; }
+        }
+        if (!events.length) return 0;
+        context.state.set(archivePolicyKey(principal), JSON.stringify(sessionArchivePolicySchema.parse({ ...policy, lastAutoArchiveAt: new Date().toISOString() })));
+        context.publishEvents(tx, principal, events, archivedEvents);
+        return events.length;
+      });
+    }
+    return archived;
+  }
+  // The start-up check follows the restart reconciliation, so a Session is judged by its Runs as
+  // that left them: stopped where the stop was verified, and unverified otherwise. Plugins that
+  // register archive participants activate after this one and are asked from the next check on.
+  // A failed later check ends the timer: archival is not urgent, and the next start checks again.
+  autoArchive();
+  const archiveTimer = setInterval(() => { try { autoArchive(); } catch { clearInterval(archiveTimer); } }, ARCHIVE_CHECK_MS);
+  context.effect(() => () => clearInterval(archiveTimer));
   function readHandoff(parameters:Readonly<Record<string,string>>,request:RequestContext,tx?:ReadSnapshot|SyncTransaction){
     const parsed=sendHandoffSchema.safeParse(parameters);if(!parsed.success)throw new AorkError('SESSION_QUERY_INVALID','Choose a valid Session',400);
     const row=repository.get(parsed.data.sessionId,tx);if(!row||row.principal!==request.identity)throw new AorkError('SESSION_UNAVAILABLE','Session is unavailable',404);

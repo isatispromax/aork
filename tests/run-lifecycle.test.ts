@@ -5,6 +5,7 @@ import { sessionEnvironment, sessionHost } from './fixtures/session-host.js';
 import { agentRequests, controlledAgent } from './fixtures/acp-agent.js';
 import { waitUntil } from './fixtures/wait-until.js';
 import { HOST_LAUNCH_ENVIRONMENT_NAMES, PROVIDER_LAUNCH_ENVIRONMENT_NAMES } from '@aork/contracts/agent';
+import type { SessionEntry } from '@aork/contracts/session';
 /** The managed child gets the fixed host environment (the server account's PATH, home, proxies
  * and locale) and no Provider names: nothing else of the Host environment reaches it. */
 const launchEnvironmentNames: readonly string[] = [...HOST_LAUNCH_ENVIRONMENT_NAMES, ...PROVIDER_LAUNCH_ENVIRONMENT_NAMES, '__CF_USER_TEXT_ENCODING'];
@@ -171,20 +172,82 @@ test('incompatible ACP protocol is rejected before native Session creation and i
   await expect(readFile(join(env.workspace.directory,'agent-evidence.json'))).rejects.toHaveProperty('code','ENOENT');
 });
 
-test('physical aliases, ancestors and descendants exclude other Runs while unrelated directories remain usable',async()=>{
-  const f=await sessionHost();cleanup.push(()=>f.close());await writeFile(join(f.directory,'controlled-agent.mjs'),agent);
-  const env=await sessionEnvironment(f);const session=(await(await f.command('sessions.create',env.input)).json()).result;
-  const second=(await(await f.command('sessions.create',{...env.input,name:'Concurrent'})).json()).result;
-  const starts=await Promise.all([f.command('sessions.startRun',{sessionId:session.id}),f.command('sessions.startRun',{sessionId:second.id})]);expect(starts.map(r=>r.status).sort()).toEqual([200,409]);
-  const winner=starts[0]!.status===200?session:second;const accepted=await starts.find(r=>r.status===200)!.json();await ready(f,'ready',winner.id);
-  await symlink(env.workspace.directory,join(f.directory,'root-alias'));await mkdir(join(env.workspace.directory,'nested'));
-  for(const directory of [join(f.directory,'root-alias'),join(env.workspace.directory,'nested'),join(env.workspace.directory,'..')]){
-    const workspace=(await(await f.command('workspace.create',{workspace:{name:'Overlapping',directory}})).json()).result;
-    const sibling=(await(await f.command('sessions.create',{...env.input,workspaceId:workspace.id})).json()).result;
-    expect((await f.command('sessions.startRun',{sessionId:sibling.id})).status).toBe(409);
+test('distinct Sessions in one Workspace process prompts concurrently and stop independently', async () => {
+  const f = await sessionHost(); cleanup.push(() => f.close());
+  const gatedAgent = controlledAgent()
+    .replace('import { appendFileSync }', 'import { appendFileSync, existsSync }')
+    .replace("if (request.method === 'session/prompt') {", `if (request.method === 'session/prompt') {
+      appendFileSync('prompt-inputs', request.params.prompt[0].text + '\\n');
+      while (!existsSync('release-prompts')) await new Promise(resolve => setTimeout(resolve, 20));`);
+  await writeFile(join(f.directory, 'controlled-agent.mjs'), gatedAgent);
+  const env = await sessionEnvironment(f);
+  const first = (await (await f.command('sessions.create', env.input)).json()).result;
+  const second = (await (await f.command('sessions.create', { ...env.input, name: 'Concurrent' })).json()).result;
+  const starts = await Promise.all([first, second].map(session => f.command('sessions.startRun', { sessionId: session.id })));
+  expect(starts.map(response => response.status)).toEqual([200, 200]);
+  const [firstReady, secondReady] = await Promise.all([ready(f, 'ready', first.id), ready(f, 'ready', second.id)]);
+  expect(firstReady.execution.processIdentity.pid).not.toBe(secondReady.execution.processIdentity.pid);
+
+  const duplicate = await f.command('sessions.startRun', { sessionId: second.id });
+  expect(duplicate.status).toBe(409);
+  expect(await duplicate.json()).toMatchObject({ error: { code: 'SESSION_RUN_ACTIVE' } });
+
+  const firstPrompt = 'first session prompt';
+  const secondPrompt = 'second session prompt';
+  const submissions = await Promise.all([
+    f.command('sessions.sendText', { sessionId: first.id, text: firstPrompt }),
+    f.command('sessions.sendText', { sessionId: second.id, text: secondPrompt }),
+  ]);
+  expect(submissions.map(response => response.status)).toEqual([200, 200]);
+  const [firstTurn, secondTurn] = await Promise.all(submissions.map(async response => (await response.json()).result));
+  const inputs = () => readFile(join(env.workspace.directory, 'prompt-inputs'), 'utf8').catch(() => '');
+  await waitUntil(inputs, value => value.includes(firstPrompt) && value.includes(secondPrompt));
+  await writeFile(join(env.workspace.directory, 'release-prompts'), 'go');
+
+  const completed = (sessionId: string, turnId: string) => waitUntil(async () => {
+    const { sessions }: { sessions: SessionEntry[] } = await (await f.query()).json();
+    return sessions.find(entry => entry.session.id === sessionId)?.currentTurn;
+  }, turn => turn?.id === turnId && turn.state === 'completed');
+  await Promise.all([completed(first.id, firstTurn.id), completed(second.id, secondTurn.id)]);
+  expect((await f.command('sessions.endRun', { runId: firstReady.execution.runId })).status).toBe(200);
+  await ready(f, 'stopped', first.id);
+  await ready(f, 'ready', second.id);
+
+  const upload = () => fetch(`${f.host.url}/api/resources/workspace.file?workspaceId=${env.workspace.id}&path=upload.txt`, {
+    method: 'POST', headers: { 'Content-Type': 'application/octet-stream', Cookie: f.cookie, Origin: f.host.url,
+      'X-Aork-CSRF': f.bootstrap.access.csrfToken!, 'X-Aork-Graph': f.bootstrap.pluginGraphHash }, body: 'upload',
+  });
+  expect((await upload()).status).toBe(409);
+  expect((await f.command('workspace.delete', { id: env.workspace.id })).status).toBe(409);
+  const next = 'second session after first stopped';
+  const nextSubmission = await f.command('sessions.sendText', { sessionId: second.id, text: next });
+  expect(nextSubmission.status).toBe(200);
+  await completed(second.id, (await nextSubmission.json()).result.id);
+  expect(await inputs()).toContain(next);
+  expect((await f.command('sessions.endRun', { runId: secondReady.execution.runId })).status).toBe(200);
+  await ready(f, 'stopped', second.id);
+  expect((await upload()).status).toBe(200);
+});
+
+test('physical aliases, ancestors and descendants can run Sessions concurrently', async () => {
+  const f = await sessionHost(); cleanup.push(() => f.close());
+  await writeFile(join(f.directory, 'controlled-agent.mjs'), controlledAgent());
+  const env = await sessionEnvironment(f);
+  const rootSession = (await (await f.command('sessions.create', env.input)).json()).result;
+  expect((await f.command('sessions.startRun', { sessionId: rootSession.id })).status).toBe(200);
+  await ready(f, 'ready', rootSession.id);
+
+  const alias = join(f.directory, 'root-alias');
+  const nested = join(env.workspace.directory, 'nested');
+  await symlink(env.workspace.directory, alias);
+  await mkdir(nested);
+  for (const directory of [alias, nested, f.directory]) {
+    const workspace = (await (await f.command('workspace.create', { workspace: { directory } })).json()).result;
+    if (directory === alias) expect(workspace.id).toBe(env.workspace.id);
+    const session = (await (await f.command('sessions.create', { ...env.input, workspaceId: workspace.id })).json()).result;
+    expect((await f.command('sessions.startRun', { sessionId: session.id })).status).toBe(200);
+    expect((await ready(f, 'ready', session.id)).execution.directory).toBe(workspace.directory);
   }
-  const other=await sessionEnvironment(f);const otherSession=(await(await f.command('sessions.create',other.input)).json()).result;expect((await f.command('sessions.startRun',{sessionId:otherSession.id})).status).toBe(200);await ready(f,'ready',otherSession.id);
-  expect((await f.command('sessions.endRun',{runId:accepted.result.runId})).status).toBe(200);await ready(f,'stopped',winner.id);await ready(f,'ready',otherSession.id);
 });
 
 test('used Provider and lifecycle owners cannot change during a Run, pure UI composition preserves it and idle reactivation still works',async()=>{
@@ -207,6 +270,10 @@ test('crash fences an uncertain generation without replay or old-PID stop, and u
   const requests=await readFile(join(env.workspace.directory,'agent-requests'),'utf8');expect(requests).toBe('initialize\nsession/new\n');
   await f.crashAndRestart();const unknown=await ready(f,'unknown');expect(unknown.execution.runId).toBe(started.result.runId);
   expect((await f.command('sessions.endRun',{runId:started.result.runId})).status).toBe(409);expect((await f.command('sessions.archive',{id:session.id})).status).toBe(409);expect((await f.command('sessions.startRun',{sessionId:session.id})).status).toBe(409);
+  const sibling = (await (await f.command('sessions.create', { ...env.input, name: 'Overlapping recovery' })).json()).result;
+  const fenced = await f.command('sessions.startRun', { sessionId: sibling.id });
+  expect(fenced.status).toBe(409);
+  expect(await fenced.json()).toMatchObject({ error: { code: 'WORKSPACE_WRITER_UNKNOWN' } });
   expect(await readFile(join(env.workspace.directory,'agent-requests'),'utf8')).toBe(requests);
   await f.crashAndRestart(true);expect((await f.query()).status).toBe(200);await ready(f,'unknown');
   const write=(id:string)=>fetch(`${f.host.url}/api/resources/workspace.text?workspaceId=${id}&path=after-crash.txt`,{method:'POST',headers:{'Content-Type':'application/octet-stream',Cookie:f.cookie,Origin:f.host.url,'X-Aork-CSRF':f.bootstrap.access.csrfToken!,'X-Aork-Graph':f.bootstrap.pluginGraphHash},body:'safe'});

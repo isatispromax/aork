@@ -42,6 +42,8 @@ export interface ChipMenuProps {
   sections: readonly ChipMenuSection[];
   /** Rows pinned below a hairline under the scrolling list. */
   footer?: readonly ChipMenuItem[] | undefined;
+  /** Interactive controls after the menu. The popover is exposed as a dialog when supplied. */
+  afterRows?: ReactNode;
   /** When set, items render as menuitemradio and this id shows a trailing check. */
   selectedId?: string | undefined;
   /** A search field above the rows; the owner filters `sections` itself. */
@@ -53,6 +55,7 @@ export interface ChipMenuProps {
   side?: 'top' | 'bottom' | undefined;
   disabled?: boolean | undefined;
   className?: string | undefined;
+  listClassName?: string | undefined;
   triggerClassName?: string | undefined;
   /** Extra attributes for the trigger button (data-* hooks, titles). */
   triggerAttributes?: Record<string, string> | undefined;
@@ -70,8 +73,8 @@ const hasIcon = (item: ChipMenuItem): boolean => item.icon !== undefined;
 
 /** Render one trigger chip and, while open, its list. */
 export function ChipMenu({
-  label, trigger, icon, open, onOpenChange, sections, footer, selectedId, search, emptyText,
-  align = 'start', side = 'bottom', disabled = false, className, triggerClassName, triggerAttributes,
+  label, trigger, icon, open, onOpenChange, sections, footer, afterRows, selectedId, search, emptyText,
+  align = 'start', side = 'bottom', disabled = false, className, listClassName, triggerClassName, triggerAttributes,
   ariaBusy, 'aria-busy': ariaBusyAttribute,
 }: ChipMenuProps): JSX.Element {
   const rootRef = useRef<HTMLSpanElement>(null);
@@ -79,6 +82,7 @@ export function ChipMenu({
   const listRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const menuId = useId();
+  const dialogId = afterRows ? `${menuId}-dialog` : undefined;
   const headingBase = useId();
   /** Where the arrow walk last put focus: the resume point when focus has left the rows. */
   const walk = useRef<number | null>(null);
@@ -97,6 +101,8 @@ export function ChipMenu({
   const rows = (): HTMLButtonElement[] => [...(listRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"]') ?? [])];
   /** The rows the keyboard may land on. */
   const enabled = (): HTMLButtonElement[] => rows().filter((row) => row.getAttribute('aria-disabled') !== 'true');
+  const firstControl = () => searchRef.current ?? enabled()[0]
+    ?? listRef.current?.querySelector<HTMLInputElement>('input[type="range"]');
 
   /** Put the list GAP below (or above) the trigger, flush with its start (or end) edge, inside the
    * viewport's margin, and no narrower than the trigger. */
@@ -154,7 +160,7 @@ export function ChipMenu({
     const byPointer = pressed.current;
     pressed.current = false;
     if (byPointer || document.activeElement !== triggerRef.current) return;
-    (searchRef.current ?? enabled()[0])?.focus({ preventScroll: true });
+    (firstControl() ?? (dialogId ? listRef.current : null))?.focus({ preventScroll: true });
   }, [open]);
 
   /** Hand the keyboard back to the trigger when it would otherwise fall to the page: the rows unmount
@@ -206,8 +212,8 @@ export function ChipMenu({
         if (focused === anchor) {
           // Tab enters the list from the trigger; Shift+Tab leaves, as from any button.
           if (event.shiftKey) { latest.current(false); return; }
-          const first = searchRef.current ?? enabled()[0];
-          if (first === undefined) return;
+          const first = firstControl();
+          if (first == null) { latest.current(false); return; }
           event.preventDefault();
           first.focus({ preventScroll: true });
           return;
@@ -215,12 +221,14 @@ export function ChipMenu({
         // Leaving the list at either end closes it. Not prevented: the browser carries the focus on
         // from the trigger, past the list.
         const focusable = [...list.querySelectorAll<HTMLElement>('button, input, [href], [tabindex]:not([tabindex="-1"])')];
-        if ((!event.shiftKey && focused === focusable.at(-1)) || (event.shiftKey && focused === focusable[0])) {
+        if (focused === list || (!event.shiftKey && focused === focusable.at(-1)) || (event.shiftKey && focused === focusable[0])) {
           anchor.focus({ preventScroll: true });
           latest.current(false);
         }
         return;
       }
+      // The range owns its directional and endpoint keys.
+      if (focused instanceof HTMLInputElement && focused.type === 'range') return;
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
       // Home and End in the search box move its caret.
       if (inSearch && (event.key === 'Home' || event.key === 'End')) return;
@@ -272,7 +280,9 @@ export function ChipMenu({
   const pinned = footer !== undefined && footer.length > 0 ? footer : undefined;
   const expanded = open && !disabled;
   const list = expanded && createPortal(
-    <div ref={listRef} className={css.list} style={position ?? { position: 'fixed', visibility: 'hidden', top: 0, left: 0 }}>
+    <div ref={listRef} className={cx(css.list, listClassName)} id={dialogId} role={dialogId ? 'dialog' : undefined}
+      aria-label={dialogId ? label : undefined} tabIndex={dialogId ? -1 : undefined}
+      style={position ?? { position: 'fixed', visibility: 'hidden', top: 0, left: 0 }}>
       {query !== undefined && (
         <div className={css.search}>
           <SearchIcon size={14} className={css.searchIcon} />
@@ -283,7 +293,7 @@ export function ChipMenu({
             onKeyUp={() => { composed.current = false; }} />
         </div>
       )}
-      <div id={menuId} className={css.rows} role="menu" aria-label={label}>
+      {(!dialogId || !empty || emptyText !== undefined || pinned) && <div id={menuId} className={css.rows} role="menu" aria-label={label}>
         <div className={css.viewport} role="presentation">
           {sections.map((section, index) => (
             <div key={index} role="group" className={css.group} aria-labelledby={section.heading === undefined ? undefined : `${headingBase}-${index}`}>
@@ -294,7 +304,8 @@ export function ChipMenu({
           {empty && emptyText !== undefined && <div role="status" className={css.empty}>{emptyText}</div>}
         </div>
         {pinned !== undefined && <div className={css.footer} role="group">{pinned.map((item) => row(item, pinned.some(hasIcon)))}</div>}
-      </div>
+      </div>}
+      {afterRows}
     </div>,
     document.body,
   );
@@ -305,9 +316,9 @@ export function ChipMenu({
         ref={triggerRef}
         type="button"
         className={cx(css.trigger, triggerClassName)}
-        aria-haspopup="menu"
+        aria-haspopup={dialogId ? 'dialog' : 'menu'}
         aria-expanded={expanded}
-        aria-controls={expanded ? menuId : undefined}
+        aria-controls={expanded ? dialogId ?? menuId : undefined}
         aria-label={label}
         aria-busy={ariaBusy ?? ariaBusyAttribute}
         disabled={disabled}
@@ -316,7 +327,11 @@ export function ChipMenu({
         // A cancelled press is followed by no click; pointerleave is not used, as for touch it
         // precedes the click.
         onPointerCancel={() => { pressed.current = false; }}
-        onClick={() => { if (open) pressed.current = false; latest.current(!open); }}
+        onClick={() => {
+          if (triggerAttributes?.['aria-disabled'] === 'true') return;
+          if (open) pressed.current = false;
+          latest.current(!open);
+        }}
       >
         {icon !== undefined && <span className={css.triggerIcon} aria-hidden="true">{icon}</span>}
         <span className={css.label}>{trigger}</span>

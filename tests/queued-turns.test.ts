@@ -57,6 +57,91 @@ test('cancel pauses retained queue until explicit continue of the current ready 
   expect((await wire(env.workspace.directory)).filter(r => r.method === 'session/prompt').map(r => r.params.prompt[0].text)).toEqual(['hold', 'after cancellation']);
 });
 
+test.each(['during', 'after'] as const)('new input sent %s a cooperative cancel runs on the same connection', async timing => {
+  const delayedCancel = peer.replace("active=undefined;send({id,result:{stopReason:'cancelled'}});", `
+const timer=setInterval(()=>{
+  if(!existsSync('release-cancel'))return;
+  clearInterval(timer);active=undefined;send({id,result:{stopReason:'cancelled'}});
+},20);`);
+  const { f, env, session, run } = await open(delayedCancel);
+  const first = (await (await f.command('sessions.sendText', { sessionId: session.id, text: 'hold' })).json()).result;
+  await eventually(() => timeline(f, session.id), value => value.turns[0]?.state === 'running');
+  expect((await f.command('sessions.cancelTurn', { turnId: first.id })).status).toBe(200);
+  await eventually(() => wire(env.workspace.directory), requests => requests.some(request => request.method === 'session/cancel'));
+
+  const releaseCancel = () => writeFile(join(env.workspace.directory, 'release-cancel'), 'go');
+  if (timing === 'after') {
+    await releaseCancel();
+    await eventually(() => timeline(f, session.id), value => value.turns[0]?.state === 'cancelled');
+  }
+  expect((await f.command('sessions.sendText', { sessionId: session.id, text: 'new input after stop' })).status).toBe(200);
+  if (timing === 'during') {
+    expect(await timeline(f, session.id)).toMatchObject({ turns: [{ state: 'cancelling' }, { state: 'queued' }] });
+    expect((await f.command('sessions.cancelTurn', { turnId: first.id })).status).toBe(200);
+    await releaseCancel();
+  }
+
+  const result = await eventually(() => timeline(f, session.id), value => value.turns[0]?.state === 'cancelled' && (value.turns[1]?.state === 'completed' || value.dispatchPaused && value.turns[1]?.state === 'queued'));
+  expect(result).toMatchObject({ dispatchPaused: false, turns: [{ state: 'cancelled', stopReason: 'cancelled' }, { runId: run.runId, state: 'completed' }] });
+  expect((await wire(env.workspace.directory)).filter(request => request.method === 'session/prompt').map(request => request.params.prompt[0].text)).toEqual(['hold', 'new input after stop']);
+});
+
+test('a cancel that needs a forced stop preserves a following queued input for explicit continuation', async () => {
+  const stubborn = peer.replace("if(r.method==='session/cancel'&&active)", "if(false&&active)");
+  const { f, env, session } = await open(stubborn);
+  const first = (await (await f.command('sessions.sendText', { sessionId: session.id, text: 'hold' })).json()).result;
+  await eventually(() => timeline(f, session.id), value => value.turns[0]?.state === 'running');
+  expect((await f.command('sessions.cancelTurn', { turnId: first.id })).status).toBe(200);
+  expect((await f.command('sessions.sendText', { sessionId: session.id, text: 'after forced stop' })).status).toBe(200);
+  await eventually(async () => (await (await f.query()).json()), value => value.sessions[0].execution.state === 'stopped');
+  expect(await timeline(f, session.id)).toMatchObject({ dispatchPaused: true, turns: [{ state: 'cancelled' }, { state: 'queued' }] });
+  expect((await wire(env.workspace.directory)).filter(request => request.method === 'session/prompt').map(request => request.params.prompt[0].text)).toEqual(['hold']);
+});
+
+test('a fresh send clears an empty persisted pause on an idle ready Run', async () => {
+  const rejectsFirst = peer.replace("if(r.method==='session/prompt'){", `
+if(r.method==='session/prompt'&&r.params.prompt[0].text==='reject this input'){
+  send({id:r.id,error:{code:-32603,message:'Controlled rejection'}});return;
+}
+if(r.method==='session/prompt'){`);
+  const { f, env, session, run } = await open(rejectsFirst);
+  expect((await f.command('sessions.sendText', { sessionId: session.id, text: 'reject this input' })).status).toBe(200);
+  const failed = await eventually(() => timeline(f, session.id), value => value.turns[0]?.state === 'failed');
+  expect(failed.dispatchPaused).toBe(true);
+  expect((await f.command('sessions.sendText', { sessionId: session.id, text: 'after empty pause' })).status).toBe(200);
+  expect((await timeline(f, session.id)).dispatchPaused).toBe(false);
+  const completed = await eventually(() => timeline(f, session.id), value => value.turns[1]?.state === 'completed');
+  expect(completed.turns[1].runId).toBe(run.runId);
+  expect((await wire(env.workspace.directory)).filter(request => request.method === 'session/prompt').map(request => request.params.prompt[0].text)).toEqual(['reject this input', 'after empty pause']);
+});
+
+test('a later Run clears a persisted pause when there is no queued input to continue', async () => {
+  const { f, env, session, run } = await open();
+  expect((await f.command('sessions.sendText', { sessionId: session.id, text: 'first input' })).status).toBe(200);
+  await eventually(() => timeline(f, session.id), value => value.turns[0]?.state === 'completed');
+  expect((await f.command('sessions.endRun', { runId: run.runId })).status).toBe(200);
+  await eventually(async () => (await (await f.query()).json()), value => value.sessions[0].execution.state === 'stopped');
+  expect((await timeline(f, session.id)).dispatchPaused).toBe(true);
+  await f.restart();
+
+  const restarted = await f.command('sessions.startRun', { sessionId: session.id });
+  expect(restarted.status).toBe(200);
+  const receipt = await restarted.json();
+  expect((await timeline(f, session.id)).dispatchPaused).toBe(false);
+  const { events } = await (await fetch(`${f.host.url}/api/events?after=0&limit=100`, { headers: { Cookie: f.cookie } })).json();
+  expect(events).toContainEqual(expect.objectContaining({
+    type: 'sessions.queueChanged', entityId: session.id,
+    payload: { sessionId: session.id, dispatchPaused: false, runId: receipt.result.runId },
+  }));
+  await eventually(async () => (await (await f.query()).json()), value => value.sessions[0].execution.state === 'ready');
+  expect((await f.command('sessions.sendText', { sessionId: session.id, text: 'new input after reconnecting' })).status).toBe(200);
+  const result = await eventually(() => timeline(f, session.id), value => value.turns[1]?.state === 'completed');
+  expect(result.dispatchPaused).toBe(false);
+  const prompts = (await wire(env.workspace.directory)).filter(r => r.method === 'session/prompt');
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1].params.prompt[0].text).toContain('new input after reconnecting');
+});
+
 test('restart retains queue paused and uncertain attempted input is never a retry candidate; new native context requires explicit choice', async () => {
   const silent = peer.replace("send({method:'session/update',params:{sessionId:'queue-native',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Started '+text}}}});", '');
   const { f, env, session, run } = await open(silent);
@@ -69,6 +154,7 @@ test('restart retains queue paused and uncertain attempted input is never a retr
   expect((await f.command('sessions.continueQueue', { sessionId: session.id, runId: run.runId })).status).toBe(409);
   const next = (await (await f.command('sessions.startRun', { sessionId: session.id })).json()).result;
   await eventually(async () => (await (await f.query()).json()), v => v.sessions[0].execution.state === 'ready');
+  expect((await timeline(f, session.id)).dispatchPaused).toBe(true);
   expect((await f.command('sessions.continueQueue', { sessionId: session.id, runId: next.runId })).status).toBe(409);
   expect((await wire(env.workspace.directory)).filter(r => r.method === 'session/prompt')).toHaveLength(1);
   expect((await f.command('sessions.continueQueue', { sessionId: session.id, runId: next.runId, allowNewContext: true })).status).toBe(200);

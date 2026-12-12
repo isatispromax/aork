@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import { buildAgentTranscript } from '../plugins/sessions/src/agent-transcript-model.ts';
 import { buildTimeline, groupSummary, itemOf, planProgress } from '../plugins/sessions/src/timeline-model.ts';
 import type { Block, ProcessItem, TurnNode } from '../plugins/sessions/src/timeline-model.ts';
 import type { SessionTimeline, ToolDisplay, Turn } from '@aork/contracts/session';
@@ -43,6 +44,35 @@ const processes = (node: TurnNode) => node.blocks.filter((block): block is Extra
 const replies = (node: TurnNode) => node.blocks.filter((block): block is Extract<Block, { kind: 'assistant' }> => block.kind === 'assistant');
 const itemKeys = (node: TurnNode): string[] => processes(node).flatMap(group => group.items.map(item => item.key));
 const thoughtItem = (text = '想。'): ProcessItem => { counter += 1; return { kind: 'thought', key: `thought:${counter}`, text, running: false }; };
+
+test('the workflow digest is unique per Turn and run, without hiding independent calls with identical labels', () => {
+  const first = turn('completed');
+  const second = turn('running');
+  const run = { kind: 'workflow' as const, runId: 'wf_same', name: '核对记录' };
+  const nodes = buildTimeline(timeline([first, second], [message(first.id, 'agent', 1, '工作流已发起。')], [
+    tool(first.id, 'launch', 'Workflow', 'completed', { text: 'Workflow launched in background. Task ID: t1\nRun ID: wf_same' }),
+    tool(first.id, 'progress', 'Workflow', 'in_progress', { detail: { ...run, agents: [{ id: 'a', state: 'start', label: '读文件' }] } }),
+    tool(first.id, 'another', 'Workflow', 'completed', { detail: { ...run, runId: 'wf_other' } }),
+    tool(first.id, 'unnamed', 'Workflow', 'completed'),
+    tool(first.id, 'unnamed-2', 'Workflow', 'completed'),
+    tool(second.id, 'resumed', 'Workflow', 'in_progress', { detail: run }),
+  ]));
+  expect(nodes.map(node => node.blocks.filter(block => block.kind === 'workflow').map(block => block.tool.toolCallId)))
+    .toEqual([['progress', 'another', 'unnamed', 'unnamed-2'], ['resumed']]);
+  expect(replies(nodes[0]!)[0]?.text).toBe('工作流已发起。');
+});
+
+test('workflow launch and progress can share just a task ID, without merging separate runs', () => {
+  const t = turn('completed');
+  const launch = tool(t.id, 'launch', 'Workflow', 'completed', { text: 'Workflow launched in background. Task ID: t1\nRun ID: wf_first' });
+  const detail = { kind: 'workflow' as const, taskId: 't1', phases: [{ index: 0, title: '检查' }] };
+  const progress = tool(t.id, 'progress', 'Workflow', 'in_progress', { detail });
+  const next = tool(t.id, 'another', 'Workflow', 'completed', { detail: { ...detail, runId: 'wf_second' } });
+  for (const tools of [[launch, progress, next], [progress, launch, next]]) {
+    const node = only(buildTimeline(timeline([t], [], tools)));
+    expect(node.blocks.map(block => block.key)).toEqual(['workflow:progress', 'workflow:another']);
+  }
+});
 
 test('thoughts, reports, plans, subagents, questions and replies interleave by arrival order', () => {
   const t = turn('completed');
@@ -94,6 +124,36 @@ test('reasoning chunks split by a report stay separate rows', () => {
   ])));
   expect(itemKeys(node)).toEqual([`thought:0`, `${t.id}:call-1`, `thought:1`]);
   expect(processes(node)[0]!.items.filter(item => item.kind === 'thought').map(item => item.kind === 'thought' && item.text)).toEqual(['前一半。', '后一半。']);
+});
+
+test('only the current process or an outstanding tool stays active after an assistant span begins', () => {
+  const t = turn('running');
+  const build = (status: ToolDisplay['status']) => only(buildTimeline(timeline([t], [
+    message(t.id, 'thought', 0, '先查。', 1),
+    message(t.id, 'agent', 1, '我找到了。', 3),
+    message(t.id, 'thought', 2, '再核查。', 4),
+  ], [tool(t.id, 'call-1', '读取', status, { order: 2, kind: 'read' })])));
+
+  expect(processes(build('completed')).map(block => block.running)).toEqual([false, true]);
+  expect(processes(build('in_progress')).map(block => block.running)).toEqual([true, true]);
+});
+
+test('a process group keeps its identity when bounded history omits earlier steps and reply chunks', () => {
+  const t = turn('running');
+  const lastReplyChunk = message(t.id, 'agent', 2, '还会核对。', 2);
+  const laterThought = message(t.id, 'thought', 3, '再核查。', 3);
+  const search = tool(t.id, 'search-1', '继续搜索', 'in_progress', { order: 4, kind: 'search' });
+  const before = only(buildTimeline(timeline([t], [
+    message(t.id, 'thought', 0, '先查。', 0),
+    message(t.id, 'agent', 1, '我找到了。', 1),
+    lastReplyChunk,
+    laterThought,
+  ], [search])));
+  const after = only(buildTimeline(timeline([t], [lastReplyChunk, laterThought], [search])));
+
+  expect(processes(before)).toHaveLength(2);
+  expect(processes(after)).toHaveLength(1);
+  expect(processes(after)[0]?.key).toBe(processes(before)[1]?.key);
 });
 
 test('a tool update at the same order keeps its position, and a report outranks a message at that order', () => {
@@ -277,7 +337,7 @@ test('the reader message keeps text and truncation, and only a running tail repl
   expect(emptyNode.running).toBe(false);
 });
 
-test('block and item keys are stable across rebuilds and distinct per position', () => {
+test('block and item keys are stable across rebuilds and distinct within a turn', () => {
   const t = turn('completed');
   const build = () => buildTimeline(timeline([t], [
     message(t.id, 'user', 0, '开始'),
@@ -291,8 +351,63 @@ test('block and item keys are stable across rebuilds and distinct per position',
   ]));
   expect(build()).toEqual(build());
   const node = only(build());
-  // Process keys embed the block index at creation: 0 before the first reply, 2 between the replies, 4 at the tail.
-  expect(processes(node).map(group => group.key)).toEqual([`process:0:${t.id}`, `process:2:${t.id}`, `process:4:${t.id}`]);
+  // Process keys use the preceding reply boundary, including the work before any reply.
+  expect(processes(node).map(group => group.key)).toEqual(['process:initial', 'process:1', 'process:3']);
   expect(replies(node).map(reply => reply.key)).toEqual(['assistant:1', 'assistant:3']);
   expect(itemKeys(node)).toEqual(['thought:0', 'thought:2', 'thought:4', `${t.id}:call-1`]);
+});
+
+test('Agent transcripts group work between replies, preserve unknown tool outcomes and isolate disclosure keys', () => {
+  const entries = [
+    { kind: 'text', id: 'first', text: 'Started.' },
+    { kind: 'thought', id: 'reason', text: '' },
+    { kind: 'thought', id: 'reason2', text: '' },
+    { kind: 'tool', id: 'read', text: 'Read' },
+    { kind: 'tool', id: 'run', text: 'Bash' },
+  ] as const;
+  const live = buildAgentTranscript(entries, 'Started.', true, 'parent', 'child-A');
+  expect(live).toMatchObject([
+    { kind: 'assistant', streaming: false, text: 'Started.' },
+    { kind: 'process', running: true, summary: '思考 · 读取 · 运行', items: [
+      { kind: 'thought', text: '', running: false },
+      { kind: 'tool', statusUnknown: true, running: false, tool: { name: 'Read', kind: 'read' } },
+      { kind: 'tool', statusUnknown: true, running: false, tool: { name: 'Bash', kind: 'execute' } },
+    ] },
+  ]);
+  const settled = buildAgentTranscript(entries, 'Done.', false, 'parent', 'child-A');
+  expect(settled[1]).toEqual({ ...live[1], running: false });
+  expect(settled[2]).toMatchObject({ kind: 'assistant', text: 'Done.', streaming: false });
+  const other = buildAgentTranscript(entries, 'Done.', false, 'parent', 'child-B');
+  expect(other[1]?.key).not.toBe(settled[1]?.key);
+  const thinking = buildAgentTranscript(entries.slice(0, 3), undefined, true, 'parent', 'child-A');
+  expect(thinking[1]).toMatchObject({ kind: 'process', items: [{ kind: 'thought', running: true }] });
+});
+
+test('Agent reports do not echo native text, duplicate final results, or discard distinct output', () => {
+  const entries = [
+    { kind: 'text', id: 'progress', text: 'First.' },
+    { kind: 'tool', id: 'read', text: 'Read' },
+    { kind: 'text', id: 'last', text: 'Second.' },
+  ] as const;
+  const answers = (source: Parameters<typeof buildAgentTranscript>[0], report?: string) =>
+    buildAgentTranscript(source, report, false, 'parent', 'child-A').flatMap(block => block.kind === 'assistant' ? [block.text] : []);
+  expect(answers(entries, 'First.\n\nSecond.')).toEqual(['First.', 'Second.']);
+  expect(answers(entries, 'Second.')).toEqual(['First.', 'Second.']);
+  expect(answers([...entries, { kind: 'result', id: 'end', text: ' Second. ' }], 'Old preview')).toEqual(['First.', 'Second.']);
+  expect(answers([...entries, { kind: 'result', id: 'end', text: 'New answer.' }])).toEqual(['First.', 'Second.', 'New answer.']);
+  expect(answers([entries[0], entries[2]], 'Second.')).toEqual(['First.', 'Second.']);
+  expect(answers([entries[0], entries[2]])).toEqual(['First.\n\nSecond.']);
+  expect(answers([], 'Only report.')).toEqual(['Only report.']);
+});
+
+test('clipped previews do not replace a longer native answer or hide distinct results', () => {
+  const text = '核对记录。'.repeat(600) + '三项通过。';
+  const entries = [{ id: 'reply', kind: 'text', text }] as const;
+  const answers = (report: string, clipped: boolean) =>
+    buildAgentTranscript(entries, report, false, 'parent', 'child-A', clipped)
+      .flatMap(block => block.kind === 'assistant' ? [block.text] : []);
+  expect(answers(text.slice(-800), true)).toEqual([text]);
+  expect(answers(text.slice(0, 800), true)).toEqual([text]);
+  expect(answers('三项通过。', false)).toEqual([text, '三项通过。']);
+  expect(answers('另有一项待核对。', true)).toEqual([text, '另有一项待核对。']);
 });

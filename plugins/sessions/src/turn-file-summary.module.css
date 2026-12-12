@@ -1,0 +1,146 @@
+.summary {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--aork-border);
+  border-radius: 12px;
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  font-size: 14px;
+}
+
+.header,
+.fileRow {
+  display: flex;
+  box-sizing: border-box;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  list-style: none;
+  cursor: pointer;
+}
+
+.header::-webkit-details-marker,
+.fileRow::-webkit-details-marker {
+  display: none;
+}
+
+.header {
+  min-height: 40px;
+  padding: 5px 12px;
+}
+
+.header:focus-visible,
+.fileRow:focus-visible {
+  outline: 2px solid var(--aork-accent);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .header:hover,
+  .fileRow:hover {
+    background: var(--aork-hover);
+  }
+}
+
+.label {
+  flex: none;
+  font-weight: 500;
+}
+
+.chevron,
+.fileIcon {
+  flex: none;
+  color: var(--aork-text-tertiary);
+}
+
+.chevron {
+  transition: transform 160ms ease;
+}
+
+.summary[open] > .header .chevron,
+.file details[open] > .fileRow .chevron {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron {
+    transition: none;
+  }
+}
+
+.counts {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.additions {
+  color: color-mix(in srgb, var(--aork-success) 72%, var(--aork-text));
+}
+
+.deletions {
+  color: color-mix(in srgb, var(--aork-error) 72%, var(--aork-text));
+}
+
+.files {
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--aork-border);
+  list-style: none;
+}
+
+.file + .file {
+  border-top: 1px solid var(--aork-border);
+}
+
+.fileRow {
+  min-height: 34px;
+  padding: 4px 12px;
+  color: var(--aork-text-secondary);
+  font-size: 13px;
+}
+
+.filename,
+.directory,
+.note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filename {
+  max-width: 60%;
+  color: var(--aork-text);
+}
+
+.directory {
+  flex: 1;
+  color: var(--aork-text-tertiary);
+}
+
+.note,
+.previewHeading {
+  color: var(--aork-text-secondary);
+  font-size: 12px;
+}
+
+.previews {
+  display: grid;
+  gap: 8px;
+  padding: 4px 12px 12px;
+}
+
+.preview {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--aork-border);
+  border-radius: var(--aork-radius-sm, 8px);
+}
+
+.previewHeading {
+  display: flex;
+  justify-content: space-between;
+  padding: 5px 10px;
+}

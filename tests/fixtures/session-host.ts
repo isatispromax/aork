@@ -14,7 +14,7 @@ import type { Bootstrap, DistributionProfile } from '@aork/sdk';
 export function extraProvidersFlag(directory: string): string { return join(directory, 'extra-providers.enabled'); }
 
 /** A real independently loaded Provider package; its Provider list is fully controlled here. */
-export async function sessionHost(replacement: boolean | 'turns' | 'recovery' | 'artifacts' = false, augment?: (options:{directory:string;distributionDir:string;profile:DistributionProfile;hostArguments:string[]})=>Promise<void>) {
+export async function sessionHost(replacement: boolean | 'turns' | 'artifacts' = false, augment?: (options:{directory:string;distributionDir:string;profile:DistributionProfile;hostArguments:string[];serverArguments:string[]})=>Promise<void>) {
   const directory = await mkdtemp(join(tmpdir(), 'aork-sessions-'));
   const distributionDir = join(directory, 'distribution'); await cp('dist', distributionDir, { recursive: true });
   const provider = join(distributionDir, 'plugins/session-test-agent/0.1.0'); await mkdir(provider, { recursive: true });
@@ -60,17 +60,17 @@ export async function sessionHost(replacement: boolean | 'turns' | 'recovery' | 
   // launch a real account's agent). A test that needs it re-enables the entry in `augment`.
   for (const plugin of profile.plugins) if (['providers-acp', 'agent-applications'].includes(plugin.id)) plugin.enabled = false;
   if (replacement) {
-    const pluginId = replacement === 'recovery' ? 'independent-recovery-view' : replacement === 'turns' ? 'independent-turn-view' : replacement === 'artifacts' ? 'independent-artifacts-view' : 'independent-session-view';
+    const pluginId = replacement === 'turns' ? 'independent-turn-view' : replacement === 'artifacts' ? 'independent-artifacts-view' : 'independent-session-view';
     profile.plugins.push({ id: pluginId, version: '0.1.0', enabled: true });
     if (replacement === 'artifacts') for (const name of ['registration', 'list', 'versions', 'preview']) profile.ui.providers[`aork.artifacts.${name}@1`] = `${pluginId}:${name}`;
-    else for (const name of replacement === 'recovery' ? ['recovery','native-history'] : replacement === 'turns' ? ['composer', 'messages', 'tools'] : ['rows', 'create', 'detail']) profile.ui.providers[`aork.sessions.${name}@1`] = `${pluginId}:${name}`;
+    else for (const name of replacement === 'turns' ? ['composer', 'messages', 'tools'] : ['rows', 'create', 'detail']) profile.ui.providers[`aork.sessions.${name}@1`] = `${pluginId}:${name}`;
   }
-  const hostArguments:string[]=[];await augment?.({directory,distributionDir,profile,hostArguments});
+  const hostArguments:string[]=[];const serverArguments:string[]=[];await augment?.({directory,distributionDir,profile,hostArguments,serverArguments});
   const options = { dataDir: join(directory, 'data'), distributionDir, port: 0, insecureLoopback: true };
   const profileFile = join(directory, 'profile.json'); await writeFile(profileFile, JSON.stringify(profile));
   if (replacement) {
-    const fixture = replacement === 'recovery' ? 'tests/fixtures/recovery-view' : replacement === 'turns' ? 'tests/fixtures/turn-view' : replacement === 'artifacts' ? 'tests/fixtures/artifacts-view' : 'tests/fixtures/session-view';
-    const archive = join(directory, `${replacement === 'recovery' ? 'independent-recovery-view' : replacement === 'turns' ? 'independent-turn-view' : replacement === 'artifacts' ? 'independent-artifacts-view' : 'independent-session-view'}.aork-plugin`);
+    const fixture = replacement === 'turns' ? 'tests/fixtures/turn-view' : replacement === 'artifacts' ? 'tests/fixtures/artifacts-view' : 'tests/fixtures/session-view';
+    const archive = join(directory, `${replacement === 'turns' ? 'independent-turn-view' : replacement === 'artifacts' ? 'independent-artifacts-view' : 'independent-session-view'}.aork-plugin`);
     await writeFile(archive, await fixtureArchive(fixture));
     await promisify(execFile)(process.execPath, ['dist/server/main.mjs', 'plugin', 'install', archive, '--data-dir', options.dataDir, '--distribution-dir', distributionDir, '--profile', profileFile]);
   } else {
@@ -83,7 +83,7 @@ export async function sessionHost(replacement: boolean | 'turns' | 'recovery' | 
     await writeFile(join(options.dataDir, 'initial-profile.json'), JSON.stringify(profile));
   }
   async function launch(port = 0) {
-    const child = spawn(process.execPath, [...hostArguments,'dist/server/main.mjs', '--data-dir', options.dataDir, '--distribution-dir', distributionDir, '--port', String(port), '--insecure-loopback']);
+    const child = spawn(process.execPath, [...hostArguments,'dist/server/main.mjs', '--data-dir', options.dataDir, '--distribution-dir', distributionDir, '--port', String(port), '--insecure-loopback', ...serverArguments]);
     const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
     const stdout: string[] = [];
     // The Host may exit before a request reaches its standard input; the broken pipe is not the test's failure.
@@ -118,14 +118,14 @@ export async function sessionHost(replacement: boolean | 'turns' | 'recovery' | 
     async close() { await host.close(); await rm(directory, { recursive: true, force: true }); },
   };
 }
-export async function sessionEnvironment(f: Awaited<ReturnType<typeof sessionHost>>) {
-  // Every environment gets its own directory: concurrent Runs claim their Workspace directory, so two environments never share one.
+export async function sessionEnvironment(f: Awaited<ReturnType<typeof sessionHost>>, providerId = 'session.test') {
+  // Give each environment its own files. Tests for shared Workspaces reuse a single environment.
   const workspaceDirectory = join(f.directory, `workspace-${crypto.randomUUID()}`);
   await mkdir(workspaceDirectory, { recursive: true });
   const workspaceResponse = await f.command('workspace.create', { workspace: { name: 'Notes', directory: workspaceDirectory } });
   if (workspaceResponse.status !== 200) throw new Error(await workspaceResponse.text());
   const workspace = (await workspaceResponse.json()).result;
-  const profileResponse = await f.command('agents.createProfile', { name: 'Research Agent', providerId: 'session.test', parameters: { model: 'controlled-model' }, versionRequirement: '^1.0.0', authentication: 'none' });
+  const profileResponse = await f.command('agents.createProfile', { name: 'Research Agent', providerId, parameters: { model: 'controlled-model' }, versionRequirement: '^1.0.0', authentication: 'none' });
   if (profileResponse.status !== 200) throw new Error(await profileResponse.text());
   const profile = (await profileResponse.json()).result;
   return { workspace, profile, input: { name: 'Research conversation', workspaceId: workspace.id, profileId: profile.id } };

@@ -1,0 +1,374 @@
+.card {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  margin-block: 4px;
+  border: 1px solid color-mix(in oklab, var(--aork-border) 70%, transparent);
+  border-radius: 12px;
+  background: color-mix(in oklab, var(--aork-surface) 70%, transparent);
+  color: var(--aork-text);
+}
+
+.digest[role='button'] { cursor: pointer; }
+
+.header,
+.headerEnd,
+.status,
+.activity,
+.runId {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.header {
+  flex-wrap: wrap;
+  padding: 6px 14px 8px;
+  min-height: 28px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.digest[role='button'] .header { padding-bottom: 4px; }
+
+.headerEnd {
+  margin-inline-start: auto;
+  justify-content: flex-end;
+}
+
+.headerButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.headerButton[data-workflow-details] { width: 28px; padding: 0; }
+.headerButton:hover { background: var(--aork-hover); }
+
+.digest:focus-visible,
+.headerButton:focus-visible,
+.source pre:focus-visible,
+.graphViewport:focus-visible,
+.graphNode:focus-visible {
+  outline: 2px solid var(--aork-primary);
+  outline-offset: -2px;
+}
+
+.digest:focus-visible { border-radius: 12px; }
+.glyph { flex: none; color: var(--aork-text-secondary); }
+
+.runKind { flex: none; font-weight: 500; white-space: nowrap; }
+.runName,
+.progress {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.runName { flex: 1; min-width: min(80px, 100%); color: var(--aork-text-secondary); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .runKind { animation: workflowSwap 200ms ease-out; }
+  .card { animation: workflowArrive 260ms ease-out; }
+}
+@keyframes workflowSwap { from { opacity: 0; transform: translateY(2px); } }
+
+.status {
+  flex: none;
+  gap: 5px;
+  color: var(--aork-text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.status[data-state='running'] { color: var(--aork-primary); }
+.status[data-state='completed'] { color: var(--aork-success); }
+.status[data-state='failed'] { color: var(--aork-error); }
+.status > * { flex: none; }
+
+.muted,
+.runId span,
+.note { color: var(--aork-text-secondary); }
+.progress { color: var(--aork-text-tertiary); font-variant-numeric: tabular-nums; }
+
+.fallback { padding: 8px 14px; border-top: 1px solid var(--aork-border); }
+.fallback > button { color: var(--aork-text-secondary); font-size: 13px; }
+
+.body {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.description,
+.note,
+.runId { margin: 0; overflow-wrap: anywhere; }
+.description { white-space: pre-wrap; }
+.activity { flex-wrap: wrap; align-items: baseline; overflow-wrap: anywhere; }
+.activity .muted,
+.runId,
+.note { font-size: 12px; }
+
+.result h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.phaseRoster { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 0; margin: 8px 0 0; list-style: none; }
+.phaseRoster .graphNode { --workflow-ease: ease-out; }
+.result div { overflow-wrap: anywhere; white-space: pre-wrap; }
+.body > * { min-width: 0; }
+.source button { color: var(--aork-text-secondary); }
+.source button::before { content: ''; width: 6px; height: 6px; border-block-start: 1px solid; border-inline-end: 1px solid; transform: rotate(45deg); margin-inline-end: 8px; }
+.source button[aria-expanded='true']::before { transform: rotate(135deg); }
+/* Copyright 2026 Z.AI Co., Ltd. Licensed under Apache-2.0.
+   Workflow rail, lamp and Agent pill styling adapted from ZCode's styles.css for Aork themes. */
+.graphViewport {
+  --view-width: 100%;
+  --view-left: 0px;
+  --ledge-start: 0px;
+  --ledge-end: 0px;
+  --fade-start: 0px;
+  --fade-end: 0px;
+  --workflow-trace: color-mix(in oklab, var(--aork-text) 30%, transparent);
+  --workflow-trace-strong: color-mix(in oklab, var(--aork-text) 58%, transparent);
+  --workflow-ease: cubic-bezier(.22, .61, .36, 1);
+  min-width: 0;
+  max-height: min(384px, 48vh);
+  margin-block: 4px 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--workflow-trace) transparent;
+}
+.graphViewport:is(:hover, :focus-within) { scrollbar-color: var(--workflow-trace-strong) transparent; }
+.ledges { position: sticky; left: 0; height: 0; z-index: 1; }
+.ledge {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  padding-inline: 5px;
+  transform: translateY(-50%);
+  cursor: default;
+}
+.ledge[data-workflow-ledge='start'] { left: 0; }
+.ledge[data-workflow-ledge='end'] { right: 0; }
+.ledgeCount { width: 26px; font: 11px/1 var(--aork-font-code); color: var(--aork-text-tertiary); text-align: center; }
+.ledge button {
+  position: relative;
+  width: 16px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  animation: workflowMark 180ms var(--workflow-ease);
+}
+.ledge button + button::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: -3px;
+  width: 6px;
+  border-top: 1px solid var(--workflow-trace);
+}
+.ledge button:focus-visible { outline: 2px solid var(--aork-primary); border-radius: 6px; }
+.ledge .graphLamp { top: 50%; left: 50%; transition: transform 160ms var(--workflow-ease); }
+.ledge button:is(:hover, :focus-visible) .graphLamp { transform: scale(1.25); }
+
+.graphCanvas {
+  position: relative;
+  overflow: clip;
+  transition: height 320ms var(--workflow-ease);
+  /* The ledges only mask the rail. Agent buttons still reach the actual viewport edge. */
+  mask-image:
+    linear-gradient(90deg, transparent var(--ledge-start), black calc(var(--ledge-start) + var(--fade-start)), black calc(100% - var(--ledge-end) - var(--fade-end)), transparent calc(100% - var(--ledge-end))),
+    linear-gradient(90deg, transparent, black var(--fade-start), black calc(100% - var(--fade-end)), transparent);
+  mask-size: var(--view-width) var(--rail-height), var(--view-width) calc(100% - var(--rail-height));
+  mask-position: var(--view-left) 0, var(--view-left) var(--rail-height);
+  mask-repeat: no-repeat;
+}
+.graphColumn { position: absolute; inset-block: 0; }
+.graphColumn[data-station-folded] > :is(.graphLamp, .graphStation) { opacity: 0; }
+.graphStation {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--aork-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  transition: color 160ms var(--workflow-ease);
+}
+.graphStationName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.graphFraction {
+  flex: none;
+  color: var(--aork-text-tertiary);
+  font: 12px/1 var(--aork-font-code);
+  font-variant-numeric: tabular-nums;
+}
+.graphOrder {
+  flex: 1;
+  min-width: 12px;
+  height: 1px;
+  margin-inline-start: 2px;
+  background: var(--workflow-trace);
+}
+.graphStation:not([data-workflow-station-state='idle']) { color: var(--aork-text); }
+
+.graphLamp {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--workflow-trace-strong);
+  border-radius: 50%;
+  background: var(--aork-surface);
+  translate: -50% -50%;
+  transition: background-color 320ms var(--workflow-ease), border-color 320ms var(--workflow-ease);
+}
+.graphLamp[data-state='ongoing'] {
+  --lamp-halo: color-mix(in oklab, var(--aork-warning) 20%, transparent);
+  border-color: var(--aork-warning);
+  background: var(--aork-warning);
+  box-shadow: 0 0 0 3px var(--lamp-halo);
+  animation: workflowLampBeat 1.6s ease-out infinite;
+}
+.graphLamp[data-state='done'] { border-color: var(--aork-success); background: var(--aork-success); }
+.graphLamp[data-state='error'] {
+  border-color: var(--aork-error);
+  background: var(--aork-error);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--aork-error) 30%, transparent);
+}
+.graphLamp[data-state='warning'] { border-color: var(--aork-warning); }
+@keyframes workflowLampBeat {
+  0%, 74%, 100% { scale: 1; box-shadow: 0 0 0 3px var(--lamp-halo), 0 0 0 3px transparent; }
+  18% { scale: 1.1; box-shadow: 0 0 0 3px var(--lamp-halo), 0 0 0 5px var(--lamp-halo); }
+  58% { scale: 1; box-shadow: 0 0 0 3px var(--lamp-halo), 0 0 0 8px transparent; }
+}
+
+.graphNodes {
+  position: absolute;
+  inset-inline: 0;
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.graphNodes li {
+  min-width: 0;
+  animation: workflowArrive 200ms var(--workflow-ease) backwards;
+}
+@keyframes workflowArrive {
+  from { opacity: 0; transform: translateY(4px); }
+}
+
+.graphNode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 10px 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--aork-text) 4%, transparent);
+  color: var(--aork-text);
+  text-align: start;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 160ms var(--workflow-ease), transform 120ms var(--workflow-ease);
+}
+.graphNode[data-state='idle'], .graphNode[data-workflow-more] { color: var(--aork-text-secondary); }
+.graphNode:hover, .graphNode:focus-visible, .graphNode[aria-expanded='true'] { color: var(--aork-text); background: var(--aork-hover); }
+.graphNode:active { transform: scale(.985); }
+.graphAvatar { flex: none; overflow: visible; transition: transform 160ms var(--workflow-ease); }
+.graphAvatar[data-tone='ongoing'] .graphEyes { transform-origin: center; animation: workflowScan 4s ease-in-out infinite; }
+.graphAvatar[data-tone='idle'] .graphEyes circle { animation: workflowWait 3s ease-in-out infinite; }
+.graphEyes circle:nth-child(2) { animation-delay: 110ms; }
+.graphEyes circle:nth-child(3) { animation-delay: 220ms; }
+@keyframes workflowScan {
+  0%, 28%, 96%, 100% { transform: none; }
+  31% { transform: scaleY(.25); }
+  35%, 84% { transform: translateX(-4px); }
+  87% { transform: translateX(-4px) scaleY(.25); }
+}
+@keyframes workflowWait {
+  0%, 72%, 92%, 100% { transform: none; }
+  82% { transform: translateY(-2px); }
+}
+.graphName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.graphNode:is(:hover, :focus-visible) > .graphAvatar { transform: scale(1.08); }
+.graphDeck { display: flex; flex: none; }
+.graphDeck .graphAvatar {
+  border-radius: 35%;
+  box-shadow: 0 0 0 1.5px var(--aork-surface);
+  transition: margin-inline-start 160ms var(--workflow-ease);
+}
+.graphDeck .graphAvatar + .graphAvatar { margin-inline-start: -5px; }
+.graphNode:is(:hover, :focus-visible) .graphDeck .graphAvatar + .graphAvatar { margin-inline-start: -2px; }
+.graphFailedCount { display: flex; align-items: center; gap: 3px; color: var(--aork-error); font-size: 11px; }
+.graphFailure { color: var(--aork-error); }
+.graphFailedCount .graphFailure { width: 10px; height: 10px; }
+.graphMoreIcon { flex: none; transition: transform 160ms var(--workflow-ease); }
+.graphNode[aria-expanded='true'] .graphMoreIcon { transform: rotate(180deg); }
+.graphPillTail { display: grid; width: 14px; height: 14px; flex: none; place-items: center; }
+.graphPillTail > * { grid-area: 1 / 1; }
+.graphPillStatus { display: flex; animation: workflowMark 180ms var(--workflow-ease); }
+@keyframes workflowMark {
+  from { opacity: 0; transform: scale(.6); }
+}
+.graphPillStatus,
+.graphPillOpen { transition: opacity 160ms var(--workflow-ease), transform 160ms var(--workflow-ease); }
+.graphPillOpen { opacity: 0; color: var(--aork-text-secondary); transform: scale(.6); }
+.graphNode:hover .graphPillOpen,
+.graphNode:focus-visible .graphPillOpen { opacity: 1; transform: none; }
+.graphNode:hover .graphPillStatus,
+.graphNode:focus-visible .graphPillStatus { opacity: 0; transform: scale(.6); }
+.graphEdges { position: absolute; inset: 0; color: var(--aork-primary); pointer-events: none; }
+.graphEdges [data-workflow-rail],
+.graphEdges [data-workflow-link] { fill: none; stroke: var(--workflow-trace); stroke-width: 1; stroke-linecap: round; transition: stroke 320ms var(--workflow-ease); }
+.graphEdges [data-workflow-rail='guide'] { stroke-dasharray: 1 4; }
+.graphEdges [data-workflow-link] { stroke: var(--workflow-trace-strong); }
+.graphEdges [data-ink='strong'] { stroke: var(--aork-text-secondary); }
+.graphEdges [data-ink='march'] { stroke: var(--aork-warning); stroke-width: 1.5; }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; margin: -1px; padding: 0; clip-path: inset(50%); }
+
+@media (prefers-reduced-motion: reduce) {
+  .graphViewport *, .phaseRoster * { animation: none !important; transition: none !important; }
+}
+
+.source .path { display: block; padding: 8px 10px; overflow-wrap: anywhere; }
+.source pre { max-height: 14rem; margin: 0; overflow: auto; padding: 8px 10px; border-top: 1px solid var(--aork-border); }
+.path, .source code, .runId code { font-size: 11px; }
+.runId { flex-wrap: wrap; }
+
+@media (max-width: 480px) {
+  .header { padding-inline: 10px 8px; gap: 5px; }
+  .headerEnd { gap: 4px; }
+  .progress { font-size: 11px; }
+  .body { padding: 10px; }
+}

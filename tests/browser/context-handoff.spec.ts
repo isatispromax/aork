@@ -66,11 +66,15 @@ test('handing off to another Provider creates a linked session with explicit car
     const source = await createSessionWithTurn(f, { ...env, input: { name: 'Alternate history', workspaceId: env.workspace.id, profileId: altProfile.id } }, 'Work that cannot be natively recovered');
     await page.evaluate(values => { location.hash = new URLSearchParams({ workspace: values.workspaceId, session: values.sessionId }).toString(); }, { workspaceId: env.workspace.id, sessionId: source.id });
     await expect(page.getByRole('heading', { name: 'Alternate history', exact: true })).toBeVisible();
-    await expect(page.getByRole('region', { name: '原生会话恢复', exact: true })).toContainText('未声明原生会话加载能力');
+    // No recovery control remains for a Session whose Agent cannot load its native session: the
+    // explicit handoff below is the reader's way to carry exactly what they choose.
+    await expect(page.getByRole('region', { name: '原生会话恢复', exact: true })).toHaveCount(0);
     // A stale file reference is rejected with a correctable error and creates no Session.
     const menu = await openMenu(page);
     await menu.getByRole('button', { name: '交接到新会话…', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: '交接新会话' });
+    await expect(dialog.getByText('新会话只会携带你在下面选定的内容。', { exact: true })).toBeVisible();
+    await expect(dialog).not.toContainText('原生');
     await dialog.getByLabel('目标 Agent Profile（可换 Agent Provider）').selectOption({ label: 'Research Agent · Controlled Agent' });
     await dialog.getByLabel('携带摘要（将成为新会话的第一条输入文本）').fill('We stopped on the alternate agent; continue here.');
     await dialog.getByRole('button', { name: '查找来源工作区文件' }).click();
@@ -93,7 +97,7 @@ test('handing off to another Provider creates a linked session with explicit car
     await expect(page.getByRole('heading', { name: '交接自 Alternate history' })).toBeVisible({ timeout: 30000 });
     const linkage = page.getByRole('region', { name: '会话关联', exact: true });
     await expect(linkage).toContainText('关联自会话 Alternate history');
-    await expect(linkage).toContainText('上下文交接不是原生恢复');
+    await expect(linkage).not.toContainText('原生');
     await expect(linkage).toContainText('待发送的交接上下文');
     await expect(linkage).toContainText('产物版本 1 · handoff-notes.md');
     await expect(page.getByRole('button', { name: '发送交接上下文' })).toBeDisabled();

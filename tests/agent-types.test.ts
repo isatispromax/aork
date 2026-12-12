@@ -48,14 +48,46 @@ test('a type with one saved Profile is the type row carrying that Profile status
   expect(entries[0]!.signIn).toBeUndefined();
 });
 
+test('a provider hidden in Agent settings is omitted from the new session chooser', () => {
+  const hidden = profile('隐藏配置', 'claude');
+  const data = overview([provider('claude'), provider('codex')], [reading(hidden, 'available')]);
+  expect(agentTypeEntries({ ...data, hiddenProviderIds: ['claude'] }).map(entry => entry.providerId)).toEqual(['codex']);
+  expect(agentTypeEntries(data).map(entry => entry.providerId)).toEqual(['claude', 'codex']);
+});
+
 test('a type without a saved Profile keeps its own line', () => {
   const plain = agentTypeEntries(overview([provider('plain')], []));
   expect(plain[0]!.description).toBe('尚未保存配置；首次使用时自动创建');
   expect(plain[0]!.usable).toBe(true);
-  expect(plain[0]!.installable).toBe(false);
   const parameterised = agentTypeEntries(overview([provider('custom', { parameters: [{ name: 'command', label: '命令', type: 'string' }] })], []));
   expect(parameterised[0]!.description).toBe('需要先保存一个配置');
   expect(parameterised[0]!.usable).toBe(false);
+});
+
+test('a proxy Agent can follow its current connection without selecting an internal login', () => {
+  const official = profile('default', 'claude', { authentication: 'host-login', origin: 'default' });
+  const managed = profile('internal', 'claude', { authentication: 'api-key', origin: 'connection' });
+  const savedDefault = profile('已编辑账号', 'claude', { authentication: 'host-login', origin: 'default', revision: 2 });
+  const alternate = profile('官方凭据', 'claude', { authentication: 'api-key' });
+  const [entry] = agentTypeEntries(overview([provider('claude', { authentication: ['host-login', 'api-key'] })], [
+    reading(official, 'available'), reading(managed, 'available'), reading(savedDefault, 'available'), reading(alternate, 'available'),
+  ]), true);
+  expect(entry?.children?.map(item => [item.label, item.profileId])).toEqual([
+    ['当前连接', undefined], ['已编辑账号', savedDefault.id], ['官方凭据', alternate.id],
+  ]);
+});
+
+test('saving a CodeBuddy gateway still leaves the official account available', () => {
+  const gateway = profile('团队网关', 'codebuddy', { authentication: 'api-key', parameters: { baseUrl: 'https://gateway.example' } });
+  const [entry] = agentTypeEntries(overview([provider('codebuddy', {
+    authentication: ['host-login', 'api-key'],
+    defaultAuthentication: 'host-login',
+    hostLogin: 'observed',
+    parameters: [{ name: 'baseUrl', label: '网关地址', type: 'string', optional: true }],
+  })], [reading(gateway, 'available')]));
+  expect(entry?.children?.map(item => [item.label, item.profileId])).toEqual([
+    ['官方账号', undefined], ['团队网关', gateway.id],
+  ]);
 });
 
 // The Provider-level host-login observation the overview carries for types that auto-create
@@ -140,15 +172,14 @@ test('an unsigned host-login type without a host-login command entry falls back 
   expect(nonDefault[0]!.usable).toBe(true);
 });
 
-test('a type whose adapter is missing is installable with and without a saved Profile', () => {
-  const bare = agentTypeEntries(overview([provider('claude', { detection: missingAdapter() })], []));
-  expect(bare[0]!.installable).toBe(true);
-  expect(bare[0]!.description).toBe('适配器未安装');
-  const saved = agentTypeEntries(overview([provider('claude', { detection: missingAdapter() })], [reading(profile('默认', 'claude'), 'unavailable', 'adapter-missing', 'not-required')]));
-  expect(saved[0]!.installable).toBe(true);
-  expect(saved[0]!.description).toBe('适配器未安装');
-  expect(saved[0]!.profileId).toBeDefined();
-  expect(saved[0]!.usable).toBe(false);
+test('only detected Agent types are shown, even if a missing type has a saved Profile', () => {
+  const entries = agentTypeEntries(overview([
+    provider('claude', { detection: missingAdapter() }),
+    provider('gemini', { detection: missingAdapter(false) }),
+    provider('codex', { detection: { status: 'unavailable', reason: 'provider-failed' } }),
+    provider('codebuddy'),
+  ], [reading(profile('默认', 'claude'), 'unavailable', 'adapter-missing')]));
+  expect(entries.map(entry => entry.providerId)).toEqual(['codebuddy']);
 });
 
 test('an unsigned host-login Profile names the Provider login command on the type row', () => {

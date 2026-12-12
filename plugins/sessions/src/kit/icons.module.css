@@ -1,0 +1,5 @@
+[data-think-icon='active'] {
+  color: var(--aork-accent);
+}
+
+.taijiGround { fill: var(--aork-background, Canvas); }

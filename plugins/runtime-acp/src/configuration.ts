@@ -1,7 +1,7 @@
 import * as acp from '@agentclientprotocol/sdk';
 import { AorkError } from '@aork/sdk';
 import type { OwnerDescriptor, ServerPluginContext, SyncTransaction } from '@aork/sdk/server';
-import type { ConfigurationChange, NegotiatedInput } from '@aork/contracts/input';
+import type { ConfigurationChange, ConfigureRunInput, NegotiatedInput } from '@aork/contracts/input';
 import type { RuntimeRun } from '@aork/contracts/runtime';
 import type { Operation, operationRepository } from './persistence/repository.js';
 import { negotiatedInput, validateNegotiatedInput } from './negotiated.js';
@@ -20,11 +20,16 @@ export function configurationEngine(context:ServerPluginContext,repository:Retur
         publish(current,'ready',{negotiated:validateNegotiatedInput(next)});
       }catch{void connection.stop('Agent sent invalid configuration state; managed execution was stopped.').catch(()=>{});}
     },
-    accept(tx:SyncTransaction,owner:OwnerDescriptor,input:{runId:string;generation:number;expectedRevision:number;id:string;change:ConfigurationChange}){
+    accept(tx:SyncTransaction,owner:OwnerDescriptor,input:ConfigureRunInput & {id:string}){
       context.verifyOwner(owner);const op=repository.get(input.runId,tx);const run=op?.launch.run;const connection=live.get(input.runId);
       if(!op||!run||op.state!=='ready'||op.stopRequested||op.launch.owner.pluginId!==owner.pluginId||run.generation!==input.generation||run.hostEpoch!==context.owner.hostEpoch||!connection||connection.closed)throw new AorkError('RUN_NOT_READY','Run is unavailable for configuration',409);
       if(!run.negotiated||run.negotiated.revision!==input.expectedRevision)throw new AorkError('RUN_CONFIGURATION_CHANGED','Configuration changed; reload the current Run options',409);
-      if(run.configuration&&['accepted','dispatching'].includes(run.configuration.state)||repository.prompts(tx).some(prompt=>prompt.runId===input.runId&&prompt.state!=='terminal'))throw new AorkError('RUN_CONFIGURATION_BUSY','Wait for the current Turn or configuration operation',409);
+      // A pending prompt still needs to cross its final configuration check before going to the Agent.
+      const promptBlocksChange = repository.prompts(tx).some(prompt => prompt.runId === input.runId && prompt.state !== 'terminal'
+        && (!input.duringTurn || prompt.state === 'pending' || prompt.cancelRequested));
+      if (run.configuration && ['accepted', 'dispatching'].includes(run.configuration.state) || promptBlocksChange) {
+        throw new AorkError('RUN_CONFIGURATION_BUSY', 'Wait for the prompt to start or for the pending operation to finish', 409);
+      }
       validateChange(run.negotiated,input.change);const configuration={id:input.id,expectedRevision:input.expectedRevision,sequence:(run.configuration?.sequence??0)+1,state:'accepted' as const,change:input.change};repository.update(tx,{...op,launch:{...op.launch,run:{...run,configuration}}});return configuration;
     },
     tick(){for(const op of repository.active()){

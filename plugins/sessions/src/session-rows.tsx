@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import type { UiRuntime, ViewProps } from '@aork/sdk/client';
-import type { CommandReceipt } from '@aork/sdk/durable';
-import { readWorkbenchSelection, withWorkbenchSelection } from '@aork/contracts/workspace';
-import type { Session, SessionRowsContext, SessionsProjection } from '@aork/contracts/session';
+import { readWorkbenchSelection } from '@aork/contracts/workspace';
+import { isSessionWorking } from '@aork/contracts/session';
+import type { SessionRowsContext, SessionsProjection } from '@aork/contracts/session';
+import { ActivityIndicator } from '@aork/ui';
 import { HandoffModalHost } from './handoff.js';
 import { RowMenu } from './row-menu.js';
 import type { MenuAnchor, MenuItem } from './row-menu.js';
 import { useBrowserData } from './browser-data.js';
 import { sessionTitle } from './data.js';
-import { EllipsisIcon, PinIcon } from './icons.js';
+import { EllipsisIcon, ForkIcon, PinIcon } from './icons.js';
+import { selectSession, useSessionManagement } from './session-management.js';
 import styles from './session-rows.module.css';
 
 /** The Session rows of the Workspace browser (`aork.workspace.navigation@1`), in the shape of
@@ -30,7 +32,7 @@ const statusLabel: Record<RowStatus, string> = { pending: '有待处理交互', 
 function rowStatus(entry: ProjectionEntry, pending: { items: ReadonlyArray<{ sessionId: string }> } | undefined, unread: { items: ReadonlyArray<{ sessionId: string }> } | undefined): RowStatus | undefined {
   const sessionId = entry.session.id;
   if (pending?.items.some(item => item.sessionId === sessionId)) return 'pending';
-  if (entry.execution.state === 'starting' || (entry.currentTurn && ['dispatching', 'running', 'cancelling'].includes(entry.currentTurn.state))) return 'running';
+  if (isSessionWorking(entry)) return 'running';
   if (unread?.items.some(item => item.sessionId === sessionId)) return 'unread';
   if (entry.currentTurn?.state === 'failed') return 'failed';
   return undefined;
@@ -66,7 +68,7 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
   const [chosen, setChosen] = useState(readWorkbenchSelection(location.hash));
   useEffect(() => { const change = () => setChosen(readWorkbenchSelection(location.hash)); addEventListener('hashchange', change); return () => removeEventListener('hashchange', change); }, []);
   const [watermark, setWatermark] = useState(WATERMARK_BASE);
-  const [renaming, setRenaming] = useState<Session>();
+  const management = useSessionManagement(runtime);
   const [handoffFor, setHandoffFor] = useState<string>();
   const [menu, setMenu] = useState<MenuAnchor>();
   const menuFor = useRef<ProjectionEntry | undefined>(undefined);
@@ -91,6 +93,7 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
       return Date.parse(b.session.updatedAt ?? b.session.createdAt) - Date.parse(a.session.updatedAt ?? a.session.createdAt);
     };
     return (data.projection?.sessions ?? []).filter((entry) => {
+      if (entry.session.status === 'archived') return false;
       if (scope.kind === 'group') {
         // Until the Workspace list lands nothing is known to be ungrouped: the bucket waits for it.
         if (scope.workspaceId === null) return data.workspaces !== undefined && !registered.has(entry.session.workspaceId);
@@ -113,22 +116,15 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
     ctx.onRevealed?.(id);
   }, [ctx.revealSessionId, ctx.onRevealed, limit, rows.length]);
   function select(entry: ProjectionEntry) {
-    location.hash = withWorkbenchSelection(location.hash, { workspaceId: entry.session.workspaceId, sessionId: entry.session.id, creatingSession: false });
+    selectSession(entry.session);
   }
   function menuItems(): readonly MenuItem[] {
     const entry = menuFor.current;
     if (!entry) return [];
-    const pinned = Boolean(entry.session.pinned);
     return [
-      { id: 'pin', label: pinned ? '取消置顶' : '置顶', run: () => void setPinned(entry, !pinned) },
-      { id: 'rename', label: '重命名…', run: () => setRenaming(entry.session) },
-      { id: 'copy-id', label: '复制会话 ID', separatorBefore: true, run: () => { void navigator.clipboard.writeText(entry.session.id).catch(() => setError('复制失败，请重试')); } },
+      ...management.items(entry),
       { id: 'handoff', label: '交接到新会话…', run: () => setHandoffFor(entry.session.id) },
     ];
-  }
-  async function setPinned(entry: ProjectionEntry, pinned: boolean) {
-    try { await runtime.command<CommandReceipt<Session>>('sessions.setPin', { id: entry.session.id, pinned }, crypto.randomUUID(), { version: 1 }); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : '置顶结果未确认'); }
   }
   async function commitOrder(workspaceId: string, orderedIds: string[]) {
     try {
@@ -185,31 +181,33 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
   };
   const label = scope.kind === 'search' ? '搜索结果' : scope.kind === 'flat' ? '会话' : `会话 · ${scope.workspaceId === null ? '未分组' : workspaceName(scope.workspaceId)}`;
   return <div className={styles.root} style={{ '--rows-indent': `${ctx.depth * 12}px` } as CSSProperties} data-session-rows={scope.kind}>
-    {(search || scope.kind === 'flat') && (data.error || error) && <p role="alert" className={styles.error}>{data.error || error}</p>}
+    {(error || ((search || scope.kind === 'flat') && data.error)) && <p role="alert" className={styles.error}>{error || data.error}</p>}
     <ol ref={list} className={styles.rows} role="group" aria-label={label}>
       {visible.map(entry => {
         const status = rowStatus(entry, data.pending, data.unread);
+        const description = status && statusLabel[status];
         const selected = entry.session.id === chosen.sessionId;
         const menuOpen = menu !== undefined && menuFor.current?.session.id === entry.session.id;
         return search
-          ? <li key={entry.session.id} role="treeitem" aria-selected={selected} aria-label={sessionTitle(entry.session)} data-session-row={entry.session.id} data-row-key={`session:${entry.session.id}`} tabIndex={0}
+          ? <li key={entry.session.id} role="treeitem" aria-selected={selected} aria-label={sessionTitle(entry.session)} aria-description={description} data-session-row={entry.session.id} data-row-key={`session:${entry.session.id}`} tabIndex={0}
               className={`${styles.searchRow}${selected ? ` ${styles.selected}` : ''}`} onClick={() => select(entry)}
               onKeyDown={event => openOnEnter(event, () => select(entry))}>
             <span className={styles.searchHeading}>
-              <span className={styles.slot}>{status && <StatusDot status={status} label={statusLabel[status]} />}</span>
+              <span className={styles.slot}>{status && <StatusMark status={status} />}</span>
               <span className={styles.searchTitle}>{sessionTitle(entry.session)}</span>
             </span>
             <span className={styles.searchMeta}><span className={styles.searchWorkspace}>{workspaceName(entry.session.workspaceId)}</span></span>
           </li>
-          : <li key={entry.session.id} role="treeitem" aria-selected={selected} aria-label={sessionTitle(entry.session)} data-session-row={entry.session.id} data-row-key={`session:${entry.session.id}`} tabIndex={0}
+          : <li key={entry.session.id} role="treeitem" aria-selected={selected} aria-label={sessionTitle(entry.session)} aria-description={description} data-session-row={entry.session.id} data-row-key={`session:${entry.session.id}`} tabIndex={0}
               className={`${styles.row}${selected ? ` ${styles.selected}` : ''}${menuOpen ? ` ${styles.menuOpen}` : ''}${dragging?.sessionId === entry.session.id ? ` ${styles.dragging}` : ''}${dragging?.over?.id === entry.session.id ? ` ${dragging.over.half === 'before' ? styles.dropBefore : styles.dropAfter}` : ''}`}
               onClick={() => select(entry)} onKeyDown={event => openOnEnter(event, () => select(entry))}
               onContextMenu={event => { event.preventDefault(); openMenu(event, entry); }}
               onPointerDown={event => rowPointerDown(event, entry)} onPointerMove={rowPointerMove} onPointerUp={rowPointerEnd} onPointerCancel={rowPointerEnd}>
-            <span className={styles.slot}>{status && <StatusDot status={status} label={statusLabel[status]} />}</span>
+            <span className={styles.slot}>{status && <StatusMark status={status} />}</span>
             <span className={styles.title} title={sessionTitle(entry.session)}>{sessionTitle(entry.session)}</span>
             <span className={styles.resting}>
               <span className={styles.time} aria-hidden={status === 'pending' ? true : undefined}>{status === 'pending' ? '待处理' : relativeTime(entry.session.updatedAt, entry.session.createdAt, now)}</span>
+              {entry.session.forkedFrom && <span className={styles.pin} role="img" aria-label="分叉会话"><ForkIcon /></span>}
               {entry.session.pinned && <span className={styles.pin} role="img" aria-label="已置顶"><PinIcon /></span>}
             </span>
             <span className={styles.actions} onClick={stop}>
@@ -230,7 +228,8 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
       return entry ? <div className={styles.ghost} style={{ left: dragging.x + 10, top: dragging.y + 8 }} aria-hidden="true">{sessionTitle(entry.session)}</div> : null;
     })()}
     {menu && <RowMenu anchor={menu} label="会话操作" items={menuItems()} dismiss={() => setMenu(undefined)} />}
-    {renaming && <RenameDialog runtime={runtime} session={renaming} close={() => setRenaming(undefined)} />}
+    {management.dialog}
+    {management.feedback}
     {handoffFor && <HandoffModalHost runtime={runtime} sourceSessionId={handoffFor} close={() => setHandoffFor(undefined)} busy={false} />}
   </div>;
 }
@@ -245,33 +244,6 @@ function openOnEnter(event: ReactKeyboardEvent<HTMLElement>, open: () => void): 
 /** The strip's clicks stay in the strip: the ··· button acts without also opening the row. */
 const stop = (event: ReactMouseEvent<HTMLElement>) => event.stopPropagation();
 
-function StatusDot({ status, label }: { status: RowStatus; label: string }) {
-  return <><span aria-hidden="true" className={`${styles.dot} ${styles[status]}`} /><span className={styles.hidden}>{label}</span></>;
-}
-
-function RenameDialog({ runtime, session, close }: { runtime: UiRuntime; session: Session; close(): void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [name, setName] = useState(session.name ?? '');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  useEffect(() => { const before = document.activeElement as HTMLElement | null; dialog.current?.showModal(); return () => { dialog.current?.close(); if (before?.isConnected) before.focus(); } }, []);
-  async function submit() {
-    if (busy || !name.trim()) return;
-    setBusy(true); setError('');
-    try {
-      await runtime.command<CommandReceipt<Session>>('sessions.rename', { id: session.id, name: name.trim() }, crypto.randomUUID(), { version: 1 });
-      close();
-    } catch (failure) { setError(failure instanceof Error ? failure.message : '重命名结果未确认，可重试'); } finally { setBusy(false); }
-  }
-  const trimmed = name.trim();
-  // Confirming the title that is already shown is how an automatic title is kept: it is allowed.
-  return <dialog ref={dialog} className={styles.dialog} aria-labelledby="session-rename-title" onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
-    <form onSubmit={event => { event.preventDefault(); void submit(); }} onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }}>
-      <h2 id="session-rename-title">重命名会话</h2>
-      <input className={styles.input} aria-label="会话名称" data-modal-autofocus maxLength={120} value={name} disabled={busy}
-        autoFocus onFocus={event => event.target.select()} onChange={event => { setName(event.target.value); setError(''); }} />
-      {error && <p role="alert" className={styles.error}>{error}</p>}
-      <footer><button type="button" disabled={busy} onClick={close}>取消</button><button type="submit" className={styles.primary} disabled={busy || !trimmed}>{busy ? '正在保存…' : '重命名'}</button></footer>
-    </form>
-  </dialog>;
+function StatusMark({ status }: { status: RowStatus }) {
+  return status === 'running' ? <ActivityIndicator size={12} /> : <span aria-hidden="true" className={`${styles.dot} ${styles[status]}`} />;
 }

@@ -1,6 +1,7 @@
 import { AorkError } from '@aork/sdk';
 import { sessionTimelineSchema } from '@aork/contracts/session';
 import type { SessionTimeline, Turn } from '@aork/contracts/session';
+import { projectWorkflowPhases } from '@aork/contracts/workflow-phases';
 
 const size=(value:unknown)=>Buffer.byteLength(JSON.stringify(value));
 const actionable=(turn:Turn)=>['accepted','queued','dispatching','running','cancelling'].includes(turn.state);
@@ -16,7 +17,10 @@ export function boundedTimeline(input:SessionTimeline,reservedBytes=0):SessionTi
   const value=sessionTimelineSchema.parse(input);
   while(value.turns.length>150){const index=value.turns.findIndex(turn=>!actionable(turn));if(index<0)break;value.turns.splice(index,1);value.truncated=true;}
   const visible=new Set(value.turns.map(turn=>turn.id));
-  value.messages=value.messages.filter(message=>visible.has(message.turnId));value.tools=value.tools.filter(tool=>visible.has(tool.turnId));
+  value.messages=value.messages.filter(message=>visible.has(message.turnId));
+  value.tools=value.tools.filter(tool=>visible.has(tool.turnId)).map(tool => tool.detail?.kind === 'workflow'
+    ? { ...tool, detail: projectWorkflowPhases(tool.detail) }
+    : tool);
   if(size(value)<=budget)return value;
 
   const protectedInputs=new Set(value.turns.filter(actionable).map(turn=>`${turn.id}:user`));

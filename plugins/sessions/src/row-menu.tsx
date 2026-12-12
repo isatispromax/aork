@@ -12,7 +12,7 @@ export interface MenuAnchor {
   returnTo: HTMLElement;
 }
 /** One row of a menu. `separatorBefore` opens a group with a rule; `danger` is the destructive colour. */
-export interface MenuItem { id: string; label: string; disabled?: boolean; separatorBefore?: boolean; danger?: boolean; run(): void }
+export interface MenuItem { id: string; label: string; disabled?: boolean; separatorBefore?: boolean; danger?: boolean; title?: string | undefined; run(): void }
 
 /** The margin the menu keeps from the viewport's edges, however near them the pointer is. */
 const MARGIN = 8;
@@ -76,7 +76,7 @@ export function RowMenu({ anchor, label, items, dismiss }: { anchor: MenuAnchor;
       style={position ?? { position: 'fixed', visibility: 'hidden', top: 0, left: 0 }}
       onPointerDown={alone} onClick={alone} onAuxClick={alone} onKeyDown={event => { alone(event); navigate(event); }}>
       {items.map(item => <Fragment key={item.id}>{item.separatorBefore && <div role="separator" className={styles.separator} />}
-        <button type="button" role="menuitem" className={`${styles.menuItem}${item.danger ? ` ${styles.danger}` : ''}`} disabled={item.disabled}
+        <button type="button" role="menuitem" className={`${styles.menuItem}${item.danger ? ` ${styles.danger}` : ''}`} disabled={item.disabled} title={item.title}
           onClick={() => { dismiss(); item.run(); }}>{item.label}</button></Fragment>)}
     </div>,
     document.body,

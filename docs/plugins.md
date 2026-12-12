@@ -44,7 +44,7 @@ pnpm start --data-dir .aork/blank-selected --port 6688 --insecure-loopback
 
 使用终端输出的 Token 访问链接进入。Quiet Aork 是选中的整个主布局，仍通过 `runtime.renderView` 装配默认公开子视图和访问控制。左下设置中的工作台名称经独立服务保存，刷新和 Host 重启均可读取。它验证主布局替换及服务设置，不宣称工单 35 的完整界面契约矩阵已经完成。
 
-安装之前不要运行会打开数据库的 `doctor`／`profile apply`。第一次启动后，`doctor` 会显示 distribution／installed 候选及启用情况；已有实例可显式选择已安装的精确候选并调整配置、启停与 UI；新归档安装、已选 ID 更换版本或新增 DDL 仍须通过后续维护流程。认证密钥维护仍使用工单 03 的同锁、私有 maintenance 入口。
+安装之前不要运行会打开数据库的 `doctor`／`profile apply`。第一次启动后，`doctor` 会显示 distribution／installed 候选及启用情况。已有实例可显式选择已安装的精确候选并调整配置、启停与 UI。首次建表可使用本地 `plugin enable`。新归档安装、已选 ID 更换版本或已有 schema 升级仍须通过后续维护流程。认证密钥维护仍使用工单 03 的同锁、私有 maintenance 入口。
 
 ## 归档与静态拒绝
 
@@ -73,10 +73,12 @@ bootstrap 返回 API、SDK、Host 代次、当前图哈希及内容哈希资产�
 | `description` | 开始页上名称下面的一行说明（类型不超过四个时显示） |
 | `multiple: true` | 每次打开都是一个独立的标签，以 `tab.content` 为身份；省略时整个区域只有一个实例 |
 | `opensWith` | 哪一个选择键出现时打开这个类型，例如 `file`、`preview` |
+| `triggerOnly: true` | 只通过 `opensWith` 对应的触发键打开，开始页和新建标签页不列出该类型，空右栏也不自动打开它。已保存的具体详情仍可恢复 |
+| `defaultContent` | 多实例面板的默认页标识。改成 `triggerOnly` 后，保留这个标识可在恢复布局时移除旧的默认页 |
 
 面板正文经 `context.registerExtension(id, Component)` 注册，渲染时收到 `@aork/contracts/workbench` 的 `InspectorTabContext`：布局上下文，加上 `tab`——`id`、`sessionId`、`kind`、`content?`、`floating`，只在标签关闭时中止的 `signal`，`open(trigger, content, { replace? })`、`close()` 与 `setTitle()`。它是纯呈现上下文，每次布局渲染都会重建，所以副作用以 `tab.id` 或 `tab.content` 为键而不是对象本身。切换到别的标签、收起右栏、切换会话都会卸载正文，但不中止 `signal`；只有标签关闭才中止——正文据此结束它拥有的东西（一个页面、一个进程），并丢掉为之保留的状态。`open` 只点名触发键而不点名别的插件：内容会交给所有声明了该 `opensWith` 的已安装类型。
 
-默认发行包的四种面板——文件、终端、浏览器、预览——都是这样声明的；`plugins/browser` 是不带服务端的最小例子，右栏的完整规则见[工作台导航](workbench/navigation-and-reading.md)。
+默认发行包的开始页提供文件、终端、浏览器和预览。点击工作流图、会话记录或运行进度中的具体 Agent，右栏会打开对应的详情标签。`plugins/browser` 是不带服务端的最小例子，右栏的完整规则见[工作台导航](workbench/navigation-and-reading.md)。
 
 文件视图使用独立公开 `aork.workspace.files@1` 契约，由 workspace 插件的 `files-section` 扩展——`aork.workbench.inspector-tabs@1` 上的「文件」面板类型——经 `runtime.renderView` 组合。文件视图收到的 `FilesViewContext` 在作为右栏面板显示时带 `tab`，它据此经 `tab.open('preview', path)` 请求预览，而不引用预览插件。独立提供者通过通用 `runtime.resource` 访问 workspace 所有的文件接口；替换界面不会改变目录或写入许可。参见[文件契约](workspace/files.md)。
 
@@ -120,8 +122,10 @@ bootstrap 返回 API、SDK、Host 代次、当前图哈希及内容哈希资产�
 
 公开 `context.lifecycleGuard(authority)` 供后续运行服务接入。`authority.acquireChange(affectedPluginIds)` 必须原子持有运行接单屏障，返回 `{state:'idle'|'busy'|'unknown', release}`，保持至 reconfigure 或回滚结束；只有明确 idle 才继续。SDK 请求 lease 同时阻止受影响插件有异步工作时释放作用域。运行权威首次出现前仅表示尚无已接入托管运行；出现过的权威 ID 持久保存，缺失、异常、未知或 busy 均拒绝服务变更，不根据 TTL 或心跳推断停止。释放屏障异常时受影响入口保持关闭并产生安全诊断。这里未启动真实 Run，不能作为运行中排空验收；工单 11／31 将接通 Run、Claim 和完整排空。
 
-全部正常 UI 不可用时，停止 Host 后用维护者保存的完整 profile 执行 `pnpm aork profile apply <file> --data-dir <directory>` 再启动。维护入口取得同一 OS 独占锁，校验静态图后读取公开 persistence 声明，以 allowMigrations:false 绑定现有模式；不调用 activate，不执行 DDL，失败保留原 profile。它可恢复已有组合或首次选定已安装且无需迁移的候选。Host 在 SQLite 同一事务保存 profile 及曾选择的 ID／版本历史；删除 profile 条目也不能绕过版本维护门禁。已有状态但没有可确认版本历史的新 ID 拒绝接管。缺失／冲突 schema、新归档安装和已有 ID 更换版本仍属于后续维护工单；首次成功启动之后的普通启动也不能偷偷执行新迁移。诊断 profile 省略配置，不能代替维护者保管的完整源文件。可信同源 UI 和 server 插件不是恶意代码沙箱。
+全部正常 UI 不可用时，停止 Host 后用维护者保存的完整 profile 执行 `pnpm aork profile apply <file> --data-dir <directory>` 再启动。维护入口取得同一 OS 独占锁，校验静态图后读取公开 persistence 声明，以 allowMigrations:false 绑定现有模式；不调用 activate，不执行 DDL，失败保留原 profile。它可恢复已有组合或首次选定已安装且无需迁移的候选。Host 在 SQLite 同一事务保存 profile 及曾选择的 ID／版本历史；删除 profile 条目也不能绕过版本维护门禁。已有状态但没有可确认版本历史的新 ID 拒绝接管。冲突 schema、新归档安装和已有 ID 更换版本仍属于后续维护工单。首次成功启动之后的普通启动沿用已存在的 schema。诊断 profile 省略配置，不能代替维护者保管的完整源文件。可信同源 UI 和 server 插件不是恶意代码沙箱。
 
-已有实例安装／升级（34）及全部业务界面独立替换验收（35）仍待后续工单。
+已初始化的实例可以在停止 Host 后使用 `pnpm aork plugin enable <id> <version> --data-dir <directory>` 启用已安装的精确版本。该命令在同一实例锁下验证组合，沿用现有配置和授权，在同一个 SQLite 事务内为指定插件初始化 schema 并保存启用状态。有迁移记录的插件会按现有的版本和校验和验证。正常启动 Host 后加载插件。
+
+已有实例安装新归档、升级版本（34）及全部业务界面独立替换验收（35）仍待后续工单。
 
 `access rotate` 按当前显式授权服务选择派发，独立认证提供者的密钥维护不会误发给包顺序中的第一个插件。`access recover` 在不导入普通入口的情况下识别并停用其他认证服务提供者，恢复发行版默认服务绑定、登录／退出视图及其回退，再调用默认提供者的私有恢复入口；若剩余组合还有其他静态错误，则不保存新 profile。

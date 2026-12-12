@@ -1,0 +1,96 @@
+/* The Sessions section of the settings layer, on the workbench's card metrics: a 12px radius, 1px
+   borders and 14px 18px rows. The layer is portaled outside the workbench layout, so each control
+   rule here names this root to win over whatever the page sets on the element. */
+
+.root {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 760px;
+  padding: 18px 0;
+  color: var(--aork-text);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.card {
+  border: 1px solid var(--aork-border);
+  border-radius: 12px;
+  background: var(--aork-surface);
+  overflow: hidden;
+}
+.card + .card { margin-top: 20px; }
+
+.row { display: flex; align-items: center; gap: 16px; padding: 14px 18px; }
+.text { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.text strong { font-weight: 550; }
+.text span { font-size: 12px; color: var(--aork-muted); }
+.control { flex: none; display: flex; align-items: center; gap: 8px; }
+.note { margin: 0; padding: 0 18px 14px; font-size: 12px; color: var(--aork-muted); }
+.note [role='alert'] { color: #b64236; }
+
+.root :is(.select, .input, .button) {
+  box-sizing: border-box;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--aork-border);
+  border-radius: 8px;
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  font: inherit;
+  font-size: 13px;
+}
+.select { min-width: 128px; cursor: pointer; }
+.input { width: 96px; }
+.cardHead .input { width: 220px; max-width: 55%; }
+.root .button { cursor: pointer; padding-inline: 12px; }
+.root .restore { cursor: pointer; color: var(--aork-primary); }
+.root .remove { cursor: pointer; color: var(--aork-danger-text, var(--aork-error)); }
+.root :is(.select, .input, .button, .restore, .remove):disabled { cursor: default; opacity: 0.55; }
+.root :is(.select, .input, .button, .restore, .remove, .title):focus-visible { outline: 2px solid var(--aork-accent); outline-offset: 2px; }
+
+.cardHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; }
+.cardHead h3 { margin: 0; font-size: 14px; font-weight: 550; }
+.count { color: var(--aork-muted); font-weight: 400; }
+.cardHead + * { border-top: 1px solid var(--aork-border); }
+
+.list { list-style: none; margin: 0; padding: 0; }
+.item { display: flex; align-items: center; min-width: 0; gap: 10px; padding: 4px 18px; }
+.item + .item { border-top: 1px solid var(--aork-border); }
+.root .title {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  overflow: hidden;
+  border: 0;
+  padding: 4px 0;
+  background: none;
+  font: inherit;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.workspace, .time { flex: none; color: var(--aork-muted); font-size: 12px; }
+.workspace { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.time { min-width: 56px; text-align: end; }
+.root :is(.restore, .remove) { flex: none; min-height: 28px; border: 0; padding: 4px 8px; background: none; font-size: 12px; }
+.empty { margin: 0; padding: 6px 18px 16px; color: var(--aork-muted); }
+
+@media (hover: hover) {
+  .root .title:hover { color: var(--aork-primary); }
+  .root .button:hover:not(:disabled) { background: color-mix(in srgb, var(--aork-text) 6%, transparent); }
+  .root :is(.restore, .remove):hover:not(:disabled) { text-decoration: underline; }
+}
+
+@media (max-width: 480px) {
+  .item { gap: 4px; }
+  .time { display: none; }
+}
+
+@media (max-width: 640px) {
+  /* The rule's explanation keeps the whole row; its controls wrap under it instead of squeezing it. */
+  .row { flex-wrap: wrap; }
+  .text { flex-basis: 100%; }
+  .control { flex-wrap: wrap; }
+  .workspace { display: none; }
+}

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
 import { expect, test, type Page, type Response } from '@playwright/test';
 import { sessionHost } from '../fixtures/session-host.js';
+import { revealProcessGroups } from '../fixtures/session-ui.js';
 import { answer, choiceFormRequest, formRequest, inputWire, startStructured, structuredAgent, structuredHost } from '../fixtures/structured-host.js';
 async function show(page: Page, f: Awaited<ReturnType<typeof sessionHost>>, session: {
     id: string;
@@ -398,9 +399,9 @@ test('the question card pairs 其他 with its question, takes bounded multi-sele
         await expect(page.getByText('已发送响应', { exact: true })).toBeVisible();
         expect((await inputWire(env.workspace.directory)).filter(value => value.id === 0 && value.result).map(value => value.result)).toEqual([{ action: 'accept', content: { question_0: 'chip', question_0_custom: '见备注：优先芯片方案', tags: ['spec', 'followup'] } }]);
         // The Turn keeps the question beside the answers: the row's summary is the first answer.
-        const toggle = page.locator('[data-chat-group] > button');
-        if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
         const row = page.locator('[data-tool="question"]');
+        await expect(row).toBeAttached();
+        await revealProcessGroups(page.locator('article[data-turn-id]'));
         await expect(row).toBeVisible();
         await expect(row).toContainText('向你提问');
         await expect(row).toContainText('chip');
@@ -423,6 +424,8 @@ test('skipping a question reads the decline natively and the Turn record says �
         await expect(page.getByText('已发送响应', { exact: true })).toBeVisible();
         expect((await inputWire(env.workspace.directory)).filter(value => value.id === 0 && value.result).map(value => value.result)).toEqual([{ action: 'decline' }]);
         const row = page.locator('[data-tool="question"]');
+        await expect(row).toBeAttached();
+        await revealProcessGroups(page.locator('article[data-turn-id]'));
         await expect(row).toBeVisible();
         await expect(row).toContainText('向你提问');
         await expect(row).toContainText('已跳过');

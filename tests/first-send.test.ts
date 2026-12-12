@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { clearFirstSend, offeredAgentOptions, readAgentConfiguration, readAgentOptions, readFirstSend, writeAgentConfiguration, writeAgentOptions, writeFirstSend } from '../plugins/sessions/src/first-send.ts';
 import type { FirstSend } from '../plugins/sessions/src/first-send.ts';
 import type { NegotiatedInput } from '@aork/contracts/input';
+import { draftModelOptions, reasoningOption } from '../plugins/sessions/src/model-options.ts';
 
 /** An in-memory sessionStorage stand-in: the module reaches browser storage only through this global. */
 function storage(): Storage {
@@ -79,6 +80,30 @@ test('a first input is stored for its Session, read back whole, and cleared', ()
   expect(readFirstSend(identity, 's1')).toEqual(first);
   clearFirstSend(identity, 's1');
   expect(readFirstSend(identity, 's1')).toBeUndefined();
+});
+
+test('a queued first input keeps its thinking level bound to the selected model across a reload', () => {
+  vi.stubGlobal('sessionStorage', storage());
+  const configured: FirstSend = { ...first, modelReasoning: { modelId: 'opus', optionId: 'effort', value: 'high' } };
+  writeFirstSend(identity, 's1', configured);
+  expect(readFirstSend(identity, 's1')).toEqual(configured);
+});
+
+test('draft model observations match the profile revision or the automatic connection workspace', () => {
+  const thought = { id: 'effort', name: '思考等级', category: 'thought_level', type: 'select' as const, currentValue: 'low', options: [{ value: 'low', name: '低' }, { value: 'high', name: '高' }] };
+  const available = { ...negotiated, configOptions: [...negotiated.configOptions, thought] };
+  const saved = { options: { model: 'opus' }, modelReasoning: [{ modelId: 'opus', optionId: thought.id, value: 'high' }] };
+  const a = { modelId: 'opus', profileId: 'manual', profileRevision: 1, thought };
+  const b = { modelId: 'opus', profileId: 'auto', profileRevision: 1, workspaceId: 'notes', thought: null };
+  const matched = draftModelOptions(available, saved, [a, b], { id: 'manual', revision: 1 }, undefined);
+  expect(matched.modelReasoning).toEqual(saved.modelReasoning[0]);
+  const outdated = draftModelOptions(available, saved, [a, b], { id: 'manual', revision: 2 }, undefined);
+  expect(outdated.reasoningUnconfirmed).toBe(true);
+  expect(reasoningOption(outdated.negotiated)).toBeUndefined();
+  const automatic = draftModelOptions(available, saved, [a, b], undefined, 'notes');
+  expect(automatic.reasoningUnconfirmed).toBe(false);
+  expect(reasoningOption(automatic.negotiated)).toBeUndefined();
+  expect(draftModelOptions(available, saved, [a, b], undefined, 'code').reasoningUnconfirmed).toBe(true);
 });
 
 test('a first input whose text or attachments are invalid is dropped on read', () => {
