@@ -82,8 +82,7 @@ export function createEventStreamClient(options: EventStreamOptions): EventStrea
   let backoff = RECONNECT_MIN_MS;
   let attempt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  /** The snapshot the cursor comes from. It stays until the Host asks for a new one: a lost
-   * connection is retried with the same cursor, and only a resync takes a fresh snapshot. */
+  /** The starting snapshot and the latest fully handled page on that stream. */
   let snapshot: { cursor: string; streamId: string } | undefined;
 
   const closeSocket = () => {
@@ -158,24 +157,23 @@ export function createEventStreamClient(options: EventStreamOptions): EventStrea
       return;
     }
     if (frame.kind === 'events') {
-      if (!Array.isArray(frame.events) || !decimal(frame.cursor)) {
+      if (!snapshot || !decimal(frame.cursor) || BigInt(frame.cursor) <= BigInt(snapshot.cursor)
+          || !Array.isArray(frame.events)
+          || frame.events.some(event => !event || typeof event.type !== 'string' || typeof event.entityId !== 'string')) {
         options.log.write('shell.events.invalid', {});
         closeSocket();
         schedule();
         return;
       }
       for (const event of frame.events) {
-        if (!event || typeof event.type !== 'string' || typeof event.entityId !== 'string') {
-          options.log.write('shell.events.invalid', {});
-          closeSocket();
-          schedule();
-          return;
-        }
         // A shell that cannot read a fact still acknowledges the page it read.
         try { options.onEvent(event); } catch (error) {
           options.log.write('shell.events.failed', { message: error instanceof Error ? error.message : String(error) });
         }
       }
+      if (stopped || epoch !== attempt) return;
+      // Reconnect after this page even if the socket drops before the ACK reaches the Host.
+      snapshot = { streamId: snapshot.streamId, cursor: frame.cursor };
       // The Host holds the next page back until this page is acknowledged.
       try { socket?.send(JSON.stringify({ kind: 'ack', cursor: frame.cursor })); } catch { /* the socket is already gone */ }
       return;
@@ -228,8 +226,7 @@ export function createEventStreamClient(options: EventStreamOptions): EventStrea
     try {
       const graph = await readGraph();
       if (stopped || epoch !== attempt) return;
-      // The snapshot is taken once: a lost connection is retried with the same cursor, and
-      // only a resync asks the Host for a new one.
+      // A lost connection resumes from the latest handled page. A resync takes a new snapshot.
       if (!snapshot) {
         snapshot = await readSnapshot(graph);
         if (stopped || epoch !== attempt) return;

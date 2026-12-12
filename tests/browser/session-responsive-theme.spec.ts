@@ -118,7 +118,7 @@ async function openHeroWithoutWorkspace(page: Page): Promise<void> {
 }
 
 async function expectAllProcessRows(settled: Locator): Promise<void> {
-  const thoughtRow = settled.locator('[data-chat-group] [data-preview]');
+  const thoughtRow = settled.locator('[data-thought]');
   await expect(thoughtRow).toBeVisible();
   await expect(thoughtRow).toHaveAttribute('data-state', 'ok');
   await expect(thoughtRow.getByText('思考', { exact: true })).toBeVisible();
@@ -268,7 +268,7 @@ test('dark theme keeps data-aork-theme=dark and key surfaces visible across hero
     await page.goto(f.host.accessUrl!);
 
     // Switch to dark theme via Settings -> 外观.
-    await setTheme(page, '深色');
+    await setTheme(page, 'dark');
     await expectDark();
 
     // 1. Hero without a Workspace (dark).

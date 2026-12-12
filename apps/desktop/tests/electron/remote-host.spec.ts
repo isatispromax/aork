@@ -157,7 +157,7 @@ test('the shell remembers the Hosts and switches the workbench between them', as
   }
 });
 
-test('the remote Host session survives a restart of the shell', async () => {
+test('a development run uses the Local Host and a normal restart restores the remote session', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'aork-desktop-'));
   const remote = await startRemoteHost();
   let shell = await startShell(dataDir);
@@ -167,9 +167,21 @@ test('the remote Host session survives a restart of the shell', async () => {
     const switcher = await openSwitcher(shell);
     await switcher.fill('input[name="address"]', remote.url);
     await switcher.fill('input[name="link"]', remote.accessUrl);
-    await switcher.click('button[type="submit"]');
+    await switcher.click('button[type="submit"]', { noWaitAfter: true });
     await expect.poll(() => page.url()).toBe(`${remote.url}/`);
     const exchanges = readShellLog(shellLog(dataDir)).filter(record => record.event === 'shell.host.connected').length;
+    await quitShell(shell);
+    await shell.close().catch(() => {});
+
+    // Development always opens the Host built by the current checkout, without clearing the
+    // remote Host the user expects to return to in a normal launch.
+    const hostsFile = join(dataDir, 'shell', 'hosts.json');
+    const remembered = await readFile(hostsFile, 'utf8');
+    shell = await startShell(dataDir, [], { AORK_DESKTOP_DEV: '1' });
+    const development = await shell.firstWindow();
+    await expect(development.getByRole('button', { name: '切换导航' })).toBeVisible();
+    expect(new URL(development.url()).origin).not.toBe(remote.url);
+    expect(await readFile(hostsFile, 'utf8')).toBe(remembered);
     await quitShell(shell);
     await shell.close().catch(() => {});
 

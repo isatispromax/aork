@@ -12,6 +12,8 @@ export interface LocalHostOptions {
   distributionDir: string;
   /** The Local Host's own data directory. */
   dataDir: string;
+  /** Development restarts keep their current browser origin. */
+  port?: number;
   log: ShellLog;
   startupTimeoutMs?: number;
 }
@@ -29,13 +31,13 @@ export interface LocalHost {
 /** The Local Host's startup arguments are fixed: the loopback address, an OS-assigned port,
  * insecure loopback and no public origin — a public origin with an insecure loopback would give
  * the session cookie a name the Host does not issue. */
-export function localHostArguments(options: { distributionDir: string; dataDir: string }): string[] {
+export function localHostArguments(options: { distributionDir: string; dataDir: string; port?: number }): string[] {
   return [
     join(options.distributionDir, 'server', 'main.mjs'),
     '--data-dir', options.dataDir,
     '--distribution-dir', options.distributionDir,
     '--host', '127.0.0.1',
-    '--port', '0',
+    '--port', String(options.port ?? 0),
     '--insecure-loopback',
   ];
 }

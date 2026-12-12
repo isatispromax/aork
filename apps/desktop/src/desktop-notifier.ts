@@ -50,8 +50,8 @@ export function createDesktopNotifier(options: DesktopNotifierOptions): DesktopN
         });
         try {
           const notice = options.showNotice(text.title, text.body);
-          // Clicking the notice brings the window forward and opens the Session it belongs to.
-          notice.onClick(() => options.openSession(address ?? { sessionId: request.sessionId }));
+          const destination = address ?? { sessionId: request.sessionId };
+          notice.onClick(() => options.openSession(request.target ? { ...destination, target: request.target } : destination));
         } catch (error) {
           options.log.write('notification.failed', { message: error instanceof Error ? error.message : String(error) });
         }

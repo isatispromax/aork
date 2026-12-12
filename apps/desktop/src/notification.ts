@@ -13,6 +13,11 @@ export interface DurableEventLike {
 /** What kind of fact the shell announces. */
 export type NotificationKind = 'interaction' | 'turn' | 'run';
 
+export interface NotificationTarget {
+  readonly key: 'interaction' | 'input' | 'reply';
+  readonly id: string;
+}
+
 /** One thing the user has to know about. */
 export interface NotificationRequest {
   readonly kind: NotificationKind;
@@ -24,6 +29,8 @@ export interface NotificationRequest {
   readonly detail: string;
   /** The identity of this fact: the same one is never announced twice. */
   readonly key: string;
+  /** The exact request or readable reply within the Session. */
+  readonly target?: NotificationTarget;
 }
 
 /** The Turn states that end a Turn. A Turn that is still going is not news. */
@@ -46,9 +53,16 @@ const TURN_DETAIL: Record<string, string> = {
 export function notificationFor(event: DurableEventLike): NotificationRequest | undefined {
   const payload = readPayload(event.payload);
   if (!payload) return undefined;
-  const state = readString(payload, 'state');
   const sessionId = readString(payload, 'sessionId');
-  if (!state || !sessionId) return undefined;
+  if (!sessionId) return undefined;
+  if (event.type === 'sessions.replyCompleted') {
+    const turnId = readString(payload, 'turnId');
+    const activityId = readString(payload, 'activityId');
+    if (!turnId || !activityId) return undefined;
+    return turnNotice(sessionId, turnId, 'completed', { key: 'reply', id: activityId });
+  }
+  const state = readString(payload, 'state');
+  if (!state) return undefined;
   if (event.type === 'interactions.changed' || event.type === 'interactions.inputChanged') {
     if (state !== 'pending') return undefined;
     return {
@@ -57,17 +71,12 @@ export function notificationFor(event: DurableEventLike): NotificationRequest | 
       title: '待处理交互',
       detail: readString(payload, 'title') || '等待你的回应',
       key: `${event.type}:${event.entityId}:${state}`,
+      target: { key: event.type === 'interactions.inputChanged' ? 'input' : 'interaction', id: event.entityId },
     };
   }
   if (event.type === 'sessions.turnChanged') {
     if (!TURN_ENDED.has(state)) return undefined;
-    return {
-      kind: 'turn',
-      sessionId,
-      title: '执行轮次结束',
-      detail: TURN_DETAIL[state] ?? state,
-      key: `turn:${event.entityId}:${state}`,
-    };
+    return turnNotice(sessionId, event.entityId, state);
   }
   if (event.type === 'sessions.runChanged') {
     if (!RUN_ENDED.has(state)) return undefined;
@@ -80,6 +89,17 @@ export function notificationFor(event: DurableEventLike): NotificationRequest | 
     };
   }
   return undefined;
+}
+
+function turnNotice(sessionId: string, turnId: string, state: string, target?: NotificationTarget): NotificationRequest {
+  return {
+    kind: 'turn',
+    sessionId,
+    title: '执行轮次结束',
+    detail: TURN_DETAIL[state] ?? state,
+    key: `turn:${turnId}:${state}`,
+    ...(target ? { target } : {}),
+  };
 }
 
 /** The text the system shows: the headline, and the Session the fact belongs to under it. */

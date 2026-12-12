@@ -65,6 +65,66 @@ test('the window presents the platform window controls and follows the system co
   }
 });
 
+test('the application menu contains only Aork desktop commands', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'aork-desktop-'));
+  const shell = await startShell(dataDir);
+  try {
+    await shell.firstWindow();
+    expect(await shell.evaluate(({ app }) => app.name)).toBe('Aork');
+    const applicationMenu = await shell.evaluate(({ Menu }) => Menu.getApplicationMenu()?.items.map(item => ({
+      label: item.label,
+      roles: item.submenu?.items.filter(child => child.type !== 'separator').map(child => child.role),
+    })));
+    expect(applicationMenu).toEqual([
+      { label: 'Aork', roles: ['quit'] },
+      { label: '编辑', roles: ['undo', 'redo', 'cut', 'copy', 'paste', 'selectall'] },
+      { label: '窗口', roles: ['close', 'minimize', 'togglefullscreen', 'zoomin', 'zoomout', 'resetzoom'] },
+    ]);
+    if (process.platform !== 'darwin') {
+      const menuBar = await shell.evaluate(({ BrowserWindow }) => {
+        const [window] = BrowserWindow.getAllWindows();
+        return { autoHide: window?.isMenuBarAutoHide(), visible: window?.isMenuBarVisible() };
+      });
+      expect(menuBar).toEqual({ autoHide: true, visible: false });
+    }
+  } finally {
+    await quitShell(shell);
+    await shell.close().catch(() => {});
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('settings clear the native macOS window controls at normal and reduced zoom', async () => {
+  test.skip(process.platform !== 'darwin', 'macOS traffic lights overlay the web content');
+  const dataDir = await mkdtemp(join(tmpdir(), 'aork-desktop-'));
+  const shell = await startShell(dataDir);
+  try {
+    const page = await shell.firstWindow();
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: '设置', exact: true });
+    const back = settings.getByRole('button', { name: '返回工作台', exact: true });
+    const nativeInset = async () => {
+      const cssInset = await settings.evaluate(layer => Number.parseFloat(getComputedStyle(layer).paddingTop));
+      const zoom = await shell.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.getZoomFactor());
+      return Math.round(cssInset * zoom);
+    };
+    await expect.poll(nativeInset).toBe(40);
+
+    await shell.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.setZoomFactor(0.5));
+    await expect.poll(nativeInset).toBe(40);
+    const previousWidth = await page.evaluate(() => window.innerWidth);
+    await shell.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(900, 640));
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).not.toBe(previousWidth);
+    await expect.poll(nativeInset).toBe(40);
+    await back.click();
+    await expect(settings).toBeHidden();
+  } finally {
+    await quitShell(shell);
+    await shell.close().catch(() => {});
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('the window keeps its size, its place and its zoom across a restart', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'aork-desktop-'));
   let shell = await startShell(dataDir);

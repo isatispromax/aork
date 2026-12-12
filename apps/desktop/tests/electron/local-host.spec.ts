@@ -1,10 +1,13 @@
 import { expect, test } from '@playwright/test';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { readShellLog } from '../../src/log.js';
-import { startHost, startShell, quitShell } from './shell.js';
+import { distributionDir, electronBinary, shellEntry, startHost, startShell, quitShell } from './shell.js';
 
 test('the Desktop Shell brings up a Local Host and shows the real workbench', async () => {
   // The Host logs the directory it really holds; on macOS the temporary directory is a
@@ -57,6 +60,47 @@ test('quitting the Desktop Shell stops the Local Host and releases the data dire
   } finally {
     if (!left) await quitShell(shell);
     await shell.close().catch(() => {});
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('the development supervisor can wait for the local window and request a clean restart', async () => {
+  const dataDir = await realpath(await mkdtemp(join(tmpdir(), 'aork-desktop-dev-')));
+  const args = ['--no-sandbox', '--disable-dev-shm-usage', shellEntry];
+  const env = {
+    ...process.env,
+    AORK_DESKTOP_DATA_DIR: dataDir,
+    AORK_DESKTOP_NODE: process.execPath,
+    AORK_DESKTOP_DISTRIBUTION_DIR: distributionDir,
+    AORK_DESKTOP_DEV: '1',
+  };
+  const child = spawn(electronBinary, args, { stdio: ['pipe', 'pipe', 'pipe'], env });
+  const closed = once(child, 'close');
+  const logFile = join(dataDir, 'logs', 'desktop-shell.log');
+  let output = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { output += String(chunk); });
+  child.stderr.resume();
+  child.stdin.on('error', () => {});
+  try {
+    await expect.poll(() => readShellLog(logFile).some(record => record.event === 'shell.window.loaded')).toBe(true);
+    await expect.poll(() => output, { timeout: 5000 }).toMatch(/"event":"desktop.ready","url":"http:\/\/127\.0\.0\.1:\d+"/);
+    expect(output).not.toContain('token=');
+    await expect(promisify(execFile)(electronBinary, args, { env, timeout: 10000 })).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining('Aork 桌面已在使用此数据目录'),
+    });
+
+    child.stdin.end('shutdown\n');
+    await expect.poll(() => child.exitCode, { timeout: 10000 }).toBe(0);
+    const records = readShellLog(logFile);
+    expect(records.some(record => record.event === 'shell.dev.session.revoked')).toBe(true);
+    expect(records.some(record => record.event === 'host.stopping')).toBe(true);
+    expect(records.find(record => record.event === 'host.stopped')?.code).toBe(0);
+    const next = await startHost(dataDir);
+    await next.stop();
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
     await rm(dataDir, { recursive: true, force: true });
   }
 });

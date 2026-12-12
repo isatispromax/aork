@@ -18,27 +18,23 @@ macOS 的红绿灯叠在页面左上角之上，`hiddenInset` 又让窗口只能
 
 ## 启动
 
-开发模式下跑外壳，先在仓库根目录构建 Host 发行物与 Web 资源，再构建外壳自己的主进程：
+在仓库根目录运行开发入口。脚本校验 Host 发行物并构建桌面主进程，然后打开本机 Host：
 
 ```sh
-pnpm build
-cd apps/desktop && node scripts/ensure-electron-runtime.mjs && node scripts/build.mjs
-./node_modules/.bin/electron dist/main.js
+./dev desktop
 ```
 
-开发模式下外壳从 `PATH` 上找 Node 24.22.3 作为本机宿主的运行时；打包后的应用则只用它自带的运行时（见下）。
+已有同一数据目录的桌面实例时，请先从托盘退出。开发入口在源码改动后启动新的构建快照，等上一次桌面及其 Host 优雅退出后启动新版本。开发窗口从本机 Host 开始，平常使用桌面时上次保存的远程宿主仍可恢复。可用 `./dev desktop --data-dir <目录>` 单独调试。要在浏览器调试同一套界面，使用 `./dev`。
 
 打包后的应用双击即可运行：它自己启动本机宿主，打开工作台。
 
 ## 打包
 
 ```sh
-pnpm build                 # 宿主发行目录
-cd apps/desktop
-pnpm package:mac           # 或 pnpm package:linux
+./build desktop
 ```
 
-产出是一个**未签名**的应用包，放在 `apps/desktop/release/`：macOS 上是一个 `.app` 目录加一份 zip（zip 是用户带到另一台 Mac 的形态，目录是验收检查的形态；磁盘映像需要 macOS 自己才能打），其他平台是一个解包目录。旁边有一份 `package-manifest.json`，记着包里带了什么、运行时来自哪里。
+打包会校验或重建 Host，在构建锁内复制快照，再用新构建的桌面主进程打包。产出是一个**未签名**的应用包，放在 `apps/desktop/release/`。macOS 上包含 `.app` 和 zip，Linux 上是一个解包目录。随包的 `package-manifest.json` 记录了内嵌 Host 的构建指纹与 Node 运行时。
 
 包必须在**目标平台**的机器上产出。宿主只有两个编译过的部件（`better-sqlite3` 与 `fs-ext`），它们是构建机编译的产物，`fs-ext` 没有官方预编译包也无法交叉编译——一份带着别处编译的原生模块的包在用户机器上第一次加载就失败。因此构建在目标平台与构建机不一致时直接失败并说明原因，而不是产出这样一份包。
 
@@ -113,7 +109,9 @@ aork://<target>/<id>[?<key>=<value>…]
 
 外壳订阅宿主公开的事件流，在这些时刻发通知：出现待处理的交互、一轮执行结束、一个运行实例结束或状态未知。窗口正被用户看着时不发通知。
 
-通知点开会把工作台带到那个 Session 的地址上。
+点击系统通知会恢复工作台并定位到对应 Session。权限请求和结构化输入直接打开对应请求，包含 Agent 回复的已完成轮次直接打开该回复。
+
+macOS Dock 角标显示当前 Host 的未读回复总数。角标随工作台的已读操作更新，切换 Host 后读取新 Host 的计数。工作台铃铛同时显示待处理请求。
 
 ## 自动更新
 

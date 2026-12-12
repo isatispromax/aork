@@ -4,6 +4,7 @@
 
 import { fetchSessionOverview } from './host-overview.js';
 import type { HostSource } from './host-source.js';
+import type { NotificationTarget } from './notification.js';
 
 /** Where the shell reads from. */
 export type SessionSource = HostSource;
@@ -16,6 +17,8 @@ export interface SessionAddress {
   workspaceId?: string;
   /** The Session's name, as the Host has it. */
   name?: string;
+  /** A request or reply belonging to the Session. */
+  target?: NotificationTarget;
 }
 
 /** The Host's own view of one Session: the Workspace it belongs to and the name it has. A
@@ -37,6 +40,7 @@ export function sessionAddress(origin: string, address: SessionAddress): string 
   const values = new URLSearchParams();
   if (address.workspaceId) values.set('workspace', address.workspaceId);
   values.set('session', address.sessionId);
+  if (address.target) values.set(address.target.key, address.target.id);
   return `${origin.replace(/\/+$/, '')}/#${values.toString()}`;
 }
 

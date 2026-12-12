@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BootstrapFailure, createUiRuntime } from '@aork/ui';
+import '@aork/ui/activity-indicator.css';
 import type { Bootstrap } from '@aork/sdk';
 import type { UiRuntime } from '@aork/sdk/client';
+import { watchDevelopmentHost } from './dev-reload.js';
 
 function AccessGate({ runtime }: { runtime: UiRuntime }) {
   const [reloadRequired,setReloadRequired]=useState(false);
@@ -12,6 +14,7 @@ function AccessGate({ runtime }: { runtime: UiRuntime }) {
   if(reloadRequired)return <BootstrapFailure diagnostics={[{code:'RELOAD_REQUIRED',message:'插件组合已变更，请重新加载以校验身份并读取最新状态。'}]} maintenance={runtime.bootstrap.maintenance.command}/>;
   return runtime.renderView(access.state === 'authenticated' ? 'aork.workbench.layout@1' : 'aork.auth.login@1');
 }
+watchDevelopmentHost();
 const root = createRoot(document.getElementById('root')!);
 try {
   const response = await fetch('/api/bootstrap', { credentials: 'same-origin', cache: 'no-store' });

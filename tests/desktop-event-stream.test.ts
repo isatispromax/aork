@@ -5,6 +5,9 @@ import { createShellLog, readShellLog } from '../apps/desktop/src/log.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { WebSocketServer } from 'ws';
 
 /** The shell's own subscription to the Host's public event stream, against a real Host: the
  * cursor comes from a public snapshot, the pages are acknowledged, and a stale stream is
@@ -51,6 +54,63 @@ test('the shell subscribes to the public event stream with a legal cursor and ac
     await rm(directory, { recursive: true, force: true });
   }
 }, 60_000);
+
+test('the shell resumes after all handled pages, including pages filtered by the Host', async () => {
+  const server = createServer((request, response) => {
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify(request.url === '/api/bootstrap'
+      ? { pluginGraphHash: 'graph' }
+      : { streamId: 'host-epoch', cursor: '10' }));
+  });
+  const sockets = new WebSocketServer({ server, path: '/api/events' });
+  const cursors: Array<string | null> = [];
+  const acknowledgements: unknown[] = [];
+  const entities: string[] = [];
+  const event = (entityId: string, seq: string) => ({
+    id: entityId, seq, owner: 'fixture', type: 'fixture.changed', version: 1, entityId, payload: {},
+  });
+  sockets.on('connection', (socket, request) => {
+    const cursor = new URL(request.url!, 'http://127.0.0.1').searchParams.get('cursor');
+    cursors.push(cursor);
+    const first = cursors.length === 1;
+    socket.send(JSON.stringify({ kind: 'ready', streamId: 'host-epoch', cursor }));
+    socket.send(JSON.stringify(first
+      ? { kind: 'events', events: [event('first', '11')], cursor: '11' }
+      : { kind: 'events', events: [event('second', '13')], cursor: '13' }));
+    socket.on('message', data => {
+      const ack = JSON.parse(String(data));
+      acknowledgements.push(ack);
+      if (first && ack.cursor === '11') socket.send(JSON.stringify({ kind: 'events', events: [], cursor: '12' }));
+      if (first && ack.cursor === '12') socket.terminate();
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('The event fixture is not listening');
+  const client = createEventStreamClient({
+    origin: `http://127.0.0.1:${address.port}`,
+    cookie: 'fixture=token',
+    snapshot: 'sessions.overview',
+    log: { file: 'unused', write() {} },
+    onEvent: received => { entities.push(received.entityId); },
+  });
+  try {
+    client.start();
+    await expect.poll(() => acknowledgements).toEqual([
+      { kind: 'ack', cursor: '11' },
+      { kind: 'ack', cursor: '12' },
+      { kind: 'ack', cursor: '13' },
+    ]);
+    expect(cursors).toEqual(['10', '12']);
+    expect(entities).toEqual(['first', 'second']);
+  } finally {
+    client.stop();
+    for (const socket of sockets.clients) socket.terminate();
+    sockets.close();
+    await new Promise<void>(resolve => { server.close(() => resolve()); });
+  }
+});
 
 test('a Host that started again resynchronizes the shell with a fresh snapshot', async () => {
   const f = await fixture();

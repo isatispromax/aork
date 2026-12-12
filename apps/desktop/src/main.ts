@@ -3,14 +3,15 @@ import type { BrowserWindow } from 'electron';
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { exchangeAccessToken, storeSessionCookie } from './access.js';
+import { installApplicationMenu } from './application-menu.js';
 import { readRuntimeRecord } from './bundled-runtime.js';
 import { resolveLocalHostDataDirectory } from './data-directory.js';
 import { createDesktopNotifier } from './desktop-notifier.js';
 import { DEEP_LINK_SCHEME, deepLinkIn } from './deep-link.js';
 import { createDeepLinkHandler } from './deep-link-handler.js';
 import { workbenchWindow } from './deep-link-window.js';
+import { listenForDevelopmentShutdown } from './development.js';
 import { createEventStreamClient } from './event-stream.js';
-import type { EventStreamClient } from './event-stream.js';
 import { createHostSwitcher } from './host-switcher.js';
 import type { HostSwitcher, SwitcherHost } from './host-switcher.js';
 import { findHostSession, revokeHostSession } from './host-session.js';
@@ -24,13 +25,13 @@ import { createNotificationDecider } from './notification.js';
 import { exchangeRemoteAccess, resolveRemoteTarget } from './remote-host.js';
 import { resolveHostRuntime, verifyHostRuntime } from './runtime.js';
 import { createRunStatusProbe } from './run-status.js';
-import type { RunStatusProbe } from './run-status.js';
 import { findSession, sessionAddress } from './session-lookup.js';
 import { claimSingleInstance } from './single-instance.js';
 import type { SwitcherCommand } from './switcher-command.js';
 import { shellTheme } from './theme.js';
 import { createShellTray } from './tray.js';
 import type { ShellTray } from './tray.js';
+import { createUnreadBadge } from './unread-badge.js';
 import { createUpdateCoordinator, resolveShellVersion } from './update.js';
 import { createWorkbenchWindow } from './window.js';
 import { windowChrome } from './window-chrome.js';
@@ -45,7 +46,9 @@ function resolveDistributionDirectory(): string {
   return resolve(__dirname, '..', '..', '..', 'dist');
 }
 
-const shellResources = app.isPackaged ? process.resourcesPath : resolve(__dirname, '..', 'resources');
+const supervisedDevelopment = !app.isPackaged && process.env.AORK_DESKTOP_DEV === '1';
+const developmentResources = supervisedDevelopment ? process.env.AORK_DESKTOP_RESOURCES_DIR : undefined;
+const shellResources = app.isPackaged ? process.resourcesPath : developmentResources ?? resolve(__dirname, '..', 'resources');
 const appIcon = join(shellResources, 'icon.png');
 
 /** The Local Host's name in the shell's own lists. */
@@ -63,6 +66,7 @@ mkdirSync(shellDirectory, { recursive: true });
 mkdirSync(join(shellDirectory, 'session'), { recursive: true });
 app.setPath('userData', shellDirectory);
 app.setPath('sessionData', join(shellDirectory, 'session'));
+app.name = 'Aork';
 
 const log = createShellLog(join(dataDir, 'logs', 'desktop-shell.log'));
 
@@ -73,8 +77,7 @@ const hostStore = createHostStore(join(shellDirectory, 'hosts.json'));
 let host: LocalHost | undefined;
 let window: BrowserWindow | undefined;
 let tray: ShellTray | undefined;
-let probe: RunStatusProbe | undefined;
-let events: EventStreamClient | undefined;
+let followedHost: AbortController | undefined;
 let switcher: HostSwitcher | undefined;
 let stopping = false;
 /** The Host the window is showing: the Local Host, or the Remote Host the user picked. */
@@ -94,9 +97,17 @@ const ownsTheLock = claimSingleInstance({
 
 if (!ownsTheLock) {
   // Another copy of the application already runs: this one leaves without starting a Host.
-  app.exit(0);
+  if (supervisedDevelopment) console.error('Aork 桌面已在使用此数据目录。请从托盘退出旧的桌面进程后重新运行 pnpm dev:desktop。');
+  app.exit(supervisedDevelopment ? 1 : 0);
 } else {
-  void app.whenReady().then(bootstrap).catch(async (error: unknown) => {
+  // Set the application menu before Electron installs its default during startup.
+  installApplicationMenu();
+  const startup = app.whenReady().then(bootstrap);
+  if (supervisedDevelopment) {
+    // Let startup finish if a rebuild arrives before the Host handle is available.
+    listenForDevelopmentShutdown(() => { void startup.then(() => app.quit(), () => {}); });
+  }
+  void startup.catch(async (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
     log.write('shell.failed', { message });
     console.error(message);
@@ -109,11 +120,10 @@ if (!ownsTheLock) {
   // The user leaves the application: the Host takes its explicit stop, which releases the data
   // directory lock and lets a Workspace Claim go, and the application exits behind it.
   app.on('before-quit', event => {
-    if (!host || stopping) return;
+    if (!host) return;
     event.preventDefault();
+    if (stopping) return;
     stopping = true;
-    probe?.stop();
-    events?.stop();
     void stopHost().then(code => app.exit(code ?? 0));
   });
 
@@ -150,13 +160,14 @@ const deepLinks = createDeepLinkHandler({
   },
 });
 
-// The protocol registration: a packaged application is taken over by the system's default handler,
-// a development run brings its own entry.
-const developmentEntry = process.argv[1];
-if (process.defaultApp && developmentEntry) {
-  app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME, process.execPath, [resolve(developmentEntry)]);
-} else {
-  app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME);
+// The temporary macOS development bundle must not replace the installed app's protocol handler.
+if (!supervisedDevelopment || process.platform !== 'darwin') {
+  const developmentEntry = process.argv[1];
+  if (process.defaultApp && developmentEntry) {
+    app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME, process.execPath, [resolve(developmentEntry)]);
+  } else {
+    app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME);
+  }
 }
 
 // macOS hands a deep link over through the open-url event; Linux and Windows hand it over in the
@@ -211,7 +222,9 @@ async function bootstrap() {
     ...(record ? { distribution: record.source, sha256: record.sha256, nodeAbi: record.nodeAbi ?? null } : {}),
   });
 
-  host = await startLocalHost({ executable: runtime.executable, distributionDir, dataDir, log });
+  const developmentPort = supervisedDevelopment ? Number(process.env.AORK_DESKTOP_DEV_PORT) : NaN;
+  const port = Number.isInteger(developmentPort) && developmentPort > 0 && developmentPort <= 65535 ? developmentPort : 0;
+  host = await startLocalHost({ executable: runtime.executable, distributionDir, dataDir, port, log });
   void host.exited.then(exit => log.write('host.exited', { code: exit.code, signal: exit.signal }));
 
   // The shell reuses the Host's own authorization path: the launch token in the access link is
@@ -225,7 +238,7 @@ async function bootstrap() {
   // Host the shell still holds a session for is the one the user was last looking at.
   const local: HostEntry = { origin: host.url, label: LOCAL_HOST_LABEL, kind: 'local' };
   const remembered = hostStore.read();
-  const restored = remembered.hosts.find(entry => entry.origin === remembered.selected);
+  const restored = supervisedDevelopment ? undefined : remembered.hosts.find(entry => entry.origin === remembered.selected);
   const restoredSession = restored ? await findHostSession(session.defaultSession.cookies, restored.origin) : undefined;
   selected = restored && restoredSession ? restored : local;
   log.write('shell.host.selected', {
@@ -264,6 +277,11 @@ async function bootstrap() {
     onStateChanged: next => store.write(next),
   });
   window.webContents.on('did-finish-load', () => log.write('shell.window.loaded', { url: window?.webContents.getURL() }));
+  if (supervisedDevelopment) {
+    window.webContents.once('did-finish-load', () => {
+      console.log(JSON.stringify({ event: 'desktop.ready', url: local.origin }));
+    });
+  }
   // The switcher has an entry of its own: the window answers Ctrl/Cmd+Shift+H.
   window.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
@@ -331,7 +349,7 @@ async function bootstrap() {
     currentVersion: resolveShellVersion({
       packaged: app.isPackaged,
       packagedVersion: app.getVersion(),
-      packageJsonPath: join(__dirname, '..', 'package.json'),
+      packageJsonPath: join(shellResources, '..', 'package.json'),
     }),
     log,
     ...(Number.isFinite(updateDelayMs) && updateDelayMs >= 0 ? { delayMs: updateDelayMs } : {}),
@@ -342,7 +360,18 @@ async function bootstrap() {
 }
 
 async function stopHost(): Promise<number | null> {
+  followedHost?.abort();
   if (!host) return null;
+  if (supervisedDevelopment && localSession) {
+    const developmentSession = localSession;
+    localSession = undefined;
+    try {
+      await revokeHostSession({ origin: host.url, session: developmentSession, jar: session.defaultSession.cookies });
+      log.write('shell.dev.session.revoked', {});
+    } catch (error) {
+      log.write('shell.dev.session.revokeFailed', { message: error instanceof Error ? error.message : String(error) });
+    }
+  }
   const exit = await host.stop();
   log.write('host.stopped', { code: exit.code, signal: exit.signal });
   return exit.code;
@@ -368,55 +397,93 @@ async function sessionOf(entry: HostEntry): Promise<HostSession | undefined> {
  * the window is in the background. The subscription is one of this identity's connections; a
  * revoked session ends it. */
 async function followHost(entry: HostEntry): Promise<void> {
-  probe?.stop();
-  events?.stop();
-  probe = undefined;
-  events = undefined;
+  followedHost?.abort();
+  const lifetime = new AbortController();
+  followedHost = lifetime;
+  const { signal } = lifetime;
   const held = await sessionOf(entry);
+  if (signal.aborted) return;
   if (!held) {
     log.write('shell.host.session', { origin: entry.origin, state: 'absent' });
     return;
   }
-  const origin = entry.origin;
-  const cookie = `${held.name}=${held.value}`;
-  probe = createRunStatusProbe({
-    source: { origin, cookie },
+  const source = { origin: entry.origin, cookie: `${held.name}=${held.value}` };
+  const probe = createRunStatusProbe({
+    source,
     log,
-    onChange: status => tray?.update({ running: status.running, total: status.total }),
+    onChange: status => {
+      if (!signal.aborted) tray?.update({ running: status.running, total: status.total });
+    },
   });
-  await probe.refresh();
-  probe.start();
+  const unreadBadge = process.platform === 'darwin'
+    ? createUnreadBadge({ source, log, setCount: count => app.dock?.setBadge(count > 0 ? String(count) : '') })
+    : undefined;
   const decider = createNotificationDecider();
+  const activeNotices = new Set<Notification>();
+  const closeNotice = (notice: Notification) => {
+    try { notice.close?.(); } catch (error) {
+      log.write('notification.closeFailed', { message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      activeNotices.delete(notice);
+    }
+  };
   const notifier = createDesktopNotifier({
     log,
-    isFocused: () => Boolean(window && !window.isDestroyed() && window.isFocused()),
-    describe: sessionId => findSession({ origin, cookie }, sessionId),
+    isFocused: () => signal.aborted || Boolean(window && !window.isDestroyed() && window.isFocused()),
+    describe: sessionId => findSession(source, sessionId),
     openSession: address => {
-      if (!window || window.isDestroyed()) return;
+      if (signal.aborted || !window || window.isDestroyed()) return;
       window.show();
       window.focus();
       // The address is the workbench's own; a load that fails costs the notice its jump.
-      void window.loadURL(sessionAddress(origin, address)).catch(() => {});
+      void window.loadURL(sessionAddress(source.origin, address)).catch(() => {});
     },
     showNotice: (title, body) => {
       const notice = new Notification({ title, body, ...(process.platform === 'linux' ? { icon: appIcon } : {}) });
-      // Electron does not display a notification until it is shown: constructing one is not
-      // enough, the user would never see it.
-      notice.show();
-      return { onClick: handler => { notice.on('click', handler); } };
+      // Retain the native notification while its click can still reach this Host.
+      if (activeNotices.size >= 64) {
+        const oldest = activeNotices.values().next().value;
+        if (oldest) closeNotice(oldest);
+      }
+      activeNotices.add(notice);
+      const release = () => { activeNotices.delete(notice); };
+      // On Windows a timed-out toast can still be clicked from Action Center.
+      if (process.platform !== 'win32') notice.once('close', release);
+      notice.once('failed', release);
+      try { notice.show(); } catch (error) {
+        closeNotice(notice);
+        throw error;
+      }
+      return { onClick: handler => {
+        notice.once('click', () => {
+          if (activeNotices.delete(notice)) handler();
+        });
+      } };
     },
   });
-  events = createEventStreamClient({
-    origin,
-    cookie,
+  const events = createEventStreamClient({
+    ...source,
     snapshot: 'sessions.overview',
     log,
     onEvent: event => {
+      if (event.type === 'workbench.unreadChanged' || event.type === 'workbench.unreadBatchChanged') unreadBadge?.refresh();
       const request = decider.consider(event);
       if (request) notifier.announce(request);
     },
-    onAccess: state => log.write('shell.access.revoked', { state }),
+    onSubscribed: () => unreadBadge?.refresh(),
+    onAccess: state => {
+      log.write('shell.access.revoked', { state });
+      lifetime.abort();
+    },
   });
+  signal.addEventListener('abort', () => {
+    probe.stop();
+    events.stop();
+    unreadBadge?.stop();
+    for (const notice of activeNotices) closeNotice(notice);
+  }, { once: true });
+  void probe.refresh();
+  probe.start();
   events.start();
 }
 
@@ -487,7 +554,7 @@ async function selectHost(origin: string): Promise<void> {
   // The shell follows the new Host before the window travels there: a Host that does not answer
   // still leaves the shell in one piece.
   await followHost(entry);
-  if (window && !window.isDestroyed()) await window.loadURL(entry.origin);
+  if (selected === entry && window && !window.isDestroyed()) await window.loadURL(entry.origin);
 }
 
 /** A command the shell could not carry out: the log keeps the record, the screen says it. */

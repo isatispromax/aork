@@ -254,6 +254,7 @@ test('a pending Interaction is announced, an answered one is not', () => {
   const permission = permissionPayload('pending');
   expect(notificationFor(event('interactions.changed', permission.id, permission))).toMatchObject({
     kind: 'interaction', sessionId, title: '待处理交互', detail: '允许执行 ls 吗',
+    target: { key: 'interaction', id: permission.id },
   });
   const answered = permissionPayload('responded');
   expect(notificationFor(event('interactions.changed', answered.id, answered))).toBeUndefined();
@@ -263,6 +264,7 @@ test('a structured question is announced like a permission request', () => {
   const question = questionPayload('pending');
   expect(notificationFor(event('interactions.inputChanged', question.id, question))).toMatchObject({
     kind: 'interaction', sessionId, title: '待处理交互', detail: '选择要发布的分支',
+    target: { key: 'input', id: question.id },
   });
   const expired = questionPayload('expired');
   expect(notificationFor(event('interactions.inputChanged', expired.id, expired))).toBeUndefined();
@@ -274,9 +276,11 @@ test('a Turn is announced when it ends, never while it goes', () => {
     expect(notificationFor(event('sessions.turnChanged', turn.id, turn))).toBeUndefined();
   }
   const completed = turnPayload('completed');
-  expect(notificationFor(event('sessions.turnChanged', completed.id, completed))).toMatchObject({
+  const toolOnly = notificationFor(event('sessions.turnChanged', completed.id, completed));
+  expect(toolOnly).toMatchObject({
     kind: 'turn', sessionId, title: '执行轮次结束', detail: '已完成',
   });
+  expect(toolOnly?.target).toBeUndefined();
   const failed = turnPayload('failed');
   expect(notificationFor(event('sessions.turnChanged', failed.id, failed))).toMatchObject({ kind: 'turn', detail: '失败' });
   const cancelled = turnPayload('cancelled');
@@ -329,13 +333,13 @@ test('a notice opens the Session at its own workbench address', () => {
 /** The shell's own notices, with the platform's notice and the window standing in. */
 function notifierFixture(focused: boolean) {
   const notices: Array<{ title: string; body: string; click?: () => void }> = [];
-  const opened: Array<{ sessionId: string; workspaceId?: string }> = [];
+  const opened: string[] = [];
   const records: Array<{ event: string; fields: Record<string, unknown> }> = [];
   const notifier = createDesktopNotifier({
     log: { file: 'shell.log', write: (event, fields = {}) => { records.push({ event, fields }); } },
     isFocused: () => focused,
     describe: async sessionId => ({ sessionId, workspaceId: 'workspace-1', name: '研究对话' }),
-    openSession: address => { opened.push({ sessionId: address.sessionId, ...(address.workspaceId ? { workspaceId: address.workspaceId } : {}) }); },
+    openSession: address => { opened.push(sessionAddress('http://127.0.0.1:6693', address)); },
     showNotice: (title, body) => {
       const notice: { title: string; body: string; click?: () => void } = { title, body };
       notices.push(notice);
@@ -363,7 +367,22 @@ test('clicking a notice opens the Session it belongs to', async () => {
   fixture.notifier.announce({ kind: 'run', sessionId: 'session-1', title: '运行实例已结束', detail: '', key: 'run:1:stopped' });
   await vi.waitFor(() => { expect(fixture.notices).toHaveLength(1); });
   fixture.notices[0]?.click?.();
-  expect(fixture.opened).toEqual([{ sessionId: 'session-1', workspaceId: 'workspace-1' }]);
+  expect(fixture.opened).toEqual(['http://127.0.0.1:6693/#workspace=workspace-1&session=session-1']);
+});
+
+test('clicking a completed reply notice opens the exact reply in the workbench', async () => {
+  const turn = turnPayload('completed');
+  const activityId = uuid();
+  const decider = createNotificationDecider();
+  const request = decider.consider(event('sessions.replyCompleted', turn.id, { sessionId, turnId: turn.id, activityId }))!;
+  expect(decider.consider(event('sessions.turnChanged', turn.id, turn))).toBeUndefined();
+  const fixture = notifierFixture(false);
+  fixture.notifier.announce(request);
+  await vi.waitFor(() => { expect(fixture.notices).toHaveLength(1); });
+  fixture.notices[0]?.click?.();
+  expect(fixture.opened).toEqual([
+    `http://127.0.0.1:6693/#workspace=workspace-1&session=${sessionId}&reply=${activityId}`,
+  ]);
 });
 
 // ===== 深链接 aork://（工单 05）=====

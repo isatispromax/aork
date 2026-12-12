@@ -43,6 +43,7 @@ export function createWorkbenchWindow(options: WorkbenchWindowOptions): BrowserW
     title: 'Aork',
     icon: options.icon,
     show: false,
+    autoHideMenuBar: true,
     frame: chrome.frame,
     ...(chrome.titleBarStyle ? { titleBarStyle: chrome.titleBarStyle } : {}),
     ...(chrome.trafficLightPosition ? { trafficLightPosition: chrome.trafficLightPosition } : {}),
@@ -57,19 +58,34 @@ export function createWorkbenchWindow(options: WorkbenchWindowOptions): BrowserW
     },
   });
 
-  // The zoom belongs to the Host's origin: it is applied once the workbench has loaded, or the
-  // workbench would come back at the default zoom. The overlaid window controls take their
-  // headroom the same way: the workbench's stylesheet declares the inset variable, and the
-  // shell names it on every load, where its chrome actually overlays the content.
-  const insetCss = chrome.contentInsetTop === undefined
-    ? undefined
-    : `:root { --aork-window-inset-top: ${chrome.contentInsetTop}px; }`;
+  // The window controls keep their native size at any page zoom. Comparing CSS viewport width
+  // with the native content width lets CSS scale the inset as the page zooms.
+  let insetWidth: number | undefined;
+  let insetStyle = Promise.resolve<string | undefined>(undefined);
+  const applyContentInset = () => {
+    const inset = chrome.contentInsetTop;
+    if (inset === undefined || window.isDestroyed()) return;
+    const width = window.getContentBounds().width;
+    if (width <= 0 || width === insetWidth) return;
+    insetWidth = width;
+    insetStyle = insetStyle.then(async previous => {
+      if (window.isDestroyed() || width !== insetWidth) return previous;
+      const css = `:root { --aork-window-inset-top: calc(${inset}px * (100vw / ${width}px)); }`;
+      const key = await window.webContents.insertCSS(css).catch(() => undefined);
+      if (!key) return previous;
+      if (previous && !window.isDestroyed()) await window.webContents.removeInsertedCSS(previous).catch(() => {});
+      return key;
+    });
+  };
+  // The zoom belongs to the Host's origin, so restore it along with the inset on each load.
   const applyPageChrome = () => {
     if (window.isDestroyed()) return;
     window.webContents.setZoomFactor(options.zoomFactor);
-    if (insetCss) void window.webContents.insertCSS(insetCss).catch(() => { /* the next load reapplies it */ });
+    insetWidth = undefined;
+    applyContentInset();
   };
   window.webContents.on('did-finish-load', applyPageChrome);
+  window.on('resize', applyContentInset);
 
   let pending: ReturnType<typeof setTimeout> | undefined;
   const persist = () => {

@@ -117,6 +117,7 @@ export function createHostSwitcher(options: {
         title: 'Aork 宿主',
         icon: options.icon,
         show: false,
+        autoHideMenuBar: true,
         resizable: true,
         backgroundColor: options.background,
         webPreferences: {

@@ -59,6 +59,11 @@ for await (const line of lines) {
   let result;
   if (request.method === 'initialize') result = { protocolVersion: 1, agentCapabilities: { loadSession: false }, agentInfo: { name: 'controlled-acp', version: '1.2.3' }, authMethods: [] };
   else if (request.method === 'session/new') result = { sessionId: 'native-controlled' };
+  else if (request.method === 'session/prompt') {
+    const update = { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Here is the research summary.' } };
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'native-controlled', update } }) + '\\n');
+    result = { stopReason: 'end_turn' };
+  }
   else { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'unsupported' } }) + '\\n'); continue; }
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
 }
@@ -146,10 +151,9 @@ test('a window the user is looking at asks for no notification', async () => {
     const { hostUrl, cookie } = await hostSession(shell, dataDir);
     await expect.poll(() => shellLog(dataDir).some(record => record.event === 'shell.events.subscribed'), { timeout: 30_000 }).toBe(true);
 
-    // The user is looking at the window.
-    await focusWindow(shell);
-
     const { command, session, runId } = await runInFlight(shell, hostUrl, cookie, workspaceDirectory);
+    // Put the window in front immediately before the Run ends.
+    await focusWindow(shell);
     await command('sessions.endRun', { runId });
 
     // The Run ends while the user watches: the fact is published and nothing interrupts them.
@@ -165,7 +169,7 @@ test('a window the user is looking at asks for no notification', async () => {
   }
 });
 
-test('clicking a notice opens the Session it belongs to, at the address the workbench shows', async () => {
+test('clicking a notice opens the exact completed reply and clears the Dock badge on macOS', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'aork-desktop-'));
   const workspaceDirectory = await mkdtemp(join(tmpdir(), 'aork-workspace-'));
   const shell = await startShell(dataDir);
@@ -175,26 +179,27 @@ test('clicking a notice opens the Session it belongs to, at the address the work
     const { hostUrl, cookie } = await hostSession(shell, dataDir);
     await expect.poll(() => shellLog(dataDir).some(record => record.event === 'shell.events.subscribed'), { timeout: 30_000 }).toBe(true);
 
-    // The platform's notice is watched from the outside: Electron does not display a
-    // notification until it is shown, so the notices that were shown are the ones the user
-    // could have seen. The product is not changed for this — the test only watches.
+    // Stand in for OS delivery so the test can click the notice regardless of system permissions.
     await shell.evaluate(({ Notification }) => {
       const store = globalThis as unknown as { notices?: unknown[] };
       store.notices = [];
-      const original = Notification.prototype.show;
       Notification.prototype.show = function show(this: unknown) {
         (store.notices as unknown[]).push(this);
-        return original.apply(this);
       };
     });
 
-    // The user is not looking at the window, so a Run that ends does ask for a notice.
+    // The user is away while the Agent completes its reply.
     await blurWindow(shell);
-    const { command, session, runId } = await runInFlight(shell, hostUrl, cookie, workspaceDirectory);
-    await command('sessions.endRun', { runId });
-    await expect.poll(() => shellLog(dataDir).filter(record => record.event === 'notification.requested').length, { timeout: 30_000 }).toBeGreaterThan(0);
-    // The notice was shown, not merely asked for.
+    const { command, session } = await runInFlight(shell, hostUrl, cookie, workspaceDirectory);
+    await expect.poll(async () => (await publishedEvents(hostUrl, cookie)).some(event =>
+      event.type === 'sessions.runChanged' && event.payload.state === 'ready' && event.payload.sessionId === session.id,
+    ), { timeout: 30_000 }).toBe(true);
+    const { result: turn } = await command('sessions.sendText', { sessionId: session.id, text: 'Summarize the research' });
+    await expect.poll(() => shellLog(dataDir).some(record => record.event === 'notification.requested' && record.kind === 'turn'), { timeout: 30_000 }).toBe(true);
     await expect.poll(() => shell.evaluate(() => (globalThis as unknown as { notices?: unknown[] }).notices?.length ?? 0), { timeout: 30_000 }).toBeGreaterThan(0);
+    if (process.platform === 'darwin') {
+      await expect.poll(() => shell.evaluate(({ app }) => app.dock?.getBadge())).toBe('1');
+    }
 
     // The user clicks the notice. The click runs the shell's own handler — the same one the
     // platform's notice triggers — so the address comes from the shell, not from this test.
@@ -207,9 +212,12 @@ test('clicking a notice opens the Session it belongs to, at the address the work
     });
     expect(clicked).toBe(true);
 
-    // The window is at the workbench's own address of that Session, and shows it.
     await expect.poll(() => page.url(), { timeout: 30_000 }).toContain(`session=${session.id}`);
-    await expect(page.getByRole('heading', { name: 'Research conversation' })).toBeVisible();
+    await expect.poll(() => page.url()).toContain(`reply=${turn.id}`);
+    await expect(page.getByRole('article', { name: '选中的完成回复', exact: true })).toContainText('Here is the research summary.');
+    if (process.platform === 'darwin') {
+      await expect.poll(() => shell.evaluate(({ app }) => app.dock?.getBadge())).toBe('');
+    }
   } finally {
     await quitShell(shell);
     await shell.close().catch(() => {});
