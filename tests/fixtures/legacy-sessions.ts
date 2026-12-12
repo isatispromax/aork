@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { cp, mkdir, readFile, writeFile, realpath } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, writeFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { build } from 'esbuild';
 import { SHARED_CLIENT_IMPORTS } from '@aork/sdk/shared';
@@ -23,6 +23,9 @@ export async function legacySessions(options: Parameters<NonNullable<Parameters<
     const current = join(options.distributionDir, 'plugins/sessions/0.1.0');
     const backup = join(options.directory, 'current-session-package');
     await cp(current, backup, { recursive: true });
+    // The accepted package declared no third-party assets: the current one ships the zcode
+    // licence and notice, and a package may only carry the files its own manifest declares.
+    await rm(join(current, 'third-party'), { recursive: true, force: true });
     const legacy = join(options.directory, 'accepted-session-source');
     await mkdir(legacy);
     const archive = join(options.directory, 'accepted-sessions.tar');

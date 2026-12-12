@@ -195,7 +195,9 @@ test('a continued Run receives a new actual MCP grant, denies replay-time execut
         // History the Agent replayed while the native session loaded is its own context, not live work.
         const timeline = await (await fetch(`${f.host.url}/api/resources/sessions.timeline?sessionId=${session.id}`, { headers: { Cookie: f.cookie } })).text();
         expect(timeline).not.toContain('Saved MCP answer');
-        expect((await (await f.query()).json()).sessions[0].dispatchPaused).toBe(true);
+        // The Run continued the Session's native session, so the queued inputs keep the context
+        // they were written for and the reader is not asked to confirm a new one.
+        expect((await (await f.query()).json()).sessions[0].dispatchPaused).toBe(false);
         await f.command('sessions.continueQueue', { sessionId: session.id, runId: next.runId });
         expect((await callMcp(f, session.id, 'Write workspace text', { path: 'native-after.txt', text: 'fresh grant after ordered ready' })).calls[0].state).toBe('succeeded');
         const display = JSON.stringify(await (await f.query()).json());

@@ -173,7 +173,7 @@ test('offline enable adds the bundled Agent proxy to an existing instance and ke
   expect(after.plugins).toContainEqual(expect.objectContaining({
     id: 'agent-proxy',
     manifest: expect.objectContaining({ ui: expect.objectContaining({
-      extensions: expect.arrayContaining([expect.objectContaining({ target: 'aork.agent.settings.sections@1' })]),
+      extensions: expect.arrayContaining([expect.objectContaining({ target: 'aork.settings.sections@1' })]),
     }) }),
   }));
   const overview = await get('/api/queries/agentProxy.overview');

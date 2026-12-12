@@ -38,7 +38,7 @@ test('validated public configuration commands apply once to the current Run and 
 test('what a type last negotiated is kept by the Sessions owner per type, follows its configuration and reads back after a Host restart',async()=>{
  const {f,run}=await open();
  const read=async()=>((await(await f.query('sessions.agentOptions')).json()).options) as Array<{providerId:string;adapterVersion:string;negotiated:{revision:number;configOptions:Array<{id:string;currentValue:string}>}}>;
- expect(await read()).toEqual([{providerId:'session.test',adapterVersion:'1.2.3',negotiated:run.negotiated}]);
+ expect(await read()).toEqual([{providerId:'session.test',adapterVersion:'1.2.3',negotiated:run.negotiated,modelReasoning:[{modelId:'research-small',profileId:expect.any(String),profileRevision:1,thought:null}]}]);
  expect((await f.command('sessions.configureRun',{runId:run.runId,generation:run.generation,expectedRevision:1,change:{kind:'option',configId:'engine',value:'research-large'}})).status).toBe(200);
  const updated=await waitFor(read,v=>v[0]?.negotiated.revision===2);expect(updated[0]?.negotiated.configOptions).toEqual(expect.arrayContaining([expect.objectContaining({id:'engine',currentValue:'research-large'})]));
  await f.restart();expect(await read()).toEqual(updated);
