@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+runner="$(dirname "$0")/scripts/with-node.sh"
+case "${1:-}" in
+  desktop) shift; exec sh "$runner" apps/desktop/scripts/package.mjs "$@" ;;
+  web) shift ;;
+  --help|-h) printf '用法：./build [web|desktop] [--force]\n'; exit 0 ;;
+  ''|-*) ;;
+  *) printf '构建目标只能是 web 或 desktop。\n' >&2; exit 1 ;;
+esac
+exec sh "$runner" scripts/build.mjs --if-needed "$@"

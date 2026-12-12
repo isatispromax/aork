@@ -8,7 +8,9 @@
     "node": "24.22.3"
   },
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/build.mjs --if-needed",
+    "build:desktop": "node apps/desktop/scripts/package.mjs",
+    "cc-switch:prepare": "node plugins/cc-switch/scripts/prepare.mjs",
     "plugin:build": "node scripts/plugin-build.mjs",
     "typecheck": "tsc --noEmit",
     "typecheck:fast": "tsc --noEmit --incremental --tsBuildInfoFile .aork/tsconfig.tsbuildinfo",
@@ -21,6 +23,7 @@
     "test:artifact": "node scripts/desktop-tests.mjs --artifact",
     "start": "node dist/server/main.mjs",
     "dev": "node scripts/dev.mjs",
+    "dev:desktop": "node scripts/dev.mjs desktop",
     "aork": "node dist/server/main.mjs",
     "check:boundaries": "node scripts/check-boundaries.mjs"
   },

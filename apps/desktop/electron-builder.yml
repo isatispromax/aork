@@ -10,12 +10,15 @@ productName: Aork
 directories:
   output: release
 
-# The application's own code: the bundled main process, its source map and the manifest. The one
-# runtime dependency it has is collected with them.
+# Read the shell bundle from this package run's staging tree. Keep its entry path in the
+# application and collect runtime dependencies from the desktop project.
 files:
-  - dist/main.js
-  - dist/main.js.map
   - package.json
+  - from: ${env.AORK_PACKAGE_SHELL}
+    to: dist
+    filter:
+      - main.js
+      - main.js.map
 
 # The runtime, the Host distribution, the native modules and the tray mark sit beside the
 # application, not inside it: the Host runs the first three as ordinary files, and the runtime

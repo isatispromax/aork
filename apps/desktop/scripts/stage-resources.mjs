@@ -62,52 +62,41 @@ function packageNameOf(root) {
  * never loaded, so they are not carried either. */
 function loadedNativeModules() {
   const require = createRequire(join(repositoryRoot, 'package.json'));
-  const before = new Set(Object.keys(require.cache));
   // The storage driver loads its addon when a database is opened, not when it is required.
   new (require('better-sqlite3'))(':memory:').close();
   require('fs-ext');
   const packages = new Map();
-  for (const file of Object.keys(require.cache)) {
-    if (before.has(file)) continue;
-    const root = packageRootOf(file);
-    if (!root) continue;
-    const name = packageNameOf(root);
-    if (!packages.has(name)) packages.set(name, root);
+  const visited = new Set();
+  function collect(module) {
+    if (!module || visited.has(module.filename)) return;
+    visited.add(module.filename);
+    const root = packageRootOf(module.filename);
+    if (root) packages.set(packageNameOf(root), root);
+    for (const child of module.children) collect(child);
   }
+  // Follow the loaded module graph so a module already in cache (for example fs-ext for the
+  // package lock) contributes its whole runtime closure too.
+  for (const name of NATIVE_MODULES) collect(require.cache[require.resolve(name)]);
   for (const name of NATIVE_MODULES) {
     if (!packages.has(name)) throw new Error(`The native module ${name} was not loaded; the package would be missing it.`);
   }
   return packages;
 }
 
-/** The distribution the Local Host serves: the repository's own build. The package never builds
- * it — the Host's build fingerprint belongs to the Host and its consumers. */
-async function stageDistribution(destination) {
-  const distribution = resolve(repositoryRoot, 'dist');
-  if (!existsSync(join(distribution, 'server', 'main.mjs'))) {
-    throw new Error(`The Host distribution is missing at ${distribution}. Build it with pnpm build first.`);
-  }
-  await rm(destination, { recursive: true, force: true });
-  await mkdir(dirname(destination), { recursive: true });
-  await cp(distribution, destination, { recursive: true, dereference: true });
+/** Use the Host builder to validate or rebuild dist, then snapshot it while it holds its build lock. */
+async function stageDistribution(destination, force) {
+  await run(process.execPath, [
+    join(repositoryRoot, 'scripts', 'build.mjs'),
+    '--if-needed',
+    `--snapshot=${destination}`,
+    ...(force ? ['--force'] : []),
+  ], { cwd: repositoryRoot });
+  const fingerprint = JSON.parse(await readFile(join(destination, '.build-fingerprint'), 'utf8'));
+  return fingerprint.input;
 }
 
-/** Stages everything a package for one target carries, and returns what it carries.
- * The destination is the resources directory of the package: the place the shell resolves the
- * runtime, the Host distribution and its own resources from. */
-export async function stageResources(options) {
-  const { platform, architecture, destination } = options;
-  const resources = destination;
-  // The native modules are compiled for the machine that built them, and they are the Host's
-  // only compiled parts. A package that carries the wrong ones cannot start its Local Host: it
-  // fails at the first load, on the user's machine, with an error that says nothing about the
-  // package. The build therefore refuses instead of shipping such an application. There is no
-  // prebuilt fs-ext for every platform and it cannot be cross-compiled, so a package for a
-  // platform other than this machine's has to be produced on that platform.
-  //
-  // The refusal comes first, before anything is staged: the answer cannot change later, and
-  // staging the target's runtime first would download tens of megabytes for a package that is
-  // never going to be built.
+/** The native modules must match the target. Reject the wrong target before staging anything. */
+export function assertPackageTarget(platform, architecture) {
   if (process.platform !== platform || process.arch !== architecture) {
     throw new Error(
       `The native modules are built for ${process.platform}-${process.arch}, and a package for `
@@ -115,6 +104,15 @@ export async function stageResources(options) {
       + `${platform}-${architecture} machine.`,
     );
   }
+}
+
+/** Stages everything a package for one target carries, and returns what it carries.
+ * The destination is the resources directory of the package: the place the shell resolves the
+ * runtime, the Host distribution and its own resources from. */
+export async function stageResources(options) {
+  const { platform, architecture, destination, force } = options;
+  const resources = destination;
+  assertPackageTarget(platform, architecture);
   // The staging starts empty: a package carries exactly what this build put there.
   await rm(resources, { recursive: true, force: true });
   await mkdir(resources, { recursive: true });
@@ -134,7 +132,7 @@ export async function stageResources(options) {
   if (!runtime) throw new Error(`The staged runtime at ${resources} has no record.`);
 
   // The Host distribution and the native modules it needs.
-  await stageDistribution(join(resources, 'aork'));
+  const fingerprint = await stageDistribution(join(resources, 'aork'), force);
   const nativeModules = join(resources, 'aork', 'node_modules');
   await mkdir(nativeModules, { recursive: true });
   const closure = loadedNativeModules();
@@ -172,6 +170,7 @@ export async function stageResources(options) {
     distribution: {
       directory: 'aork',
       entry: 'aork/server/main.mjs',
+      fingerprint,
     },
     nativeModules: {
       directory: 'aork/node_modules',

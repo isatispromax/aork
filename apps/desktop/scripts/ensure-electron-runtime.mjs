@@ -16,7 +16,7 @@ const version = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8
 const installed = existsSync(join(packageRoot, 'dist', 'version'))
   && readFileSync(join(packageRoot, 'dist', 'version'), 'utf8').replace(/^v/, '') === version;
 if (installed) {
-  console.log(`Electron ${version} is already installed.`);
+  console.log(`Aork 桌面运行时已就绪（${version}）。`);
   process.exit(0);
 }
 
@@ -27,10 +27,10 @@ const child = spawn(process.execPath, [join(packageRoot, 'install.js')], {
   stdio: 'inherit',
 });
 child.once('error', error => {
-  console.error(`The Electron installer could not start: ${error.message}`);
+  console.error(`无法启动桌面运行时安装程序：${error.message}`);
   process.exitCode = 1;
 });
 child.once('exit', code => {
-  if (code === 0) console.log(`Electron ${version} is installed.`);
+  if (code === 0) console.log(`Aork 桌面运行时已就绪（${version}）。`);
   process.exitCode = code ?? 1;
 });
