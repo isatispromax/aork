@@ -2,7 +2,7 @@
 
 # Aork
 
-Aork 是由插件组成的个人远程 AI 工作台。当前本地实现覆盖工单 02–15：真实 Host、独立插件、公开 UI 装配、dsh 风格的 Token 访问控制、持久化工作区（顶层组织单位，绑定服务器目录）、文件浏览编辑、Agent Profile 与加密手动凭据、Session 历史（归档界面入口已移除，后端命令保留休眠）。现已通过实际外部 ACP 测试进程完成 Run 的原子受理、初始化、原生会话创建、持久工作区占用和确认结束。已接通文本 Turn、持久化流式回答、工具报告、持久队列、一致快照与断线重连、权限请求单次响应及真实取消。权限响应完成本地写入只显示“已发送响应”，不表示 Agent 已应用批准。默认发行组合现带 `providers-acp` 插件：Claude Code、Codex、Gemini CLI、Antigravity、CodeBuddy、GitHub Copilot CLI、DeepSeek Harness、Grok Build、Hermes Agent、Kimi Code、MiniMax Code、Oh My Pi、OpenCode、Qoder CLI 与自定义 ACP 命令共 15 种 Agent 类型在服务器上被发现，「设置 → Agent 配置 → 应用管理」在执行宿主上检查版本，并为支持的安装来源提供安装、升级与卸载。已有发行组合可以在「设置 → 插件」启用 `agent-applications`。Git 功能尚未实现；默认组合启动不代表完整产品已完成。
+Aork 是由插件组成的个人远程 AI 工作台。当前本地实现覆盖工单 02–15：真实 Host、独立插件、公开 UI 装配、dsh 风格的 Token 访问控制、持久化工作区（顶层组织单位，绑定服务器目录）、文件浏览编辑、Agent Profile 与加密手动凭据、Session 历史（可归档，并按闲置天数自动归档）。现已通过实际外部 ACP 测试进程完成 Run 的原子受理、初始化、原生会话创建、持久工作区占用和确认结束。已接通文本 Turn、持久化流式回答、工具报告、持久队列、一致快照与断线重连、权限请求单次响应及真实取消。权限响应完成本地写入只显示“已发送响应”，不表示 Agent 已应用批准。默认发行组合现带 `providers-acp` 插件：Claude Code、Codex、Gemini CLI、Antigravity、CodeBuddy、GitHub Copilot CLI、DeepSeek Harness、Grok Build、Hermes Agent、Kimi Code、MiniMax Code、Oh My Pi、OpenCode、Qoder CLI 与自定义 ACP 命令共 15 种 Agent 类型在服务器上被发现，「设置 → Agent 配置 → 应用管理」在执行宿主上检查版本，并为支持的安装来源提供安装、升级与卸载。已有发行组合可以在「设置 → 插件」启用 `agent-applications`。Git 功能尚未实现；默认组合启动不代表完整产品已完成。
 
 ## 本机运行
 
@@ -10,15 +10,21 @@ Aork 是由插件组成的个人远程 AI 工作台。当前本地实现覆盖�
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm build
-pnpm start --data-dir .aork/personal --port 6688 --insecure-loopback
-# 开发模式：监听源码，变更后自动重建 dist 并重启 Host（参数同 start）
-pnpm dev --data-dir .aork/personal --port 6688 --insecure-loopback
+./dev                  # 启动 Web 开发，修改源码后自动重建并刷新页面
+./dev desktop          # 启动桌面开发，修改源码后自动重建并重启桌面
+./build                # 检查或构建 dist/
+./build desktop        # 构建并验证 Host 输入，打包到 apps/desktop/release/
 ```
+
+在 macOS 和 Linux 上，两个脚本会查找本机已安装的指定 Node 版本。也可以用 `AORK_NODE` 指定执行文件。在正确的 Node 环境中，等价命令是 `pnpm dev`、`pnpm dev:desktop`、`pnpm build` 和 `pnpm build:desktop`。需要完整重建时加 `--force`。
+
+Web 开发默认用 `.aork/personal`，桌面开发默认用 `~/.aork/desktop`。可用 `--data-dir` 指定其他数据目录。每次启动会输出本次的构建指纹，一个成功生成的快照对应一个运行实例。构建期间仍可使用上一次成功构建，构建成功后才重启。Web 终端的访问链接打开后，同一标签页会在后续重启时自动刷新。桌面开发会打开本机 Host，已有同数据目录的桌面进程时，请从托盘退出旧进程一次再启动。[桌面开发与打包](docs/desktop/shell.md#启动)
+
+只运行已构建的发行目录时，使用 `pnpm start --data-dir .aork/personal --port 6688 --insecure-loopback`。
 
 本地启动输出中的 `accessUrl` 是当前 Host 的访问链接。打开它，浏览器以 303 跳转到干净的工作台地址并保存 HttpOnly 会话。没有授权的浏览器只看到由所选认证 UI 提供者渲染的访问提示页，应重新打开终端链接；页面没有账号、密码或 Token 输入表单。
 
-默认 Cookie 使用 Secure、HttpOnly、SameSite=Strict、Path=/。本机明文开发必须显式加 `--insecure-loopback`，只允许绑定 `127.0.0.1`／`::1`。启动配置会持久化；生产启动可显式加 `--no-insecure-loopback` 关闭开发模式，并通过 `--public-origin https://workbench.example` 固定 HTTPS 公共来源。Cookie 安全标志不依赖可伪造的转发请求头。本轮只在本机 macOS 验证，尚未部署或验收 Linux、HTTPS 代理与远程服务器。
+默认 Cookie 使用 Secure、HttpOnly、SameSite=Strict、Path=/。`./dev` 默认在回环地址使用 HTTP。直接用 `pnpm start` 启动本机 HTTP 时，需要加 `--insecure-loopback`，只允许绑定 `127.0.0.1`／`::1`。启动配置会持久化；生产启动可用 `--no-insecure-loopback` 关闭明文模式，并通过 `--public-origin https://workbench.example` 固定 HTTPS 公共来源。Cookie 安全标志不依赖可伪造的转发请求头。本轮只在本机 macOS 验证，尚未部署或验收 Linux、HTTPS 代理与远程服务器。
 
 数据目录保存 SQLite、绑定配置及精确 profile。首次启动读取 `profiles/personal-server.json`，之后使用数据库中的组合；显式 `--host`／`--port` 成功启动后会保存。一个数据实例只允许一个 Host 或维护命令取得 OS `flock`；进程暂停不会释放锁，崩溃后由 OS 回收。数据只支持本机文件系统，运行时不要删除或替换 `host.lock`。
 
@@ -50,7 +56,7 @@ Host 强制查询和命令授权，业务插件不能靠声明 `public` 绕过�
 
 授权后进入工作台。工作区是唯一的顶层组织单位，创建工作区登记服务器上一个已存在的绝对路径目录（要求服务器可读写），同一目录只登记一次，再次添加会回到已有工作区。目录通过应用内自绘的 macOS 风格目录选择器选取：窗口栏（红绿灯关闭即取消）、工具栏返回/前进与当前目录搜索过滤、收藏栏（主目录/桌面/文稿/下载）、「前往文件夹」路径输入（含 `~` 展开，⇧⌘G 聚焦）、默认隐藏 dotfiles 可切换；单击文件夹会向右展开下一列，左侧保留已浏览的层级。↑/↓ 移动选择，←/→ 在列之间移动，「选择」确认当前文件夹，Esc 取消。左栏工具栏的「添加工作区」直接打开该选择器，没有单独的新建表单：确认文件夹即完成登记，工作区以该文件夹命名（需要改名时用「重命名」），随后直接进入该工作区的新建会话；目录不符合要求（如服务器不可写）时错误留在选择器内，可改选其他目录。左栏是 dsh 形态的单一工作区浏览器：工作区行是分组头（文件夹图标，悬停换成折叠箭头，整行点击展开/折叠），会话嵌在各自工作区之下，登记已删除的会话归入末尾的「未分组」；行悬停出现 ···（重命名、删除工作区，右键是同一菜单）与新建会话按钮，停留片刻出示路径卡片（创建时间、复制路径）；视图菜单切换 按工作区 / 按工作区树 / 单列表 与 最近更新 / 手动排序（目录树按注册路径的祖先嵌套，折叠状态记忆）；拖拽行可排序（`workspace.reorder`，服务器持久），落到后代行时由最近的同级祖先接住。重命名要求名称唯一；删除工作区只解除登记，目录与会话历史保留，存在活跃运行时拒绝删除。工作区没有归档态，也没有中央工作区页面：未选中会话时中间就是新建会话界面，其工作区选择器同样可以「添加工作区…」。详细公开命令、回执、事件与持久化边界见[工作区说明](docs/workspace/workspaces.md)。
 
-**升级说明：本次 schema 变更不做数据迁移。** 升级到本版本必须先清空数据目录再重建（旧数据库会因迁移校验不一致拒绝启动）；此前的外部目录登记记录不会保留，需要保留的登记路径请自行备份，重建后通过目录选择器重新登记。本次同时移除了工作区的只读/可读写（access）字段与归档态（`status`、`workspace.archive`），旧记录不做兼容读取。
+**升级说明：本次 schema 变更不做数据迁移。** 升级到本版本必须先清空数据目录再重建（旧数据库会因迁移校验不一致拒绝启动）；此前的外部目录登记记录不会保留，需要保留的登记路径请自行备份，重建后通过目录选择器重新登记。本次同时移除了工作区的只读/可读写（access）字段与归档态（`status`、`workspace.archive`），旧记录不做兼容读取。会话插件的原生历史表不再使用，但它的建表语句留在迁移声明里不变，已有数据目录可以继续启动；其中残留的两个已退役界面选择（`aork.sessions.recovery@1`、`aork.sessions.native-history@1`）会报告为诊断，重新应用 profile 即可去掉。
 
 默认工作台是三栏：左栏容器（`aork.workbench.sidebar@1`）是 dsh 形态的单一工作区浏览器（`aork.workspace.navigation@1`）：工作区行是分组头，会话行由 sessions 插件经 `aork.sessions.rows@1` 提供并嵌在各自工作区之下（按工作区/按工作区树/单列表、最近更新/手动拖拽排序、置顶、重命名、复制会话 ID、交接、搜索与 +5 步进分页），工具栏带搜索、视图选项与添加工作区；中间是会话详情，未选中会话时是新建会话界面，右栏容器（`aork.workbench.inspector@1`）由默认停靠外壳（顶部 tab 条、引导页、分屏与浮动，布局按会话保留在浏览器本地）呈现，各插件经 `aork.workbench.inspector-tabs@1` 贡献面板类型，默认发行包带四种：文件、终端、浏览器与预览。终端在所选工作区的目录里运行你自己的登录 shell（目前只有 macOS；它是用户自己的 shell，不是受管写入者，不占用也不检查工作区占用）；浏览器在带沙箱的框架里浏览 HTTP(S) 页面，地址历史由面板自管并按会话保存在浏览器本地，保存的地址不会自动加载；预览把工作区文件按本来的样子显示——Markdown（消毒后渲染）、带高亮和行号的源码、图片、PDF，以及只在 `sandbox="allow-scripts"` 的隔离框架里渲染的 HTML，Office 与表格文件不预览。右栏的规则见[工作台导航](docs/workbench/navigation-and-reading.md)，终端见[终端面板](docs/workbench/terminal.md)。三个区域都能单独替换容器，并各有自己的扩展点；右栏开关与宽度偏好按区域而非文件命名，旧记录会被兼容读取。
 
@@ -58,11 +64,11 @@ Host 强制查询和命令授权，业务插件不能靠声明 `public` 绕过�
 
 ## Agent 配置与凭据
 
-发行包默认带 `providers-acp`，注册 Claude Code、Codex、Gemini CLI、11 种自带 ACP 模式的常用 Agent CLI 与自定义 ACP 命令，共 15 种 Agent 类型（清单见[Agent 配置说明](docs/agents-runtime/profiles-and-credentials.md)）。新建会话界面的输入卡片右侧是 **Agent 类型芯片**：选定一种类型后，它的默认 Profile 在首次使用时自动创建；芯片菜单里没装适配器的类型可当场安装，服务器账号未登录的类型标为「需要先登录」，其类型行（尚无已保存配置且默认认证为 `host-login` 时）或配置行直接给出登录命令（仅 `native-oauth` 或非本机登录默认的类型需先保存配置），「设置 → Agent」也给出；同一类型仍可在「设置 → Agent」保存多个 Profile。`agent-profiles` 管理 Provider 检测、Profile 校验、脱敏状态和使用独立主密钥加密的手动 API 凭据。主密钥、原生 OAuth 目录和公开接口见[Agent 配置说明](docs/agents-runtime/profiles-and-credentials.md)。
+发行包默认带 `providers-acp`，注册 Claude Code、Codex、Gemini CLI、11 种自带 ACP 模式的常用 Agent CLI 与自定义 ACP 命令，共 15 种 Agent 类型（清单见[Agent 配置说明](docs/agents-runtime/profiles-and-credentials.md)）。新建会话界面的输入卡片右侧是 **Agent 类型芯片**：选定一种类型后，它的默认 Profile 在首次使用时自动创建；菜单只列出已检测到的 Agent，缺少适配器时可前往「设置 → Agent 配置 → 应用」安装；服务器账号未登录的类型标为「需要先登录」，其类型行（尚无已保存配置且默认认证为 `host-login` 时）或配置行直接给出登录命令（仅 `native-oauth` 或非本机登录默认的类型需先保存配置），「设置 → Agent」也给出；同一类型仍可在「设置 → Agent」保存多个 Profile。`agent-profiles` 管理 Provider 检测、Profile 校验、脱敏状态和使用独立主密钥加密的手动 API 凭据。主密钥、原生 OAuth 目录和公开接口见[Agent 配置说明](docs/agents-runtime/profiles-and-credentials.md)。
 
 ## 会话与历史
 
-新建会话界面是一句按时段的问候、一个工作区芯片和一张输入卡片：工作区芯片仍是可搜索的选择器（可直接「添加工作区…」），未选工作区时输入卡片本身就是工作区选择器，输入卡片的「+」可附加工作区文件、产物版本与本次运行的工具。回车即发送——创建 Session、启动它的 Agent、就绪后套用所选的模式与模型，然后发出首条消息，等待启动期间可以停止；Session 的标题取自这条首条消息。已建成的 Session 可通过 URL、刷新和重启恢复同一身份。界面展示实际 Agent、工作目录和运行状态；目录缺失也不抹去记录，界面不再提供会话归档入口（后端命令保留休眠）。会话页是居中的阅读列：每轮是用户气泡、过程分组（思考行、计划行、子代理行、工具行；分组完成后折叠为「工作了 N 秒」，工具行展开为输入与输出卡）和助手 Markdown，输入卡片吸底，其上依次是接管输入框的审批卡（拒绝／仅允许／总是允许，Enter 允许、Esc 拒绝）与提问卡（跳过／发送回答）、待发队列与任务停靠条。会话行、创建、详情及输入、消息、工具状态均通过公开契约独立替换。启动回执仅表示受理；ready 仍持有目录写入权，确认进程组与登记任务停止后才释放。浏览器关闭不结束运行，重启后的不确定占用保持阻塞。公开接口和边界见[会话说明](docs/sessions/history.md)、[运行生命周期](docs/sessions/run-lifecycle.md)与[文本轮次及取消](docs/sessions/turns.md)。
+新建会话界面是一句按时段的问候、一个工作区芯片和一张输入卡片：工作区芯片仍是可搜索的选择器（可直接「添加工作区…」），未选工作区时输入卡片本身就是工作区选择器，输入卡片的「+」可附加工作区文件、产物版本与本次运行的工具。回车即发送——创建 Session、启动它的 Agent、就绪后套用所选的模式与模型，然后发出首条消息，等待启动期间可以停止；Session 的标题取自这条首条消息。已建成的 Session 可通过 URL、刷新和重启恢复同一身份。界面展示实际 Agent、工作目录和运行状态；目录缺失也不抹去记录。会话行菜单可以置顶、重命名和归档（运行未确认结束时不能归档）；已归档的会话从工作区浏览器移到「设置 → 会话」，顶部 ··· 菜单的「已归档会话…」直达，在那里可以恢复，或点标题打开只读视图。自动归档按「距最后一次活动」的天数判定（发送消息、收到回复、重命名都算活动），默认 7 天，同一处可选不自动归档、1／3／7／14／30 天或自定义 1–3650 天；置顶的会话、运行尚未结束的会话，以及还有排队输入的会话不会自动归档，恢复会话算作一次活动。会话页是居中的阅读列：每轮是用户气泡、过程分组（思考行、计划行、子代理行、工具行；分组完成后折叠为「工作了 N 秒」，工具行展开为输入与输出卡）和助手 Markdown，输入卡片吸底，其上依次是接管输入框的审批卡（拒绝／仅允许／总是允许，Enter 允许、Esc 拒绝）与提问卡（跳过／发送回答）、待发队列与任务停靠条。会话行、创建、详情及输入、消息、工具状态均通过公开契约独立替换。启动回执仅表示受理；ready 仍持有目录写入权，确认进程组与登记任务停止后才释放。浏览器关闭不结束运行，重启后的不确定占用保持阻塞。运行结束后再发送消息会自动启动新的 Run：Agent 支持加载时续接原生会话，否则新建上下文并随首条消息附上近期对话；没有单独的「恢复原生会话」命令。公开接口和边界见[会话说明](docs/sessions/history.md)、[运行生命周期](docs/sessions/run-lifecycle.md)、[原生续接](docs/sessions/native-resume.md)与[文本轮次及取消](docs/sessions/turns.md)。
 
 ## 本地维护
 
@@ -72,11 +78,14 @@ Host 强制查询和命令授权，业务插件不能靠声明 `public` 绕过�
 pnpm aork doctor --data-dir .aork/personal
 pnpm aork profile show --data-dir .aork/personal
 pnpm aork profile apply profiles/personal-server.json --data-dir .aork/personal
+pnpm aork plugin enable agent-proxy 0.1.0 --data-dir .aork/personal
 pnpm aork access rotate --data-dir .aork/personal
 pnpm aork access recover --data-dir .aork/personal
 ```
 
 `doctor` 静态校验清单、SDK、依赖／契约版本、配置、明确授权及 UI 主选择／回退，列出发行包与独立候选，不执行 server 插件。失败保留原 profile 与有效目录；上次被拒绝的候选也可在授权后的“设置 → 插件诊断”查看包名、原因和修复动作。诊断与 bootstrap 隐去私有配置值；配置源文件由维护者保管。`profile apply` 可修复配置、启停与 UI，也可显式首次选择已安装且无需 DDL 的精确候选；不安装或下载新归档。已选 ID 的版本历史永久保留，更换版本或缺失／冲突 schema 会拒绝并要求后续维护。“设置 → 插件管理”提供受保护的配置、启停、界面提供者及扩展排序／显隐。纯 UI 变化只要求刷新，不重启服务器服务。运行服务通过公共生命周期门禁持有明确 idle 的接单屏障，busy／unknown／权威失联均拒绝服务变更。工单 02 的旧 profile 需显式 apply 当前组合或执行 access recover，以纳入新增退出控件契约。
+
+在已初始化的实例里第一次启用需要建表的插件时，先停止 Host，再运行 `plugin enable <id> <version>`，然后正常启动。命令使用已安装的精确版本，将该插件的初始数据库结构和启用状态一并保存，沿用当前实例的配置和授权。已存在的数据库结构按原校验和验证。
 
 `access rotate` 轮换所选认证插件的签名密钥并撤销全部浏览器会话；稳定主体不变。`access rotate` 依据显式服务选择调用当前认证所有者。`access recover` 停用其他认证提供者，恢复当前发行组合默认认证服务绑定、认证 UI 及其回退。Host 只在持有同一实例锁时调用插件声明的独立 `maintenance` 入口，密钥／会话格式由认证插件所有；普通 server 激活已失败时仍可维护。坏掉的包本身需要本地修复，其他 profile 故障先用 doctor/profile apply 处理。维护不提供公网管理、密钥恢复或 Token 读取接口。重启后从新的本地输出取得访问链接。
 
@@ -132,4 +141,6 @@ SDK 保持 0.x，未承诺长期稳定兼容。已实现 Workspace 业务命令�
 右栏的停靠外壳、会话浏览器与设置层，新建会话与会话界面（问候、输入卡片、思考／计划／提问／子代理行、任务停靠条），以及终端、浏览器、文档预览三种面板，形态取自 deepseek-harness（dsh，MIT 许可，Copyright (c) 2026 DeepSeek）；任务列表、子代理行与时段问候取自 ZCode（Apache-2.0）；ACP 适配器发现、登录 shell 环境与认证重试取自 orca（MIT 许可，Copyright (c) 2026 Lovecast Inc.）与 t3code（MIT 许可）。逐段移植其实现的文件在源码里带有来源声明；其余部分按同一形态为 Aork 重写，不包含这些项目的运行时代码，也没有使用它们的插件框架。
 
 随插件包打入的第三方库都是纯 JavaScript：`@xterm/xterm` 与 `@xterm/addon-fit`（MIT，终端）、`marked`（MIT）与 `DOMPurify`（MPL-2.0 或 Apache-2.0，Markdown 渲染与消毒）、`highlight.js`（BSD-3-Clause，源码着色）。
+
+工作流阶段轨道改编自 ZCode（Copyright 2026 Z.AI Co., Ltd，Apache-2.0）。会话插件随包附带[许可](plugins/sessions/third-party/zcode/LICENSE)和[移植声明](plugins/sessions/third-party/zcode/NOTICE)。
 

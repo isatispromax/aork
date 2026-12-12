@@ -218,7 +218,7 @@ RuntimeOperation 带 `operationId、runId、generation`，必要时带 turn／in
 | Interaction | pending → responding → responded；或 expired/cancelled/delivery_unknown |
 | WorkspaceClaim | held / blocked / released，持有人为 Run |
 
-“停止任务”和“释放工作区”是两个明确操作：前者请求取消当前 Turn，Run 可以继续保持 ready；后者结束／休眠 Run，撤销工具令牌、清理受管任务并在确认后释放占用。不支持原生恢复的 Agent 不自动休眠；用户结束时明确提示下次需要新建原生会话。
+“停止任务”和“释放工作区”是两个明确操作：前者请求取消当前 Turn，Run 可以继续保持 ready；后者结束／休眠 Run，撤销工具令牌、清理受管任务并在确认后释放占用。任何 Agent 都不自动休眠；用户结束时明确提示下次启动是续接还是新建原生会话。
 
 占用冲突按真实目录身份及祖先／后代重叠判断，不能只对 Workspace ID 加锁。等待用户输入、取消中、后台任务未结束或进程身份不确定时保留占用；不能因为 TTL 或心跳过期就把目录交给另一 Agent。
 
@@ -226,7 +226,7 @@ RuntimeOperation 带 `operationId、runId、generation`，必要时带 turn／in
 
 Agent 不一定确认收到独立的 JSON-RPC 响应。`responded` 的实现含义仅为本地有效连接完成响应写入；界面显示“已发送响应”。后续确实收到运行进展或结果才表示继续执行；发送窗口断线则记录 delivery_unknown。
 
-## 9. 浏览器重连与原生恢复
+## 9. 浏览器重连与原生续接
 
 工作台不是靠重放所有历史事件才能启动的事件溯源系统：领域表是权威状态，durable events 用于通知、订阅恢复与可重复消费。
 
@@ -240,9 +240,11 @@ Agent 不一定确认收到独立的 JSON-RPC 响应。`responded` 的实现含�
 
 宿主重启后的顺序：取得单实例锁 → 暂停调度并将有未完成／排队输入的 Session 持久化设为 dispatchPaused → 核对旧进程身份并清理 → 标记旧 Turn 中断或交付不确定 → 使旧 Interaction 失效 → 确认后释放占用 → 开放查询与恢复。不能仅凭数据库中的 PID 杀进程。
 
-用户恢复时创建新的 Run，重新协商能力，再按条件调用原生 session load。history generation 仅管理 Agent 原生历史投影，完整回放成功后原子切换该投影；失败保留旧版。工作台受理的输入、排队 Turn、交互结果、中断记录和产物关联独立保存，不随切换隐藏或删除。可靠的原生消息 ID／Turn 映射用于合并重复呈现；无法可靠匹配时将原生恢复历史单独分组，不按文本猜测去重。回放不会触发工具执行、重复产物登记或未读通知。
+会话的下一次 Run 自动决定是否续接，不需要用户发起。sessions 把该会话最近一个带原生绑定的已停止 Run 交给 runtime-acp，runtime 用自己保存的原生会话 ID 调原生 session load；Agent 未声明加载能力或确定性拒绝时，在同一 Run 内回退到 session new，并以 Run 上的 `nativeResume` 报告结果（`resumed` 或带原因的 `fallback`）。传输丢失或认证后仍要求登录时照旧停止 Run，不打开无人监督的会话。没有版本钉死，也没有对原生存储的预先探测：Agent 对加载的回答就是依据。加载期间 Agent 回放的历史不进入任何投影。
 
-恢复连接不清除 dispatchPaused；只有用户明确执行“继续队列”才恢复派发。恢复不会自动重发最后输入，也不自动继续服务重启前的排队任务。
+原生上下文不是延续的时候，首条派发的输入带上近期对话（续带历史），与分叉共用 `portableTranscript` 和派发时的提示前缀；工作台受理的输入、排队 Turn、交互结果、中断记录和产物关联独立保存。显式的恢复命令、恢复视图和独立的原生历史投影已移除。
+
+恢复连接不清除 dispatchPaused；只有用户明确执行“继续队列”才恢复派发。续接成功的 Run 上，旧 Run 的排队输入不再需要确认新上下文；回退后的 Run 上仍然需要。恢复不会自动重发最后输入，也不自动继续服务重启前的排队任务。
 
 ## 10. ACP provider 和 MCP 工具
 

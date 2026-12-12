@@ -28,6 +28,8 @@ generic、TypeScript、security 最终独立复核均批准且无遗留发现；
 
 ## Comments
 
+- 2026-12-12：显式恢复命令、恢复视图和独立的原生历史投影由 [38 自动续接原生会话并移除显式恢复](/Users/yangdi/code/multai/Aork/.scratch/plugin-ai-workbench/issues/38-automatic-native-resume.md) 移除。原因是它要求的 Provider 状态检查在默认 15 种 Agent 类型上都没有实现，命令实际始终被拒绝；续接改为会话下一次 Run 自动进行。本票的验收记录保留为当时的事实。
+
 - 2026-11-16：22 核心已完成独立复核并合入，23 开始按稳定 ACP 能力核对原生恢复与分代投影。保持新 Run／新 Claim、完整成功才切换、不按文本去重、不发起历史工具／产物／未读、不自动重发或继续；实际 Provider／Linux 组合仍在后续范围。
 
 - 2026-11-15：用户确认 36 张工单的拆分及依赖关系，按已评审草稿发布；本票尚未开始实施。
