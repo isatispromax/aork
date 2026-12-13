@@ -519,3 +519,17 @@
 .menuCheck { display: inline-flex; flex: none; width: 14px; height: 14px; color: var(--aork-text); }
 .menuHeading { margin: 0; padding: 6px 8px 3px; font-size: 11px; line-height: 16px; color: var(--aork-muted); }
 .menuSeparator { height: 0; margin: 4px 0; border-top: 0.5px solid var(--aork-border); }
+
+@media (any-pointer: coarse) {
+  .root .header { height: 46px; padding-block: 3px; }
+  .root .tool, .root .rowMenu { width: 40px; height: 40px; opacity: 1; }
+  .root .action, .root .textButton, .root .backTree { min-height: 40px; }
+  .root .level .level { padding-left: 14px; }
+  .root .editorTools { flex-wrap: wrap; gap: 4px; padding: 4px 8px; }
+  .editorName { flex: 1; }
+  .root .lines { display: none; }
+  .root .searchBox, .root .text, .root .newFile input { font-size: 16px; }
+  .root .text { min-height: 0; line-height: 1.5; tab-size: 2; }
+  .menu { max-height: calc(100dvh - 28px); overflow-y: auto; overscroll-behavior: contain; font-size: 14px; }
+  .menu .menuItem { min-height: 44px; }
+}

@@ -39,6 +39,10 @@ export interface DockLabels {
   closeOthers: string;
   closeRight: string;
   moveFloat: string;
+  moveLeft?: string;
+  moveRight?: string;
+  moveToPane?: string;
+  floatTab?: string;
   dockFloat: string;
   closeFloat: string;
   dropLeft: string;
@@ -57,6 +61,10 @@ export const defaultDockLabels: DockLabels = {
   closeOthers: '关闭其他',
   closeRight: '关闭右侧',
   moveFloat: '拖动浮动面板',
+  moveLeft: '左移标签页',
+  moveRight: '右移标签页',
+  moveToPane: '移到另一分屏',
+  floatTab: '浮动显示',
   dockFloat: '收回到停靠栏',
   closeFloat: '关闭',
   dropLeft: '左侧分屏',
@@ -75,6 +83,8 @@ export interface DockSurfaceProps {
   chrome?: ReactNode;
   /** The pane budget for side-by-side splits. Width is the kit's own concern. */
   canSplit?: boolean;
+  /** Present row splits vertically on a compact display without changing their saved layout. */
+  stacked?: boolean;
   /** Whether a pane's strip draws the add control; omitted draws one in every pane. */
   canAddTab?: (paneId: PaneId) => boolean;
   /** Whether a tab may close through its control or a middle click; omitted keeps every tab closable. */
@@ -132,7 +142,7 @@ interface Hit { target: DropTarget | undefined; outside: boolean }
 type Drag =
   | { kind: 'tab'; tabId: TabId; fromPaneId: PaneId; x: number; y: number; target: DropTarget | undefined; outside: boolean }
   | { kind: 'float'; paneId: PaneId; tabId: TabId; x: number; y: number; target: DropTarget | undefined; outside: boolean };
-interface Room { width: number; fixed: number }
+interface Room { width: number; height: number; fixed: number }
 const NO_ROOMS: ReadonlyMap<PaneId, Room> = new Map();
 
 const contains = (rect: DOMRect, x: number, y: number): boolean => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
@@ -202,7 +212,7 @@ function sameRooms(left: ReadonlyMap<PaneId, Room>, right: ReadonlyMap<PaneId, R
   if (left.size !== right.size) return false;
   for (const [id, room] of left) {
     const other = right.get(id);
-    if (!other || other.width !== room.width || other.fixed !== room.fixed) return false;
+    if (!other || other.width !== room.width || other.height !== room.height || other.fixed !== room.fixed) return false;
   }
   return true;
 }
@@ -291,7 +301,9 @@ export function DockGlyph({ children }: { children: ReactNode }): ReactNode {
 }
 export function PlusGlyph(): ReactNode { return <DockGlyph><path d="M8 3.5v9M3.5 8h9" /></DockGlyph>; }
 export function CloseGlyph(): ReactNode { return <DockGlyph><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" /></DockGlyph>; }
-export function SplitGlyph(): ReactNode { return <DockGlyph><rect x="2" y="2.5" width="12" height="11" rx="2" /><path d="M8 2.5v11" /></DockGlyph>; }
+export function SplitGlyph({ stacked = false }: { stacked?: boolean } = {}): ReactNode {
+  return <DockGlyph><rect x="2" y="2.5" width="12" height="11" rx="2" /><path d={stacked ? 'M2 8h12' : 'M8 2.5v11'} /></DockGlyph>;
+}
 export function DockBackGlyph(): ReactNode {
   return <DockGlyph><path d="M8 2v6M5.5 5.5L8 8l2.5-2.5" /><rect x="2.5" y="9.5" width="11" height="4.5" rx="1.5" /></DockGlyph>;
 }
@@ -335,6 +347,7 @@ interface DockContextValue {
   focusChip(paneId: PaneId, tabId: TabId): void;
   chrome: ReactNode;
   chromePaneId: PaneId | undefined;
+  stacked: boolean;
   onAddTab: ((paneId: PaneId) => void) | undefined;
   onSplit: DockSurfaceProps['onSplit'];
   renderBody: DockSurfaceProps['renderBody'];
@@ -382,7 +395,7 @@ export function DockSurface(props: DockSurfaceProps) {
         const strip = pane.querySelector<HTMLElement>('[data-dock-strip]');
         const chips = strip?.querySelector<HTMLElement>('[data-dock-chips]');
         const fill = strip?.querySelector<HTMLElement>('[data-dock-fill]');
-        next.set(id, { width: pane.clientWidth, fixed: strip ? strip.clientWidth - (chips?.clientWidth ?? 0) - (fill?.clientWidth ?? 0) : 0 });
+        next.set(id, { width: pane.clientWidth, height: pane.clientHeight, fixed: strip ? strip.clientWidth - (chips?.clientWidth ?? 0) - (fill?.clientWidth ?? 0) : 0 });
       }
       setRooms(current => sameRooms(current, next) ? current : next);
     };
@@ -400,8 +413,9 @@ export function DockSurface(props: DockSurfaceProps) {
     if (!splittable) return 'budget';
     const room = rooms.get(paneId);
     // An unmeasured pane fits until a reading says otherwise.
+    if (props.stacked) return room && room.height / 2 < FLOAT_MIN.height ? 'narrow' : undefined;
     return room && room.width / 2 < room.fixed + MIN_HALF_CONTENT ? 'narrow' : undefined;
-  }, [splittable, rooms]);
+  }, [splittable, rooms, props.stacked]);
 
   const hit = useCallback((x: number, y: number, tabId: TabId | undefined): Hit => {
     return hitTest(surface.current, paneElements.current, x, y, tabId, paneId => splitBlock(paneId) === undefined);
@@ -520,6 +534,7 @@ export function DockSurface(props: DockSurfaceProps) {
     focusChip,
     chrome: props.chrome,
     chromePaneId: topRightPaneId(state),
+    stacked: Boolean(props.stacked),
     onAddTab: props.onAddTab,
     onSplit: props.onSplit,
     renderBody: props.renderBody,
@@ -545,7 +560,7 @@ export function DockSurface(props: DockSurfaceProps) {
 /** The docked panes as one flat keyed row — no wrappers around a root-level pane — so a pane
  * keeps its element, and its mounted tab body, when a split opens beside it or closes away. */
 function DockTree({ rootId }: { rootId: NodeId }) {
-  const { dock } = useDockContext();
+  const { dock, stacked } = useDockContext();
   const root = dock.state.nodes[rootId];
   if (!root) return null;
   const items: ReactNode[] = [];
@@ -559,10 +574,10 @@ function DockTree({ rootId }: { rootId: NodeId }) {
     if (node.type === 'pane') items.push(<DockPane key={node.id} pane={node} basis={basis} />);
     else items.push(<div key={node.id} className={styles.splitChild} style={{ flexBasis: `${basis * 100}%` }}><SplitBranch split={node} /></div>);
   });
-  return <div className={cx(styles.tree, root.type === 'split' && root.direction === 'column' && styles.splitColumn)}>{items}</div>;
+  return <div className={cx(styles.tree, root.type === 'split' && (stacked || root.direction === 'column') && styles.splitColumn)}>{items}</div>;
 }
 function SplitBranch({ split }: { split: SplitNode }) {
-  const { dock } = useDockContext();
+  const { dock, stacked } = useDockContext();
   const items: ReactNode[] = [];
   split.children.forEach((child, index) => {
     if (index > 0) items.push(<Divider key={`${split.id}:${index}`} split={split} index={index} />);
@@ -572,14 +587,14 @@ function SplitBranch({ split }: { split: SplitNode }) {
     if (node.type === 'pane') items.push(<DockPane key={node.id} pane={node} basis={basis} />);
     else items.push(<div key={node.id} className={styles.splitChild} style={{ flexBasis: `${basis * 100}%` }}><SplitBranch split={node} /></div>);
   });
-  return <div className={cx(styles.splitRow, split.direction === 'column' && styles.splitColumn)} data-dock-split={split.id}>{items}</div>;
+  return <div className={cx(styles.splitRow, (stacked || split.direction === 'column') && styles.splitColumn)} data-dock-split={split.id}>{items}</div>;
 }
 
 function Divider({ split, index }: { split: SplitNode; index: number }) {
-  const { dock, labels } = useDockContext();
+  const { dock, labels, stacked } = useDockContext();
   const element = useRef<HTMLDivElement>(null);
   const gesture = useRef<{ origin: number; extent: number; sizes: number[] } | null>(null);
-  const horizontal = split.direction === 'row';
+  const horizontal = !stacked && split.direction === 'row';
   const start = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!event.isPrimary || event.button !== 0) return;
     const extent = horizontal ? element.current?.parentElement?.clientWidth : element.current?.parentElement?.clientHeight;
@@ -665,6 +680,16 @@ function DockPane({ pane, basis }: { pane: PaneNode; basis: number }) {
           ))}
           {stripTarget === pane.tabs.length && <span className={cx(styles.slot, styles.slotCaret)} data-dock-caret={stripTarget} />}
         </div>
+        {activeId && (context.canCloseTab(activeId) || pane.tabs.length > 1) && (
+          <button type="button" className={cx(styles.stripButton, styles.touchActions)} aria-label={labels.tabMenu}
+            aria-haspopup="menu" aria-expanded={!!menu} data-dock-touch-actions
+            onClick={event => {
+              const anchor = event.currentTarget;
+              setMenu(current => current ? undefined : { tabId: activeId, anchor });
+            }}>
+            <DockGlyph><path d="M3 8h.4M8 8h.4M13 8h.4" strokeWidth="2.6" /></DockGlyph>
+          </button>
+        )}
         {onAddTab && context.canAddTab(pane.id) && (
           <button type="button" className={styles.stripButton} aria-label={labels.addTab} title={labels.addTab} data-dock-add
             onClick={event => { event.stopPropagation(); onAddTab(pane.id); }}>
@@ -678,7 +703,7 @@ function DockPane({ pane, basis }: { pane: PaneNode; basis: number }) {
             <button type="button" className={styles.stripButton} aria-label={labels.split} disabled={block !== undefined}
               data-dock-split data-dock-split-blocked={block}
               onClick={event => { event.stopPropagation(); if (context.splitBlock(pane.id) === undefined) onSplit(pane.id, 'right'); }}>
-              <SplitGlyph />
+              <SplitGlyph stacked={context.stacked} />
             </button>
           </span>
         )}
@@ -732,7 +757,10 @@ function TabChip({ pane, tabId, selected, onMenu }: { pane: PaneNode; tabId: Tab
       data-dock-chip={tabId}
       data-dock-tab={record.kind}
       className={cx(styles.tab, closable && styles.tabClosable, selected && styles.tabActive, quiet && styles.tabQuiet, dragging && styles.tabDragging)}
-      onPointerDown={event => context.beginTabDrag(event, tabId, pane.id)}
+      onPointerDown={event => {
+        // A finger pans the chip strip. Its menu offers the matching drag operations.
+        if (event.pointerType !== 'touch') context.beginTabDrag(event, tabId, pane.id);
+      }}
       onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}
       onAuxClick={event => {
         if (event.button !== 1 || !closable || event.buttons !== 0) return;
@@ -787,8 +815,9 @@ const MENU_GAP = 4;
  * when the menu would run off the viewport — as it would for the last chip against the window. */
 function placeMenu(anchor: HTMLElement, menu: HTMLElement): CSSProperties {
   const rect = anchor.getBoundingClientRect();
-  const left = rect.left + menu.offsetWidth + MENU_GAP > window.innerWidth ? Math.max(MENU_GAP, rect.right - menu.offsetWidth) : rect.left;
-  return { top: rect.bottom + MENU_GAP, left };
+  const left = Math.max(MENU_GAP, Math.min(rect.left, window.innerWidth - menu.offsetWidth - MENU_GAP));
+  const top = Math.max(MENU_GAP, Math.min(rect.bottom + MENU_GAP, window.innerHeight - menu.offsetHeight - MENU_GAP));
+  return { top, left };
 }
 
 /** The per-tab context menu: the close gesture, then the two batch closes over its own pane —
@@ -797,7 +826,11 @@ function placeMenu(anchor: HTMLElement, menu: HTMLElement): CSSProperties {
  * would be clipped too. It dismisses itself on an outside press or an unmodified Escape, returning
  * focus to its chip. A menu that would hold no item renders no popup. */
 function TabMenu({ pane, tabId, anchor, dismiss }: { pane: PaneNode; tabId: TabId; anchor: HTMLElement; dismiss(): void }) {
-  const { labels, canCloseTab, closeTab, surface } = useDockContext();
+  const { labels, canCloseTab, closeTab, surface, dock, onSplit, splitBlock, stacked } = useDockContext();
+  const touch = window.matchMedia('(any-pointer: coarse)').matches;
+  const at = pane.tabs.indexOf(tabId);
+  const neighbor = dockedPanes(dock.state).find(item => item.id !== pane.id);
+  const move = (op: DockOp) => { dismiss(); dock.apply(op); };
   const self = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<CSSProperties>();
   const closable = (id: TabId): boolean => canCloseTab(id);
@@ -826,7 +859,7 @@ function TabMenu({ pane, tabId, anchor, dismiss }: { pane: PaneNode; tabId: TabI
       }
     };
     const onPointerDown = (event: PointerEvent): void => {
-      if (event.target instanceof Node && menu.contains(event.target)) return;
+      if (event.target instanceof Node && (menu.contains(event.target) || (anchor.hasAttribute('data-dock-touch-actions') && anchor.contains(event.target)))) return;
       latest.current();
     };
     document.addEventListener('keydown', onKeyDown, true);
@@ -853,6 +886,18 @@ function TabMenu({ pane, tabId, anchor, dismiss }: { pane: PaneNode; tabId: TabI
     <div ref={self} role="menu" aria-label={labels.tabMenu} className={styles.tabMenu} data-dock-tab-menu
       style={position ?? { visibility: 'hidden', top: 0, left: 0 }}
       onPointerDown={alone} onClick={alone} onAuxClick={alone} onKeyDown={event => { alone(event); navigate(event); }}>
+      {touch && <>
+        {at > 0 && <button type="button" role="menuitem" className={styles.tabMenuItem}
+          onClick={() => move({ type: 'move-tab', tabId, index: at - 1 })}>{labels.moveLeft}</button>}
+        {at < pane.tabs.length - 1 && <button type="button" role="menuitem" className={styles.tabMenuItem}
+          onClick={() => move({ type: 'move-tab', tabId, index: at + 1 })}>{labels.moveRight}</button>}
+        {neighbor && <button type="button" role="menuitem" className={styles.tabMenuItem}
+          onClick={() => move({ type: 'move-tab', tabId, toPaneId: neighbor.id })}>{labels.moveToPane}</button>}
+        {onSplit && !splitBlock(pane.id) && <button type="button" role="menuitem" className={styles.tabMenuItem}
+          onClick={() => { dismiss(); onSplit(pane.id, 'right', tabId); }}>{stacked ? labels.split : labels.dropRight}</button>}
+        {close && <button type="button" role="menuitem" className={styles.tabMenuItem}
+          onClick={() => move({ type: 'move-tab', tabId, floatRect: clampFloatRect(FLOAT_DEFAULT) })}>{labels.floatTab}</button>}
+      </>}
       {close && <button type="button" role="menuitem" className={styles.tabMenuItem} data-dock-menu-close onClick={() => { dismiss(); closeTab(tabId); }}>{labels.closeTab}</button>}
       {others.length > 0 && <button type="button" role="menuitem" className={styles.tabMenuItem} data-dock-menu-close-others onClick={() => { dismiss(); for (const id of others) closeTab(id); }}>{labels.closeOthers}</button>}
       {right.length > 0 && <button type="button" role="menuitem" className={styles.tabMenuItem} data-dock-menu-close-right onClick={() => { dismiss(); for (const id of right) closeTab(id); }}>{labels.closeRight}</button>}

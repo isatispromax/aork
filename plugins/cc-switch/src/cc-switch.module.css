@@ -1,5 +1,14 @@
 .root {
   min-width: 0;
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+
+.pan { display: none; }
+
+.viewport {
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
 }
 
 .source {
@@ -56,4 +65,36 @@
 .retry:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+@media (max-width: 599px) {
+  .notice, .status, .source { margin-inline: 12px; }
+  .notice .status { margin-inline: 0; }
+  .pan { padding-inline: 8px; }
+}
+
+/* Preserve the upstream Tauri window's 900 × 600 minimum inside the frame.
+   The surrounding settings page keeps its own width and vertical scroll. */
+@media (pointer: coarse), (max-width: 799px) {
+  .retry { min-height: 40px; }
+  @container (width < 900px) {
+    .frame { min-width: 900px; min-height: 600px; }
+    .pan {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-block: 4px;
+      background: var(--aork-surface);
+      position: sticky;
+      top: 0;
+      z-index: 1;
+    }
+    .pan input {
+      flex: 1;
+      min-width: 0;
+      height: 40px;
+      margin: 0;
+      accent-color: var(--aork-accent);
+    }
+  }
 }

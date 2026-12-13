@@ -12,7 +12,7 @@ import { FileMenu } from './file-menu.js';
 import type { MenuAnchor, MenuItem } from './file-menu.js';
 import { HoverCard } from './hover-card.js';
 import { ChevronsUpDownIcon, ClockIcon, CloseIcon, CopyIcon, EllipsisIcon, FlatListIcon, FolderCloseIcon, FolderOpenIcon, NewChatIcon, ProjectAddIcon, QueueIcon, SearchIcon, SlidersIcon, TriangleRightIcon, WorkspaceTreeIcon } from './icons.js';
-import { ancestorIds, isDescendant, isDropSibling, movedOrder, navTree, siblingAfter } from './workspace-nav.js';
+import { ancestorIds, completeOrder, isDescendant, isDropSibling, movedOrder, navTree, siblingAfter } from './workspace-nav.js';
 import type { NavNode } from './workspace-nav.js';
 import styles from './workspace-browser.module.css';
 
@@ -61,7 +61,7 @@ function createdLabel(iso: string): string {
   return `${at.getFullYear()}年${at.getMonth() + 1}月${at.getDate()}日 ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 }
 
-type Action = { kind: 'rename'; workspace: Workspace } | { kind: 'delete'; workspace: Workspace };
+type Action = { kind: 'rename' | 'delete' | 'details'; workspace: Workspace };
 
 export function WorkspaceBrowser({ runtime }: ViewProps): ReactNode {
   const [overview, setOverview] = useState<WorkspaceOverview>();
@@ -161,7 +161,18 @@ export function WorkspaceBrowser({ runtime }: ViewProps): ReactNode {
   const menuItems = (): readonly MenuItem[] => {
     const workspace = menuFor.current;
     if (!workspace) return [];
+    const touch: MenuItem[] = [];
+    if (matchMedia('(any-pointer: coarse)').matches) {
+      touch.push({ id: 'details', label: '查看工作区信息', run: () => setAction({ kind: 'details', workspace }) });
+      const siblings = completeOrder(workspaces).filter(id => id === workspace.id || isDropSibling(workspace.id, id, workspaces, treeMode));
+      const index = siblings.indexOf(workspace.id);
+      const previous = siblings[index - 1];
+      const next = index >= 0 && siblings[index + 1];
+      if (previous) touch.push({ id: 'move-up', label: '上移工作区', run: () => void commitOrder(workspace.id, { id: previous, half: 'before' }) });
+      if (next) touch.push({ id: 'move-down', label: '下移工作区', run: () => void commitOrder(workspace.id, { id: next, half: 'after' }) });
+    }
     return [
+      ...touch,
       { id: 'rename', label: '重命名…', run: () => setAction({ kind: 'rename', workspace }) },
       { id: 'delete', label: '删除工作区…', danger: true, separatorBefore: true, run: () => setAction({ kind: 'delete', workspace }) },
     ];
@@ -208,6 +219,7 @@ export function WorkspaceBrowser({ runtime }: ViewProps): ReactNode {
   }
   function rowPointerDown(event: ReactPointerEvent<HTMLElement>, workspace: Workspace) {
     suppressClick.current = false;
+    if (event.pointerType === 'touch') return;
     if (!event.isPrimary || event.button !== 0 || !(event.target instanceof HTMLElement)) return;
     // The row body drags; presses that begin on the ··· or new-Session buttons do not.
     if (event.target.closest('button')) return;
@@ -312,6 +324,12 @@ export function WorkspaceBrowser({ runtime }: ViewProps): ReactNode {
     })()}
     {creating && <DirectoryPicker runtime={runtime} onCancel={() => setCreating(false)} onConfirm={createWorkspace} />}
     {menu && <FileMenu anchor={menu} label="工作区操作" items={menuItems()} dismiss={() => setMenu(undefined)} />}
+    {action?.kind === 'details' && <Dialog title="工作区信息" busy={false} close={() => setAction(undefined)}>
+      <div className={styles.dialogForm}>
+        <WorkspaceHoverContent workspace={action.workspace} />
+        <footer className={styles.dialogFooter}><button type="button" onClick={() => setAction(undefined)}>关闭</button></footer>
+      </div>
+    </Dialog>}
     {action?.kind === 'rename' && <RenameDialog key={action.workspace.id} runtime={runtime} workspace={action.workspace} workspaces={overview?.workspaces ?? []} close={() => setAction(undefined)} done={refresh} />}
     {action?.kind === 'delete' && <DeleteDialog key={action.workspace.id} runtime={runtime} workspace={action.workspace}
       gone={overview !== undefined && !overview.workspaces.some(item => item.id === action.workspace.id)} close={() => setAction(undefined)}

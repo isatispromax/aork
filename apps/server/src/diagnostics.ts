@@ -20,7 +20,9 @@ export function diagnostic(error: unknown, identity?: { id: string; version: str
   const message = error instanceof AorkError ? error.message : 'Invalid manifest/profile metadata or canonical relative package path';
   const pluginId = identity?.id ?? message.match(/\b([a-z][a-z0-9.-]*)@\d+\.\d+\.\d+/)?.[1];
   const version = identity?.version ?? message.match(/\b[a-z][a-z0-9.-]*@(\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?)/)?.[1];
-  return { code, message, ...(pluginId ? { pluginId } : {}), ...(version ? { version } : {}), remedy: 'Correct the named package contract, profile selection, configuration or explicit grants; repeat preflight before starting the Host.' };
+  return { code, message, ...(pluginId ? { pluginId } : {}), ...(version ? { version } : {}), remedy: code === 'PLUGIN_MAINTENANCE_REQUIRED'
+    ? '请在运行 Host 的机器上执行维护。Web 开发的默认数据目录为 .aork/personal，桌面版为 ~/.aork/desktop。'
+    : 'Correct the named package contract, profile selection, configuration or explicit grants; repeat preflight before starting the Host.' };
 }
 export async function recordRejection(dataDir: string, error: unknown, identity?: { id: string; version: string }) {
   const report = diagnostic(error, identity); const temporary = join(dataDir, `${PREFLIGHT_REPORT}.${randomUUID()}.new`);

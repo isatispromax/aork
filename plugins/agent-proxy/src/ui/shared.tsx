@@ -1845,6 +1845,9 @@ interface ContentAreaInset {
  * 祖先按客户区算，面板不压住滚动条。元素没排版（宽高为 0）时返回 undefined。
  */
 function contentAreaInsetOf(contentArea: HTMLElement): ContentAreaInset | undefined {
+  // On phones the Agent navigation sits above the editor. Reserving its
+  // height, plus the settings header, can leave no room above a soft keyboard.
+  if (window.innerWidth < 600) return undefined;
   const rect = contentArea.getBoundingClientRect();
   let clipTop = 0;
   let clipLeft = 0;

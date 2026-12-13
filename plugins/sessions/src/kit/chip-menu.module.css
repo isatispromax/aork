@@ -157,6 +157,8 @@
 
 /* A focus in a coarse-pointer browser zooms the page unless the field reads at 16px. */
 @media (pointer: coarse) {
+  .root .trigger { min-height: 36px; }
+  .rows { --kit-chip-row: 42px; }
   .searchInput {
     font-size: 16px;
   }

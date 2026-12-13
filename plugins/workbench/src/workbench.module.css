@@ -3,7 +3,9 @@
     --workbench-hover: color-mix(in srgb, var(--aork-text) 6%, transparent);
     display: grid;
     grid-template-rows: minmax(0, 1fr);
-    height: 100dvh;
+    box-sizing: border-box;
+    height: var(--aork-visible-height, 100dvh);
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
     overflow: hidden;
     color: var(--aork-text);
     background: var(--aork-surface);
@@ -229,7 +231,7 @@
 
 .dockFullscreen {
     position: fixed;
-    inset: 0;
+    inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
     z-index: 60;
     display: flex;
     flex-direction: column;
@@ -418,11 +420,13 @@
 /* Full-window settings layer (ZCode-style): grouped nav + rounded panel + card rows. */
 .settingsLayer {
     position: fixed;
-    inset: 0;
+    inset: 0 0 auto;
+    height: var(--aork-visible-height, 100dvh);
+    box-sizing: border-box;
     z-index: 70;
     display: grid;
     grid-template-columns: 268px minmax(0, 1fr);
-    padding-top: var(--aork-window-inset-top, 0px);
+    padding: max(env(safe-area-inset-top), var(--aork-window-inset-top, 0px)) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
     background: var(--aork-background);
     color: var(--aork-text);
     font: 14px/1.5 var(--aork-font);
@@ -445,6 +449,12 @@
     background: var(--aork-background);
     min-height: 0;
 }
+.settingsTrigger, .settingsBack {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+.settingsTrigger > span { display: grid; font-size: 17px; }
 .settingsBack {
     align-self: flex-start;
     border: 0;
@@ -456,15 +466,36 @@
     cursor: pointer;
 }
 .settingsBack:hover { background: color-mix(in srgb, var(--aork-text) 6%, transparent); color: var(--aork-text); }
+.settingsBack svg, .settingsSortTrigger svg { font-size: 18px; }
 .settingsSearch {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    box-sizing: border-box;
     height: 32px;
     padding: 0 10px;
     border: 1px solid var(--aork-border);
     border-radius: 8px;
     background: var(--aork-surface);
-    color: inherit;
+    color: var(--aork-muted);
+    font-size: 16px;
+}
+.settingsSearch svg { flex: none; }
+.settingsSearch input {
+    width: 100%;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--aork-text);
     font: inherit;
     font-size: 13px;
+}
+.settingsSearch input::placeholder { color: var(--aork-muted); }
+.settingsSearch:focus-within, .settingsNav button:focus-visible, .settingsSegmented button:focus-visible {
+    outline: 2px solid var(--aork-accent);
+    outline-offset: -2px;
 }
 /* Search and the order menu share a row; in the narrow rail only the menu's icon is left. */
 .settingsNavTools { display: flex; align-items: center; gap: 6px; }
@@ -517,23 +548,24 @@
 }
 .settingsSortItem:hover { background: color-mix(in srgb, var(--aork-text) 6%, transparent); }
 .settingsSortItem[aria-checked='true'] { font-weight: 550; }
-.settingsSortCheck { flex: none; display: grid; place-items: center; width: 14px; color: var(--aork-accent); }
+.settingsSortItem > svg { font-size: 16px; color: var(--aork-muted); }
+.settingsSortCheck { flex: none; display: grid; place-items: center; width: 14px; margin-inline-start: auto; color: var(--aork-accent); }
 .settingsSortHint { margin: 6px 10px 2px; font-size: 11px; line-height: 16px; color: var(--aork-muted); }
 .settingsNavList { flex: 1; min-height: 0; overflow: auto; display: grid; gap: 14px; align-content: start; }
-.settingsNavGroup { display: grid; gap: 2px; }
+.settingsNavGroup { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; }
 .settingsNavGroupTitle { margin: 0 0 2px 10px; font-size: 11px; font-weight: 600; color: var(--aork-muted); letter-spacing: 0.03em; }
 .settingsNavItem {
     position: relative;
     display: flex;
     align-items: center;
     gap: 10px;
-    min-height: 34px;
+    min-height: 38px;
     /* Room for the grip at the end, so a long label's ellipsis never runs under it. */
     padding: 0 30px 0 10px;
     border: 0;
     border-radius: 10px;
     background: transparent;
-    color: var(--aork-muted);
+    color: var(--aork-text-secondary, var(--aork-muted));
     font: inherit;
     text-align: start;
     cursor: pointer;
@@ -541,7 +573,7 @@
     user-select: none;
 }
 .settingsNavItem:hover { background: color-mix(in srgb, var(--aork-text) 6%, transparent); color: var(--aork-text); }
-.settingsNavItem[aria-current='page'] { background: color-mix(in srgb, var(--aork-text) 9%, transparent); color: var(--aork-text); font-weight: 550; }
+.settingsNavItem[aria-current='page'] { background: color-mix(in srgb, var(--aork-accent) 15%, transparent); color: var(--aork-text); font-weight: 600; }
 /* Reordering an entry: the grip shows under the pointer or on focus, and always on a touch device,
    where only it starts a drag. The dragged entry fades, an accent rule marks where it lands, and a
    ghost label follows the pointer. */
@@ -582,6 +614,9 @@
 .settingsNavItem[data-drop='before']::before { top: -2px; }
 .settingsNavItem[data-drop='after']::after { bottom: -2px; }
 .settingsNavGhost {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     position: fixed;
     z-index: 90;
     pointer-events: none;
@@ -609,17 +644,39 @@
     white-space: nowrap;
     border: 0;
 }
-.settingsNavIcon { flex: none; width: 18px; text-align: center; }
+.settingsNavIcon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    font-size: 19px;
+    line-height: 1;
+    color: var(--aork-accent);
+}
+.settingsNavIcon[data-settings-icon='appearance'] { color: var(--aork-stack-text, var(--aork-accent)); }
+.settingsNavIcon[data-settings-icon='session'] { color: var(--aork-direct-text, var(--aork-accent)); }
+.settingsNavIcon[data-settings-icon='agents'] { color: var(--aork-text-secondary, var(--aork-muted)); }
+.settingsNavIcon[data-settings-icon='plugins'] { color: var(--aork-action-text, var(--aork-accent)); }
+.settingsNavIcon[data-settings-icon='bots'] { color: var(--aork-route-text, var(--aork-accent)); }
+.settingsNavIcon[data-settings-icon='cc-switch'] { color: var(--aork-info-text, var(--aork-accent)); }
+.settingsNavIcon[data-settings-icon='diagnostics'] { color: var(--aork-success-text, var(--aork-accent)); }
 .settingsNavLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settingsNavEmpty { margin: 4px 10px; font-size: 12px; color: var(--aork-muted); }
-.settingsNavFooter { flex: none; display: grid; gap: 4px; }
+.settingsNavFooter { flex: none; display: grid; gap: 4px; container-type: inline-size; }
 .settingsNavFooter button {
-    border-color: transparent;
+    width: 100%;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: 8px;
     background: transparent;
     color: var(--aork-muted);
+    font: inherit;
     text-align: start;
-    min-height: 32px;
+    min-height: 36px;
+    cursor: pointer;
 }
+.settingsNavFooter button:hover { background: color-mix(in srgb, var(--aork-text) 6%, transparent); color: var(--aork-text); }
 .settingsPanel {
     display: flex;
     flex-direction: column;
@@ -645,6 +702,7 @@
 /* A section whose root declares data-settings-layout="wide" fills the panel instead of the centred column: a section with a navigation column of its own then sits against the settings nav instead of floating in the middle of the panel. */
 .settingsColumn:has([data-settings-layout='wide']) { max-width: none; }
 .settingsCard {
+    container-type: inline-size;
     border: 1px solid var(--aork-border);
     border-radius: 12px;
     background: var(--aork-surface);
@@ -659,8 +717,9 @@
 }
 .settingsRow:first-child { border-top: 0; }
 .settingsRowText { display: grid; gap: 2px; flex: 1; min-width: 0; }
-.settingsRowText strong { font-weight: 550; }
-.settingsRowText span { font-size: 12px; color: var(--aork-muted); }
+.settingsRowText strong { display: flex; align-items: center; gap: 8px; font-weight: 550; }
+.settingsRowText svg { flex: none; font-size: 17px; color: var(--aork-muted); }
+.settingsRowText span { padding-inline-start: 25px; font-size: 12px; color: var(--aork-muted); }
 .settingsSelect {
     flex: none;
     max-width: 100%;
@@ -686,6 +745,10 @@
     background: color-mix(in srgb, var(--aork-text) 6%, transparent);
 }
 .settingsSegmented button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
     border: 0;
     padding: 4px 12px;
     border-radius: 999px;
@@ -695,14 +758,66 @@
     font-size: 12.5px;
     cursor: pointer;
 }
+.settingsSegmented svg { flex: none; font-size: 15px; }
 .settingsSegmented button[aria-checked='true'] { background: var(--aork-surface); color: var(--aork-text); font-weight: 550; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14); }
 
-@media (max-width: 899px) {
+@container (max-width: 570px) {
+    .settingsRow { flex-direction: column; align-items: flex-start; gap: 10px; padding: 14px; }
+    .settingsSegmented { max-width: 100%; box-sizing: border-box; }
+    .settingsSegmented button { padding-inline: 8px; }
+}
+@container (max-width: 315px) {
+    .settingsSegmented { border-radius: 10px; }
+    .settingsSegmented button { flex-direction: column; border-radius: 8px; gap: 3px; font-size: 12px; }
+    .settingsRowText span { padding-inline-start: 0; }
+}
+
+@media (min-width: 600px) and (max-width: 899px) {
     .settingsLayer { grid-template-columns: 68px minmax(0, 1fr); }
+    .settingsNav { padding-inline: 6px; }
+    .settingsBack { align-self: center; }
     .settingsNavTools { justify-content: center; }
-    .settingsSearch, .settingsNavGroupTitle, .settingsNavLabel { display: none; }
-    .settingsNavItem { justify-content: center; padding: 0; }
+    .settingsSearch, .settingsNavGroupTitle, .settingsNavItem .settingsNavLabel, .settingsBack span { display: none; }
+    .settingsNavItem { justify-content: center; padding: 0; min-height: 42px; }
+    .settingsNavIcon { font-size: 20px; }
+    .settingsNavGrip { width: 16px; }
     .settingsColumn { padding: 0 14px 24px; }
+}
+
+/* Phones get the whole width for the selected plugin and a searchable settings list.
+   The inactive surface stays mounted to preserve form and scroll state. */
+@media (max-width: 599px) {
+    .settingsLayer { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+    .settingsLayer[data-settings-list=true] .settingsPanel,
+    .settingsLayer[data-settings-list=false] .settingsNav { display: none; }
+    .settingsNav { padding: 6px 12px; border: 0; gap: 12px; }
+    .settingsNavItem { min-height: 46px; padding-inline: 12px 40px; }
+    .settingsNavGrip { width: 40px; }
+    .settingsNavGroupTitle { margin-top: 6px; }
+    .settingsBack, .settingsSegmented button, .settingsSortItem, .settingsSelect { min-height: 40px; }
+    .settingsSearch { height: 42px; }
+    .settingsSearch input { font-size: 16px; }
+    .settingsSortTrigger { width: 42px; height: 42px; }
+    .settingsSortMenu {
+        left: auto;
+        right: 0;
+        max-height: max(100px, calc(var(--aork-visible-height, 100dvh) - 154px));
+        overflow: auto;
+    }
+    .settingsPanel { border: 0; padding: 0; border-radius: 0; }
+    .settingsBreadcrumb {
+        display: grid;
+        grid-template-columns: 1fr minmax(0, auto) 1fr;
+        padding: 4px;
+        margin-bottom: 12px;
+        border-bottom: 1px solid var(--aork-border);
+        font-size: 14px;
+    }
+    .settingsBreadcrumb strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .settingsBreadcrumb .settingsBack:first-child { justify-self: start; }
+    .settingsBreadcrumb .settingsBack:last-child { justify-self: end; color: var(--aork-primary); }
+    .settingsColumn { padding: 0 12px 24px; }
+    .settingsColumn:has([data-settings-layout='wide']) { padding-inline: 0; }
 }
 
 .preferenceError {
@@ -722,8 +837,10 @@
 @media (max-width: 1149px) {
     .inspector {
         position: fixed;
-        inset: 0 0 0 auto;
+        inset: 0 0 auto auto;
         width: min(480px, 100vw);
+        height: var(--aork-visible-height, 100dvh);
+        padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
         z-index: 10;
         box-shadow: -12px 0 40px #0002;
     }
@@ -731,10 +848,26 @@
 
 @media (max-width: 799px) {
     .layout { --workbench-header-height: 46px; }
-    .rail { position: fixed; inset: 0 auto 0 0; width: min(284px, calc(100vw - 38px)); z-index: 10; }
+    .rail {
+        position: fixed;
+        inset: 0 auto auto 0;
+        height: var(--aork-visible-height, 100dvh);
+        padding-top: max(env(safe-area-inset-top), var(--aork-window-inset-top, 0px));
+        padding-left: calc(12px + env(safe-area-inset-left));
+        padding-bottom: env(safe-area-inset-bottom);
+        width: min(320px, calc(100vw - 42px));
+        z-index: 10;
+    }
     .inspector { width: 100vw; }
     .header { padding-inline: 8px; gap: 3px; }
     .heading > header span { display: none; }
     .notifications > button { padding: 4px; }
     .overview { padding: 20px 16px; }
+}
+@media (pointer: coarse) {
+    .navigation > button, .railFooter > button, .menu [role=menu] > button { min-height: 44px; }
+    .layout .iconButton, .menu summary { width: 38px; height: 42px; }
+    .menu [role=menu] { top: 100%; max-height: calc(var(--aork-visible-height, 100dvh) - 72px); overflow: auto; }
+    .layout .resizeHandle { width: 18px; left: -9px; }
+    .layout .resizeHandle::after { inset-inline: 8px; }
 }

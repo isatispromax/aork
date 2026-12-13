@@ -182,7 +182,9 @@ function useSideNavCollapsed(rootRef: RefObject<HTMLElement | null>): readonly [
   useLayoutEffect(() => {
     const element = rootRef.current;
     if (!element || typeof ResizeObserver === 'undefined') return;
-    const update = () => setNarrow(element.getBoundingClientRect().width < SIDE_NAV_AUTO_COLLAPSE_WIDTH);
+    // On a phone the two navigation groups scroll horizontally above the
+    // content. Keep labels visible by default because there are no hover tips.
+    const update = () => setNarrow(window.innerWidth >= 800 && element.getBoundingClientRect().width < SIDE_NAV_AUTO_COLLAPSE_WIDTH);
     update();
     const observer = new ResizeObserver(update);
     observer.observe(element);

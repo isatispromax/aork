@@ -129,7 +129,25 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
   function menuItems(): readonly MenuItem[] {
     const entry = menuFor.current;
     if (!entry) return [];
+    const touch: MenuItem[] = [];
+    if (groupWorkspaceId && matchMedia('(any-pointer: coarse)').matches) {
+      const index = rows.findIndex(row => row.session.id === entry.session.id);
+      for (const step of [-1, 1]) {
+        const other = rows[index + step];
+        if (index < 0 || !other || Boolean(other.session.pinned) !== Boolean(entry.session.pinned)) continue;
+        touch.push({
+          id: step < 0 ? 'move-up' : 'move-down', label: step < 0 ? '上移会话' : '下移会话',
+          run() {
+            const ids = rows.map(row => row.session.id);
+            ids[index] = other.session.id;
+            ids[index + step] = entry.session.id;
+            void commitOrder(groupWorkspaceId, ids);
+          },
+        });
+      }
+    }
     return [
+      ...touch,
       ...management.items(entry),
       { id: 'handoff', label: '交接到新会话…', run: () => setHandoffFor(entry.session.id) },
     ];
@@ -168,6 +186,7 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
     return () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); };
   }, [dragging, rows, canDrag, groupWorkspaceId]);
   function rowPointerDown(event: ReactPointerEvent<HTMLElement>, entry: ProjectionEntry) {
+    if (event.pointerType === 'touch') return;
     if (!event.isPrimary || event.button !== 0 || !(event.target instanceof HTMLElement)) return;
     // The row body drags; a press that begins on the ··· button does not.
     if (event.target.closest('button')) return;

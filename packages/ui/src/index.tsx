@@ -33,6 +33,7 @@ export async function createUiRuntime(bootstrap: Bootstrap) {
   const extensionTargets = new Map<UiExtensionTarget, readonly UiExtension[]>();
   const themes = new Map<string, ThemeProvider>();
   const icons = new Map<string, IconProvider>();
+  const iconProvider = () => icons.get(bootstrap.ui.providers['aork.ui.icons@1']!) ?? icons.get(bootstrap.ui.fallbacks?.['aork.ui.icons@1'] ?? '');
   const scopes: Disposer[][] = [];
   const revoked=new WeakSet<Disposer[]>();
   const dispose = async () => {
@@ -77,11 +78,11 @@ export async function createUiRuntime(bootstrap: Bootstrap) {
     }
     return value as T;
   }
-  async function readSnapshot<T>(name:string,parameters:Readonly<Record<string,string>>,cancel?:AbortSignal):Promise<SnapshotEnvelope<T>> {
+  async function readSnapshot<T>(name:string,parameters:Readonly<Record<string,string>>,controller = new AbortController()):Promise<SnapshotEnvelope<T>> {
     if (disposed || bootstrap.access.state !== 'authenticated') throw new Error('Open the local Host access URL to continue');
-    const controller = new AbortController(); const started = generation; requests.add(controller);
+    // Share the observer's per-read controller so older WebViews need no AbortSignal.any.
+    const { signal } = controller; const started = generation; requests.add(controller);
     const deadline = setTimeout(()=>controller.abort(new DOMException('Snapshot read timed out','TimeoutError')),8000);
-    const signal = cancel ? AbortSignal.any([controller.signal,cancel]) : controller.signal;
     try {
       const response = await fetch(`/api/snapshots/${encodeURIComponent(name)}?${new URLSearchParams(parameters)}`, {credentials:'same-origin',cache:'no-store',signal,headers:{'X-Aork-Graph':bootstrap.pluginGraphHash}});
       const value = validSnapshot(await result<SnapshotEnvelope<T>>(response));
@@ -119,7 +120,7 @@ export async function createUiRuntime(bootstrap: Bootstrap) {
     },
     observeSnapshot<T>(name:string,parameters:Readonly<Record<string,string>>,observer:{next(value:T):void|Promise<void>;error?(error:Error):void},options?:{owners?:readonly string[];eventTypes?:readonly string[]}) {
       if(disposed||bootstrap.access.state!=='authenticated')throw new Error('Open the local Host access URL to continue');
-      const cleanup = observeSavedSnapshot<T>({snapshot:signal=>readSnapshot<T>(name,parameters,signal),graph:bootstrap.pluginGraphHash,observer,...options,access:state=>setAccess({state}),reload:reloadRequired,refreshAccess:()=>navigator.onLine?runtime.refreshAccess():Promise.resolve()});
+      const cleanup = observeSavedSnapshot<T>({snapshot:controller=>readSnapshot<T>(name,parameters,controller),graph:bootstrap.pluginGraphHash,observer,...options,access:state=>setAccess({state}),reload:reloadRequired,refreshAccess:()=>navigator.onLine?runtime.refreshAccess():Promise.resolve()});
       const stop=()=>{cleanup();subscriptions.delete(stop);};subscriptions.add(stop);return stop;
     },
     async query<T>(name: string, options?: { cache?: 'prefer-cache' | 'reload' }): Promise<T> {
@@ -207,7 +208,12 @@ export async function createUiRuntime(bootstrap: Bootstrap) {
       };
       subscriptions.add(stop); void poll(); return stop;
     },
-    icon(semanticId) { return (icons.get(bootstrap.ui.providers['aork.ui.icons@1']!) ?? icons.get(bootstrap.ui.fallbacks?.['aork.ui.icons@1'] ?? ''))?.icons[semanticId] ?? '◇'; },
+    icon(semanticId) { return iconProvider()?.icons[semanticId] ?? '◇'; },
+    renderIcon(semanticId) {
+      const provider = iconProvider();
+      if (provider?.glyphs && Object.hasOwn(provider.glyphs, semanticId)) return provider.glyphs[semanticId];
+      return provider && Object.hasOwn(provider.icons, semanticId) ? provider.icons[semanticId] : undefined;
+    },
     renderView(contract, context) {
       const provider = bootstrap.ui.providers[contract];
       const fallback = bootstrap.ui.fallbacks?.[contract];

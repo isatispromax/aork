@@ -197,9 +197,9 @@ export async function preflightRepositories(packages: readonly PluginPackage[], 
     } catch (error) {
       const needsMigration = error instanceof AorkError && error.code === 'PLUGIN_MAINTENANCE_REQUIRED';
       const remedy = needsMigration
-        ? `use local maintenance. If the plugin has no schema yet, stop the Host and run pnpm aork plugin enable ${id} ${version} --data-dir <data-directory>`
-        : 'use local maintenance';
-      throw new AorkError('PLUGIN_MAINTENANCE_REQUIRED', `${id}@${version} cannot bind its existing schema without migration; ${remedy}`, 409);
+        ? `需要初始化或升级数据表。首次启用时，请先停止 Host，再运行 pnpm aork plugin enable ${id} ${version} --data-dir <实例目录>。若已有旧版数据表，请使用升级维护流程。`
+        : '无法验证现有数据表，请在本机检查插件版本和数据库迁移记录。';
+      throw new AorkError('PLUGIN_MAINTENANCE_REQUIRED', `${id}@${version} ${remedy}`, 409);
     }
   }
 }

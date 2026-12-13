@@ -64,7 +64,7 @@ export function SessionSettings({ runtime }: ViewProps) {
     <section className={styles.card} aria-label="交互行为">
       <div className={styles.row}>
         <div className={styles.text}>
-          <strong>交互行为</strong>
+          <strong>{runtime.renderIcon?.('followup')}交互行为</strong>
           <span>Agent 工作时，按 Enter 将消息加入队列，或直接引导当前任务。不支持引导的 Agent 会使用队列。</span>
         </div>
         <select className={styles.select} aria-label="交互行为" value={followup.mode}
@@ -77,7 +77,7 @@ export function SessionSettings({ runtime }: ViewProps) {
     <section className={styles.card} aria-label="自动归档规则">
       <div className={styles.row}>
         <div className={styles.text}>
-          <strong>自动归档</strong>
+          <strong>{runtime.renderIcon?.('auto-archive')}自动归档</strong>
           {!policy && <span>正在读取…</span>}
           {policy?.inactiveDays === 0 && <span>不会自动归档会话。</span>}
           {policy && policy.inactiveDays > 0 && <span>距最后一次活动满 {policy.inactiveDays} 天后归档；发送消息、收到回复或重命名都算活动。置顶的会话、运行尚未结束的会话，以及还有排队输入的会话不会归档。</span>}
@@ -106,7 +106,7 @@ export function SessionSettings({ runtime }: ViewProps) {
     </section>
     <section className={styles.card} aria-label="已归档会话">
       <div className={styles.cardHead}>
-        <h3>已归档会话 <span className={styles.count}>{archived.length}</span></h3>
+        <h3>{runtime.renderIcon?.('archive')}已归档会话 <span className={styles.count}>{archived.length}</span></h3>
         {showFilter && <input className={styles.input} type="search" aria-label="筛选已归档会话" placeholder="按名称筛选" value={filter} onChange={event => setFilter(event.target.value)} />}
       </div>
       {!archived.length ? <p className={styles.empty}>没有已归档的会话。</p>

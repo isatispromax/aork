@@ -171,7 +171,7 @@
 .columnHeading,
 .rowGrid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(105px, 20%) minmax(82px, auto) 28px;
+  grid-template-columns: minmax(0, 1fr) minmax(105px, 20%) minmax(82px, auto) var(--app-menu-size, 28px);
   align-items: center;
   gap: 14px;
   padding-inline: 12px;
@@ -644,7 +644,7 @@
   }
   .columnHeading,
   .rowGrid {
-    grid-template-columns: minmax(0, 1fr) minmax(58px, 19%) minmax(52px, auto) 22px;
+    grid-template-columns: minmax(0, 1fr) minmax(58px, 19%) minmax(52px, auto) var(--app-menu-size, 22px);
     gap: 5px;
     padding-inline: 7px;
   }
@@ -657,7 +657,7 @@
     width: 13px;
     height: 13px;
   }
-  .rowMenu .iconButton { width: 22px; }
+  .rowMenu .iconButton { width: var(--app-menu-size, 22px); }
   .appIdentity { gap: 6px; }
   .appGlyph { width: 22px; height: 22px; }
   .appGlyph svg { width: 14px; height: 14px; }
@@ -670,7 +670,7 @@
   .columnHeading { display: flex; }
   .columnHeading > span { display: none; }
   .rowGrid {
-    grid-template-columns: minmax(0, 1fr) max-content 22px;
+    grid-template-columns: minmax(0, 1fr) max-content var(--app-menu-size, 22px);
     gap: 6px;
     padding-block: 9px;
   }
@@ -696,6 +696,17 @@
   .appGlyph,
   .rowAction svg { display: none; }
   .lastCheck { flex-basis: 100%; }
+}
+
+@media (pointer: coarse) {
+  .page { --app-menu-size: 40px; }
+  .button, .dialogActions .button, .menuPanel button { min-height: 40px; }
+  .iconButton { width: var(--app-menu-size, 40px); height: 40px; }
+  .dialog { max-height: min(90dvh, 700px); }
+}
+
+@media (max-height: 480px) {
+  .toolbar { position: static; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -374,3 +374,8 @@
   .empty { padding-top: 32px; }
   .dialog dl { grid-template-columns: 88px minmax(0, 1fr); }
 }
+
+@media (any-pointer: coarse) {
+  .process .processStatus, .process .processAction { min-height: 36px; min-width: 36px; }
+  .headerAgent .agentIdentity { min-height: 36px; }
+}

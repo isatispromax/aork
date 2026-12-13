@@ -254,3 +254,7 @@
   .dockHeader, .dockChevron, .dockBody, .dockItem, .dockBody[data-open] > .dockItem,
   .queueItem, .queue button { transition: none; }
 }
+
+@media (any-pointer: coarse) {
+  .queue button { min-height: 38px; min-width: 38px; }
+}

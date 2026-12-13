@@ -1,9 +1,9 @@
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {createPortal}from'react-dom';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent, ReactNode } from 'react';
 import type { ClientPluginContext, UiExtension, UiRuntime, ViewProps } from '@aork/sdk/client';
 import { AGENT_SETTINGS_SECTIONS } from '@aork/sdk/client';
-import { conversationDisplaySchema, defaultConversationDisplay, defaultPreferences, defaultSettingsNav, openWorkbenchItem, preferencesSchema, readPreferences, WORKBENCH_INSPECTOR, WORKBENCH_INSPECTOR_TABS, WORKBENCH_OPEN_INSPECTOR, WORKBENCH_REOPEN_REPLY, type ConversationDisplayMode, type WorkbenchPreferences, type SettingsNavPreferences, type ReadTrackerContext, type WorkbenchLayoutContext, type InspectorTabContext, type OpenInspectorRequest } from '@aork/contracts/workbench';
+import { conversationDisplaySchema, defaultConversationDisplay, defaultPreferences, defaultSettingsNav, openWorkbenchItem, preferencesSchema, readPreferences, WORKBENCH_INSPECTOR, WORKBENCH_INSPECTOR_TABS, WORKBENCH_OPEN_INSPECTOR, WORKBENCH_REOPEN_REPLY, WORKBENCH_REOPEN_SESSION, type ConversationDisplayMode, type WorkbenchPreferences, type SettingsNavPreferences, type ReadTrackerContext, type WorkbenchLayoutContext, type InspectorTabContext, type OpenInspectorRequest } from '@aork/contracts/workbench';
 import { pendingIndexSchema, type PendingIndex } from '@aork/contracts/interaction';
 import { SESSION_CREATE, sessionReferencesSchema } from '@aork/contracts/session';
 import { readWorkbenchSelection, withWorkbenchSelection } from '@aork/contracts/workspace';
@@ -11,6 +11,7 @@ import { DockGlyph, DockIconButton, DockSurface, TAB_CONTENT_LIMIT, dockedPanes,
 import type { DockController, DockOp, DockSettle, DockTabDescriptor, LayoutState, PaneId, TabId, TabRecord } from '@aork/dock';
 import styles from './workbench.module.css';
 import {observeReadableContent,type ReadableContentObserver}from'./read-visibility.js';
+import { settingsGlyphs } from './settings-icons.js';
 import { movedSettingsOrder, orderSettingsEntries, shiftedSettingsOrder } from './settings-nav.js';
 import { MarkAllRepliesRead, NotificationCenter, useUnreadReplies } from './notification-center.js';
 import { useSaved } from './saved-snapshot.js';
@@ -25,6 +26,8 @@ function go(page: string) {
     location.hash = values.toString();
 }
 type LayoutContext = WorkbenchLayoutContext;
+// Settings edits the saved defaults. Header controls on a phone only toggle a local drawer.
+const SavedDefaults = createContext<Pick<LayoutContext, 'preferences' | 'save' | 'preferencesReady'> | undefined>(undefined);
 function layoutContext(context: unknown): LayoutContext | undefined { return context && typeof context === 'object' && 'preferences' in context && preferencesSchema.safeParse(context.preferences).success && 'save' in context && typeof context.save === 'function' && 'narrow' in context && typeof context.narrow === 'boolean' ? context as LayoutContext : undefined; }
 function useViewportWidth() {
     const [width, setWidth] = useState(() => window.innerWidth);
@@ -59,29 +62,86 @@ function InspectorResize({ width, min, max, resize }: { width: number; min: numb
             resize(next);
         }} />;
 }
-function useDrawer(ref: React.RefObject<HTMLElement | null>, open: boolean, close: () => void) {
-    useEffect(() => { if (!open)
-        return; const before = document.activeElement as HTMLElement | null; const node = ref.current; if (!node)
-        return; const focusable = () => [...node.querySelectorAll<HTMLElement>('button,a,input,select,textarea,[tabindex="0"]')].filter(item => !item.hasAttribute('disabled') && !item.closest('[hidden]')); focusable()[0]?.focus(); const key = (event: KeyboardEvent) => { if (event.key === 'Escape') {
+const overlaySelector = '[role="dialog"], [role="menu"], [role="listbox"]';
+
+/** The Android shell gives the top layer first refusal of Back before navigating its WebView.
+ * Route Escape to the layer itself, never to an underlying editor or terminal. */
+function mobileBack(event: Event) {
+    if (event.defaultPrevented) return;
+    const modal = document.activeElement?.closest<HTMLDialogElement>('dialog[open]')
+        ?? [...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].at(-1);
+    if (modal) {
         event.preventDefault();
-        close();
-    } if (event.key === 'Tab') {
-        const items = focusable();
-        if (!items.length) {
-            event.preventDefault();
-            return;
-        }
-        const first = items[0], last = items.at(-1);
-        if (event.shiftKey && document.activeElement === first) {
-            event.preventDefault();
-            last?.focus();
-        }
-        else if (!event.shiftKey && document.activeElement === last) {
-            event.preventDefault();
-            first?.focus();
-        }
-    } }; node.addEventListener('keydown', key); return () => { node.removeEventListener('keydown', key); if (before?.isConnected)
-        before.focus(); }; }, [open]);
+        if (typeof modal.requestClose === 'function') modal.requestClose();
+        else if (modal.dispatchEvent(new Event('cancel', { cancelable: true }))) modal.close();
+        return;
+    }
+    const overlay = [...document.querySelectorAll<HTMLElement>(overlaySelector)]
+        .filter(node => node.getClientRects().length && !node.closest('[inert]')).at(-1);
+    if (!overlay) return;
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    if (!overlay.dispatchEvent(escape)) event.preventDefault();
+}
+
+/** Some WebViews resize only the visual viewport for the IME. Pinch zoom should still
+ * magnify and pan the original layout, so do not reflow it while the page is zoomed. */
+function useMobileViewport() {
+    useLayoutEffect(() => {
+        const viewport = window.visualViewport;
+        const root = document.documentElement;
+        const measure = () => {
+            if (!viewport || viewport.scale !== 1) return;
+            if (viewport.height < window.innerHeight - 1) root.style.setProperty('--aork-visible-height', viewport.height + 'px');
+            else root.style.removeProperty('--aork-visible-height');
+        };
+        measure();
+        window.addEventListener('aork:back', mobileBack);
+        viewport?.addEventListener('resize', measure);
+        window.addEventListener('resize', measure);
+        return () => {
+            window.removeEventListener('aork:back', mobileBack);
+            viewport?.removeEventListener('resize', measure);
+            window.removeEventListener('resize', measure);
+            root.style.removeProperty('--aork-visible-height');
+        };
+    }, []);
+}
+
+function useDrawer(ref: React.RefObject<HTMLElement | null>, open: boolean, close: () => void) {
+    const dismiss = useRef(close);
+    dismiss.current = close;
+    useEffect(() => {
+        const node = ref.current;
+        if (!open || !node) return;
+        const before = document.activeElement as HTMLElement | null;
+        const focusable = () => [...node.querySelectorAll<HTMLElement>('button,a,input,select,textarea,[tabindex="0"]')]
+            .filter(item => !item.hasAttribute('disabled') && item.getClientRects().length);
+        focusable()[0]?.focus({ preventScroll: true });
+        const key = (event: KeyboardEvent) => {
+            if (event.defaultPrevented || event.isComposing) return;
+            if (event.key === 'Escape') {
+                if (event.target instanceof Element && event.target.closest(overlaySelector + ',dialog') !== node) return;
+                event.preventDefault();
+                dismiss.current();
+            }
+            if (event.key !== 'Tab') return;
+            const items = focusable();
+            const first = items[0], last = items.at(-1);
+            if (!items.length) event.preventDefault();
+            else if (event.shiftKey && document.activeElement === first) {
+                event.preventDefault();
+                last?.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first?.focus();
+            }
+        };
+        node.addEventListener('keydown', key);
+        return () => {
+            node.removeEventListener('keydown', key);
+            if (before?.isConnected) before.focus({ preventScroll: true });
+        };
+    }, [open, ref]);
 }
 /** The semantic tokens the conversation uses (deepseek-harness's dsw aliases, renamed): text tiers, the
  * hover and selected fills, the business blue, state colours, menu and composer materials and the
@@ -186,6 +246,7 @@ function PanelRightGlyph() {
     return <DockGlyph><rect x="2" y="2.5" width="12" height="11" rx="2" /><path d="M10 2.5v11" /></DockGlyph>;
 }
 function Layout({ runtime }: ViewProps) {
+    useMobileViewport();
     const saved = useSaved(runtime, 'workbench.preferences', readPreferences);
     const [preferences, setPreferences] = useState(defaultPreferences);
     const [preferencesReady, setPreferencesReady] = useState(false);
@@ -206,16 +267,23 @@ function Layout({ runtime }: ViewProps) {
         setPreferences(saved.value);
         setPreferencesReady(true);
     }, [saved.value]);
-    function save(update: Partial<WorkbenchPreferences>) { if (narrow && 'sidebarOpen' in update || inspectorOverlay && 'inspectorOpen' in update) {
-        setMobileSurface(update.sidebarOpen ? 'sidebar' : update.inspectorOpen ? 'inspector' : null);
-        update = { ...update };
-        if (narrow)
-            delete update.sidebarOpen;
-        if (inspectorOverlay)
-            delete update.inspectorOpen;
-        if (!Object.keys(update).length)
-            return;
-    } const next = { ...latest.current, ...update }; latest.current = next; setPreferences(next); void runtime.command('workbench.savePreferences', next, crypto.randomUUID()).then(() => setError('')).catch(failure => setError(failure.message)); }
+    function persist(update: Partial<WorkbenchPreferences>) {
+        const next = { ...latest.current, ...update };
+        latest.current = next;
+        setPreferences(next);
+        void runtime.command('workbench.savePreferences', next, crypto.randomUUID())
+            .then(() => setError('')).catch(failure => setError(failure.message));
+    }
+    function save(update: Partial<WorkbenchPreferences>) {
+        if ((narrow && 'sidebarOpen' in update) || (inspectorOverlay && 'inspectorOpen' in update)) {
+            setMobileSurface(update.sidebarOpen ? 'sidebar' : update.inspectorOpen ? 'inspector' : null);
+            update = { ...update };
+            if (narrow) delete update.sidebarOpen;
+            if (inspectorOverlay) delete update.inspectorOpen;
+            if (!Object.keys(update).length) return;
+        }
+        persist(update);
+    }
     const effective = { ...preferences, sidebarOpen: narrow ? mobileSurface === 'sidebar' : preferences.sidebarOpen, inspectorOpen: inspectorOverlay ? mobileSurface === 'inspector' : preferences.inspectorOpen };
     // The layout owns the region's width and close actions so a replaced container never loses
     // them. The default inspector seats them at the end of its tab strip; any other container
@@ -245,13 +313,19 @@ function Layout({ runtime }: ViewProps) {
         if (!leftDrawerOpen) return;
         const close = () => setMobileSurface(null);
         addEventListener(WORKBENCH_REOPEN_REPLY, close);
-        return () => removeEventListener(WORKBENCH_REOPEN_REPLY, close);
+        addEventListener(WORKBENCH_REOPEN_SESSION, close);
+        return () => {
+            removeEventListener(WORKBENCH_REOPEN_REPLY, close);
+            removeEventListener(WORKBENCH_REOPEN_SESSION, close);
+        };
     }, [leftDrawerOpen]);
     useDrawer(rail, narrow && sidebarVisible, () => save({ sidebarOpen: false }));
     useDrawer(inspector, inspectorOverlay && inspectorVisible, () => save({ inspectorOpen: false }));
     return <div className={styles.layout} data-sidebar={sidebarVisible ? 'open' : 'closed'} data-inspector={inspectorVisible ? 'open' : 'closed'} data-wide={preferences.inspectorWide} style={{ gridTemplateColumns: `${railWidth}px minmax(0, 1fr) ${inspectorVisible && !inspectorOverlay ? inspectorWidth : 0}px` }}>
         <aside ref={rail} data-region="left" hidden={!sidebarVisible} className={styles.rail} inert={rightDrawerOpen || undefined} aria-label="工作台侧栏" role={narrow ? 'dialog' : undefined} aria-modal={narrow ? true : undefined}>
-            {runtime.renderView('aork.workbench.sidebar@1', context)}
+            <SavedDefaults.Provider value={{ preferences, preferencesReady, save: persist }}>
+                {runtime.renderView('aork.workbench.sidebar@1', context)}
+            </SavedDefaults.Provider>
         </aside>
         <div className={styles.center} data-region="center" inert={leftDrawerOpen || rightDrawerOpen || undefined}>
             <header className={styles.header}>{runtime.renderView('aork.workbench.header-view@1', context)}</header>
@@ -526,7 +600,10 @@ function InspectorDock({ runtime, context, storageKey, sessionId, params }: { ru
         {!overlay && <DockIconButton label={fullscreen ? '退出全屏' : '全屏右侧栏'} pressed={fullscreen} onClick={() => setFullscreen(value => !value)}>{fullscreen ? <ExitFullscreenGlyph /> : <FullscreenGlyph />}</DockIconButton>}
         {layout?.inspectorChrome}
     </>;
+    const stacked = useViewportWidth() < 600;
     const surface = <DockSurface dock={dock} tabs={descriptors} chrome={chrome}
+        stacked={stacked}
+        labels={stacked ? { splitBlockedNarrow: '屏幕高度不足，收起键盘后再分屏' } : {}}
         canSplit={panes.length < 2}
         canAddTab={paneId => !paneHasKind(state, paneId, GUIDE_KIND)}
         canCloseTab={tabId => !(lone && state.tabs[tabId]?.kind === GUIDE_KIND)}
@@ -702,7 +779,9 @@ function Settings({ runtime, context }: ViewProps) {
         if (entity !== openedOver.current && entity !== NO_ENTITY) close();
     }, [open, entity, close]);
     return <>
-        <button aria-haspopup="dialog" onClick={() => setOpen(true)}>设置</button>
+        <button className={styles.settingsTrigger} aria-haspopup="dialog" onClick={() => setOpen(true)}>
+            <span aria-hidden="true">{runtime.renderIcon?.('settings') ?? settingsGlyphs.settings}</span>设置
+        </button>
         {open && createPortal(<SettingsLayer key={requested ?? ''} runtime={runtime} context={context} initial={requested ?? undefined} close={close} />, document.body)}
     </>;
 }
@@ -725,14 +804,26 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
     const suppressClick = useRef(false);
     // Inert is removed before the drawer's focus restore runs (cleanup follows declaration order).
     useEffect(() => { const root = document.getElementById('root'); if (root) root.setAttribute('inert', ''); return () => { const node = document.getElementById('root'); if (node) node.removeAttribute('inert'); }; }, []);
-    useDrawer(layer, true, close);
+    const width = useViewportWidth();
+    const compact = width < 600;
+    const [showList, setShowList] = useState(() => compact && !initial);
+    const showNavigation = compact && showList;
+    const returnToList = () => setShowList(true);
+    useDrawer(layer, true, compact && !showList ? returnToList : close);
+    // Keep the content mounted behind the navigation so going back never clears form edits.
+    useLayoutEffect(() => {
+        if (!compact || !layer.current) return;
+        const target = showNavigation ? '[data-settings-nav-item][aria-current="page"]' : '[data-settings-nav-back]';
+        layer.current.querySelector<HTMLElement>(target)?.focus({ preventScroll: true });
+    }, [showNavigation, compact]);
     const extensions = runtime.listExtensions('aork.settings.sections@1');
     const entries: SettingsEntry[] = [
-        { key: 'appearance', label: '外观', icon: runtime.icon('settings') },
-        ...extensions.map(extension => ({ key: extension.id, label: extension.label ?? extension.id, icon: extension.icon ? runtime.icon(extension.icon) : '▪', extensionId: extension.id })),
+        { key: 'appearance', label: '外观', icon: 'appearance' },
+        ...extensions.map(extension => ({ key: extension.id, label: extension.label ?? extension.id, icon: extension.icon ?? 'settings', extensionId: extension.id })),
     ];
     const ordered = orderSettingsEntries(entries, nav, recent);
-    const needle = query.trim().toLowerCase();
+    // The icon-only rail hides search. Keep the query for when the field is visible again.
+    const needle = !compact && width < 900 ? '' : query.trim().toLowerCase();
     const searching = needle !== '';
     const hasCcSwitch = extensions.some(extension => extension.id === 'cc-switch:cc-switch');
     const [ccSwitchAvailable, setCcSwitchAvailable] = useState<boolean>();
@@ -758,16 +849,24 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
         { title: '扩展', items: visible.filter(entry => entry.extensionId) },
     ].filter(group => group.items.length);
     const over = dragging?.over;
+    const draggedEntry = dragging && entries.find(entry => entry.key === dragging.key);
+    function sectionIcon(entry: SettingsEntry) {
+        const fallback = Object.hasOwn(settingsGlyphs, entry.icon)
+            ? settingsGlyphs[entry.icon as keyof typeof settingsGlyphs] : settingsGlyphs.settings;
+        return <span aria-hidden="true" className={styles.settingsNavIcon} data-settings-icon={entry.icon}>
+            {runtime.renderIcon?.(entry.icon) ?? fallback}
+        </span>;
+    }
 
     // Opening a section makes it the most recently used one.
     const currentKey = current.key;
     useEffect(() => {
-        if (recentList.current[0] === currentKey) return;
+        if (showNavigation || recentList.current[0] === currentKey) return;
         const next = [currentKey, ...recentList.current.filter(key => key !== currentKey)].slice(0, SETTINGS_RECENT_LIMIT);
         recentList.current = next;
         setRecent(next);
         try { localStorage.setItem(SETTINGS_RECENT_STORE, JSON.stringify(next)); } catch { /* it stays in memory */ }
-    }, [currentKey]);
+    }, [currentKey, showNavigation]);
     // Escape during a drag cancels the drag alone; the drawer's own Escape still closes the layer.
     useEffect(() => {
         if (!dragging) return;
@@ -851,17 +950,22 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
         event.preventDefault();
         commitMove(key, order);
     }
-    return <div ref={layer} className={styles.settingsLayer} role="dialog" aria-modal="true" aria-label="设置" data-settings-dragging={dragging ? '' : undefined}>
+    return <div ref={layer} className={styles.settingsLayer} role="dialog" aria-modal="true" aria-label="设置" data-settings-list={showNavigation} data-settings-dragging={dragging ? '' : undefined}>
         <aside className={styles.settingsNav} aria-label="设置导航">
-            <button type="button" className={styles.settingsBack} aria-label="返回工作台" onClick={close}>‹ 返回</button>
+            <button type="button" className={styles.settingsBack} aria-label="返回工作台" title="返回工作台" onClick={close}>
+                {settingsGlyphs.back}<span>返回</span>
+            </button>
             <div className={styles.settingsNavTools}>
-                <input className={styles.settingsSearch} type="search" placeholder="搜索设置" aria-label="搜索设置" value={query} onChange={event => setQuery(event.target.value)} />
+                <label className={styles.settingsSearch}>
+                    {settingsGlyphs.search}
+                    <input type="search" placeholder="搜索设置" aria-label="搜索设置" value={query} onChange={event => setQuery(event.target.value)} />
+                </label>
                 <SettingsSortMenu value={nav.sort} choose={sort => layout?.save({ settingsNav: { sort, order: nav.order } })} />
             </div>
             <nav className={styles.settingsNavList}>
                 {groups.map(group => <div key={group.title} className={styles.settingsNavGroup}>
                     <p className={styles.settingsNavGroupTitle}>{group.title}</p>
-                    {/* The name stays on the button itself: below 900px the label is hidden and only the icon draws. */}
+                    {/* The name stays on the button itself even on an icon-only rail. */}
                     {group.items.map(entry => {
                         // Reordering needs the whole list and a sibling to trade places with.
                         const movable = !searching && group.items.length > 1;
@@ -872,6 +976,7 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
                             onClick={() => {
                                 if (suppressClick.current) { suppressClick.current = false; return; }
                                 setActive(entry.key);
+                                setShowList(false);
                                 if (readWorkbenchSelection(location.hash).settings !== null) {
                                     location.hash = withWorkbenchSelection(location.hash, { settings: entry.key });
                                 }
@@ -879,7 +984,7 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
                             onKeyDown={movable ? event => itemKeyDown(event, entry.key) : undefined}
                             onPointerDown={movable ? event => itemPointerDown(event, entry.key) : undefined}
                             onPointerMove={itemPointerMove} onPointerUp={itemPointerUp} onPointerCancel={itemPointerCancel} onLostPointerCapture={() => setDragging(undefined)}>
-                            <span aria-hidden="true" className={styles.settingsNavIcon}>{entry.icon}</span><span className={styles.settingsNavLabel}>{entry.label}</span>
+                            {sectionIcon(entry)}<span className={styles.settingsNavLabel}>{entry.label}</span>
                             {movable && <span aria-hidden="true" className={styles.settingsNavGrip} data-settings-nav-grip="">
                                 <svg width="12" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="5" r="1.6" /><circle cx="15" cy="5" r="1.6" /><circle cx="9" cy="12" r="1.6" /><circle cx="15" cy="12" r="1.6" /><circle cx="9" cy="19" r="1.6" /><circle cx="15" cy="19" r="1.6" /></svg>
                             </span>}
@@ -891,7 +996,13 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
             <footer className={styles.settingsNavFooter}>{runtime.renderView('aork.auth.controls@1')}</footer>
         </aside>
         <section className={styles.settingsPanel} aria-label="设置内容">
-            <header className={styles.settingsBreadcrumb}><span>设置</span><span aria-hidden="true">›</span><strong>{current?.label ?? '设置'}</strong></header>
+            <header className={styles.settingsBreadcrumb}>
+                {compact ? <button type="button" className={styles.settingsBack} aria-label="返回设置列表" data-settings-nav-back onClick={returnToList}>
+                    {settingsGlyphs.back}设置
+                </button> : <><span>设置</span><span aria-hidden="true">›</span></>}
+                <strong>{current?.label ?? '设置'}</strong>
+                {compact && <button type="button" className={styles.settingsBack} aria-label="返回工作台" onClick={close}>完成</button>}
+            </header>
             <main className={styles.settingsContent}>
                 {/* A section root carrying data-settings-layout="wide" opts out of the centred column (workbench.module.css). */}
                 <div className={styles.settingsColumn}>
@@ -904,7 +1015,9 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
         </section>
         <span role="status" className={styles.settingsSrOnly}>{announcement}</span>
         <span id={reorderHint} className={styles.settingsSrOnly}>按 Alt+↑ 或 Alt+↓ 调整顺序</span>
-        {dragging && <div className={styles.settingsNavGhost} style={{ left: dragging.x + 10, top: dragging.y + 8 }} aria-hidden="true">{entries.find(entry => entry.key === dragging.key)?.label}</div>}
+        {dragging && draggedEntry && <div className={styles.settingsNavGhost} style={{ left: dragging.x + 10, top: dragging.y + 8 }} aria-hidden="true">
+            {sectionIcon(draggedEntry)}<span className={styles.settingsNavLabel}>{draggedEntry.label}</span>
+        </div>}
     </div>;
 }
 /** The settings navigation's order menu: three automatic orders and the manual one. Choosing keeps
@@ -928,7 +1041,7 @@ function SettingsSortMenu({ value, choose }: { value: SettingsNavPreferences['so
     return <div ref={root} className={styles.settingsSort} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}
         onKeyDownCapture={event => { if (open && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } }}>
         <button ref={trigger} type="button" className={styles.settingsSortTrigger} aria-label="排序方式" title="排序方式" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5M7 9l5-5 5 5" /></svg>
+            {settingsGlyphs.sort}
         </button>
         {open && <div ref={menu} role="menu" aria-label="排序方式" className={styles.settingsSortMenu} onKeyDown={event => {
             const items = [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])];
@@ -941,51 +1054,44 @@ function SettingsSortMenu({ value, choose }: { value: SettingsNavPreferences['so
             <p className={styles.settingsSortHeading}>排序方式</p>
             {SETTINGS_SORTS.map(sort => <button key={sort} type="button" role="menuitemradio" aria-checked={value === sort} className={styles.settingsSortItem}
                 onClick={() => { close(); if (sort !== value) choose(sort); }}>
-                <span aria-hidden="true" className={styles.settingsSortCheck}>{value === sort && <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5" /></svg>}</span>{SETTINGS_SORT_LABELS[sort]}
+                {settingsGlyphs[sort]}{SETTINGS_SORT_LABELS[sort]}
+                <span aria-hidden="true" className={styles.settingsSortCheck}>{value === sort && <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5" /></svg>}</span>
             </button>)}
             <p className={styles.settingsSortHint}>拖动入口，或聚焦后按 Alt+↑ / Alt+↓ 调整顺序。</p>
         </div>}
     </div>;
 }
-/** 主题三态分段控件的三枚图标（cc-switch GeneralSection 的 Monitor / Sun / Moon 等价内联画法）。 */
-function ThemeGlyph({ kind }: { kind: 'system' | 'light' | 'dark' }) {
-    const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
-    if (kind === 'system') {
-        return <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" {...stroke}><rect x="2" y="4" width="20" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></svg>;
-    }
-    if (kind === 'light') {
-        return <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" {...stroke}><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></svg>;
-    }
-    return <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" {...stroke}><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" /></svg>;
-}
 const conversationDisplayLabels: Record<ConversationDisplayMode, string> = {
     compact: '简洁', standard: '标准', detailed: '详细', verbose: '完全展开',
 };
-function AppearanceSection({ layout }: { layout: LayoutContext | undefined }) {
+function AppearanceSection({ layout: fallback }: { layout: LayoutContext | undefined }) {
+    const layout = useContext(SavedDefaults) ?? fallback;
     const theme = layout?.preferences.theme ?? 'system';
     return <div className={styles.settingsCard}>
         <div className={styles.settingsRow}>
             <div className={styles.settingsRowText}>
-                <strong>明暗</strong>
+                <strong>{settingsGlyphs.contrast}明暗</strong>
                 <span>选择浅色、深色或跟随系统的界面外观。</span>
             </div>
             <div className={styles.settingsSegmented} role="radiogroup" aria-label="明暗">
-                {/* 图标 + 文案的排布用内联样式：settingsSegmented 的按钮样式在 workbench.module.css（本包清单外）。 */}
-                {(['light', 'dark', 'system'] as const).map(value => <button key={value} type="button" role="radio" aria-checked={theme === value} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={() => layout?.save({ theme: value as WorkbenchPreferences['theme'] })}><ThemeGlyph kind={value} />{({ light: '月之亮面', dark: '月之暗面', system: '跟随系统' })[value]}</button>)}
+                {(['light', 'dark', 'system'] as const).map(value => <button key={value} type="button" role="radio" aria-checked={theme === value}
+                    onClick={() => layout?.save({ theme: value })}>
+                    {settingsGlyphs[value]}{({ light: '月之亮面', dark: '月之暗面', system: '跟随系统' })[value]}
+                </button>)}
             </div>
         </div>
         <div className={styles.settingsRow}>
             <div className={styles.settingsRowText}>
-                <strong>左栏</strong>
+                <strong>{settingsGlyphs.sidebar}左栏</strong>
                 <span>工作台侧栏的默认开关状态。</span>
             </div>
             <div className={styles.settingsSegmented} role="radiogroup" aria-label="左栏默认开关">
-                <button type="button" role="radio" aria-checked={layout?.preferences.sidebarOpen === true} onClick={() => layout?.save({ sidebarOpen: true })}>展开</button>
-                <button type="button" role="radio" aria-checked={layout?.preferences.sidebarOpen === false} onClick={() => layout?.save({ sidebarOpen: false })}>收起</button>
+                <button type="button" role="radio" aria-checked={layout?.preferences.sidebarOpen === true} onClick={() => layout?.save({ sidebarOpen: true })}>{settingsGlyphs.expand}展开</button>
+                <button type="button" role="radio" aria-checked={layout?.preferences.sidebarOpen === false} onClick={() => layout?.save({ sidebarOpen: false })}>{settingsGlyphs.collapse}收起</button>
             </div>
         </div>
         <label className={styles.settingsRow}>
-            <span className={styles.settingsRowText}><strong>工作步骤展示</strong></span>
+            <span className={styles.settingsRowText}><strong>{settingsGlyphs.steps}工作步骤展示</strong></span>
             <select className={styles.settingsSelect} value={layout?.preferences.conversationDisplay ?? defaultConversationDisplay}
                 disabled={!layout || layout.preferencesReady === false} onChange={event => {
                     const selected = conversationDisplaySchema.safeParse(event.currentTarget.value);
@@ -1084,4 +1190,13 @@ function ReadTracker({ runtime, context }: ViewProps) {
 }
 
 export function activate(context: ClientPluginContext) { for (const [id, view] of Object.entries({ layout: Layout, sidebar: Sidebar, header: Header, main: Main, inspector: Inspector, home: Home, settings: Settings, menu: Menu, notifications: Notifications, pending: Pending, unread: Unread, 'read-tracker': ReadTracker }))
-    context.registerView(id, view); context.registerExtension('pending-link', PendingLink);context.registerExtension('new-session',NewSession);context.registerExtension('menu-pending',()=> <button role="menuitem" onClick={()=>go('pending')}>待处理请求</button>);context.registerExtension('menu-unread',()=> <button role="menuitem" onClick={()=>go('unread')}>未读回复</button>);context.registerExtension('unread-indicator',NotificationEntry); context.registerTheme('theme', { version: 1, tokens: { ...light, '--aork-font': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif' } }); context.registerIcons('icons', { version: 1, icons: { workspace: '▣', settings: '⚙', diagnostics: 'ⓘ', pending: '◷', session: '◌', files: '▥', unread: '●', plugins: '⬡', terminal: '❯', browser: '◎', preview: '▤' } }); }
+    context.registerView(id, view); context.registerExtension('pending-link', PendingLink);context.registerExtension('new-session',NewSession);context.registerExtension('menu-pending',()=> <button role="menuitem" onClick={()=>go('pending')}>待处理请求</button>);context.registerExtension('menu-unread',()=> <button role="menuitem" onClick={()=>go('unread')}>未读回复</button>);context.registerExtension('unread-indicator',NotificationEntry); context.registerTheme('theme', { version: 1, tokens: { ...light, '--aork-font': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif' } });
+    context.registerIcons('icons', {
+        version: 1,
+        glyphs: settingsGlyphs,
+        icons: {
+            workspace: '▣', settings: '⚙', diagnostics: 'ⓘ', pending: '◷', session: '◌', files: '▥', unread: '●',
+            plugins: '⬡', terminal: '❯', browser: '◎', preview: '▤', appearance: '◐', agents: '⌨', bots: '⚇', 'cc-switch': '⇄', proxy: '⑂',
+        },
+    });
+}

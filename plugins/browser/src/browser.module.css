@@ -91,6 +91,13 @@
   visibility: visible;
   opacity: 1;
 }
+@media (pointer: coarse) {
+  .toolbar { height: auto; min-height: 48px; gap: 2px; padding: 4px; }
+  .root .tool { width: 36px; height: 40px; }
+  .root .address { height: 40px; font-size: 15px; padding-right: 36px; }
+  .root .addressChanged { top: 12px; }
+  .toolbar:has(.addressBox:focus-within) > .tool { display: none; }
+}
 
 /* The page went somewhere unreadable: the address stays as last asked, greyed and marked. */
 .root .addressUnknown {

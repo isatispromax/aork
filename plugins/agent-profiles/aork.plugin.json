@@ -24,7 +24,7 @@
         "target": "aork.settings.sections@1",
         "order": 10,
         "label": "Agent 选项",
-        "icon": "session"
+        "icon": "agents"
       },
       {
         "id": "profiles",

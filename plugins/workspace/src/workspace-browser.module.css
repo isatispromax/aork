@@ -248,7 +248,7 @@
   cursor: pointer;
   -webkit-user-select: none;
   user-select: none;
-  touch-action: none;
+  touch-action: pan-y pinch-zoom;
   outline: none;
   color: var(--aork-text);
 }
@@ -286,8 +286,7 @@
 .projectText { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; line-height: 20px; }
 
-/* Row actions: shown under the pointer, while the row's menu is open, and always on a touch device —
-   there only while the group is expanded. 24px targets whose compensated margins keep the row compact. */
+/* Row actions stay accessible even on a collapsed group on touch screens. */
 .rowActions { flex: none; height: 20px; display: none; align-items: center; gap: 12px; }
 @media (hover: hover) {
   .rowActions { display: none; }
@@ -299,9 +298,13 @@
 @media (hover: hover) {
   .browser .projectRow .iconButton:hover { background: var(--browser-hover); color: var(--aork-text); }
 }
-@media (hover: none) {
-  .browser .projectRow .rowActions { display: inline-flex; }
-  .browser .projectRow[aria-expanded='false'] .rowActions { display: none; }
+@media (any-pointer: coarse), (hover: none) {
+  .browser .projectRow { height: 44px; padding-inline-end: 2px; }
+  .browser .projectRow .rowActions { display: inline-flex; height: auto; gap: 0; }
+  .browser .projectRow .iconButton { width: 40px; height: 40px; margin: 0; }
+  .browser .projectRow .iconButton > svg { width: 17px; height: 17px; }
+  .browser .sectionHeader { height: 44px; }
+  .browser .sectionHeader .iconButton { width: 38px; height: 38px; }
 }
 
 /* The empty list: a glyph over its text and the way out, centred. */

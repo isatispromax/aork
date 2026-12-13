@@ -77,6 +77,11 @@ function AgentOptionsSettings({ runtime }: ViewProps) {
     { id: 'cc-switch', title: 'CC Switch', providers: available.filter(provider => provider.id.startsWith(CC_SWITCH_PROVIDER_PREFIX)) },
   ];
 
+  function headingIcon(id: string) {
+    const icon = runtime.renderIcon?.(id);
+    return icon && <span className={styles.headingIcon} aria-hidden="true">{icon}</span>;
+  }
+
   function optionActionId(providerId: string, list: 'available' | 'selected') {
     return `${groupHeadingId}-${list}-action-${providerId}`;
   }
@@ -149,10 +154,10 @@ function AgentOptionsSettings({ runtime }: ViewProps) {
     {optionError && <p className={styles.reading} role="alert">{optionError}</p>}
     {overview.value && <nav className={styles.providerNavigation} aria-label="Agent 选项导航">
       <section className={styles.optionGroup} aria-labelledby={`${groupHeadingId}-available`}>
-        <h2 id={`${groupHeadingId}-available`}>可用 Agent</h2>
+        <h2 id={`${groupHeadingId}-available`}>{headingIcon('agents')}可用 Agent</h2>
         {sources.map(source => <section key={source.id} className={styles.optionSource} aria-labelledby={`${groupHeadingId}-${source.id}`}>
           <div className={styles.optionHeading}>
-            <h3 id={`${groupHeadingId}-${source.id}`}>{source.title}</h3>
+            <h3 id={`${groupHeadingId}-${source.id}`}>{headingIcon(source.id)}{source.title}</h3>
             {source.id === 'cc-switch' && ccSwitchHref && <a href={ccSwitchHref}>管理 CC Switch</a>}
           </div>
           {source.providers.length > 0
@@ -160,12 +165,12 @@ function AgentOptionsSettings({ runtime }: ViewProps) {
             : <p>暂无可用 Agent。</p>}
         </section>)}
         {unavailable.length > 0 && <details className={styles.unavailableOptions}>
-          <summary>未就绪的 Agent</summary>
+          <summary>{headingIcon('unavailable')}未就绪的 Agent</summary>
           <ul>{unavailable.map(provider => optionRow(provider, 'unavailable'))}</ul>
         </details>}
       </section>
       <section className={styles.optionGroup} aria-labelledby={`${groupHeadingId}-selected`}>
-        <h2 id={`${groupHeadingId}-selected`} ref={optionsHeading} tabIndex={-1}>会话 Agent 选项</h2>
+        <h2 id={`${groupHeadingId}-selected`} ref={optionsHeading} tabIndex={-1}>{headingIcon('session')}会话 Agent 选项</h2>
         {added.length > 0
           ? <ul>{added.map(provider => optionRow(provider, 'selected'))}</ul>
           : <p>从可用 Agent 中添加会话选项。</p>}

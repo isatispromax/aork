@@ -399,6 +399,17 @@
   color: var(--pm-text);
 }
 
+.segmentIcon {
+  display: inline-flex;
+  margin-inline-end: 6px;
+  font-size: 15px;
+  line-height: 1;
+}
+
+@container (max-width: 300px) {
+  .tabs .segment { padding-inline: 6px; }
+}
+
 .segment[aria-pressed='true'] {
   color: var(--pm-text);
   font-weight: 600;
@@ -589,4 +600,24 @@
   .repair {
     display: none;
   }
+}
+
+@media (pointer: coarse) {
+  .panel { --pm-control: 40px; }
+  .segment, .small .segment { min-height: 38px; }
+  .small .segment { padding-inline: 10px; }
+}
+
+@container (max-width: 425px) {
+  .tabs .segmented { width: 100%; box-sizing: border-box; }
+  .tabs .segment { flex: 1; padding-inline: 4px; }
+  .segmentIcon { margin-inline-end: 4px; }
+  .controls { flex-wrap: wrap; }
+  .saveBar { gap: 6px; padding: 8px; }
+  .saveActions { gap: 6px; }
+}
+
+/* A landscape phone or an open keyboard can leave less room than the sticky bar. */
+@media (max-height: 480px) {
+  .saveBar { position: static; }
 }

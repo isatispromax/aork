@@ -2,10 +2,10 @@
  * injected, so it is unit-tested in Node: the body gives it animation frames and timeouts.
  * Keystrokes arrive one event at a time; sending each as its own request would flood the Host
  * while a key is held down. What is typed during a frame — or while an earlier write is in
- * flight — waits and goes in the next write. A write that fails for a reason that may pass is
- * tried again; one that fails because the terminal is gone gives up. */
+ * flight — waits and goes in the next write. Only a known undelivered write may be retried.
+ * If the reply was lost, discard queued bytes and wait for explicit user acknowledgement. */
 
-export type SendResult = 'sent' | 'retry' | 'stopped';
+export type SendResult = 'sent' | 'retry' | 'stopped' | 'uncertain';
 
 /** How much may wait to be sent. Past it the oldest of what is typed is dropped: a paste larger
  * than this is more than a terminal can be trusted to take in one go. */
@@ -19,6 +19,18 @@ export class InputQueue {
   private scheduled = false;
   private dropped = 0;
   private stopped = false;
+  private uncertain = false;
+  private readonly listeners = new Set<() => void>();
+  readonly isUncertain = () => this.uncertain;
+  readonly subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+
+  private setUncertain(uncertain: boolean): void {
+    this.uncertain = uncertain;
+    for (const listener of this.listeners) listener();
+  }
 
   /** @param send - Carries one bounded write; says how it went.
    * @param frame - Runs a callback on the next animation frame.
@@ -56,6 +68,11 @@ export class InputQueue {
         const chunk = this.take(this.writeBytes);
         const result = await this.send(chunk);
         if (result === 'sent') continue;
+        if (result === 'uncertain') {
+          this.stop();
+          this.setUncertain(true);
+          return;
+        }
         this.chunks.unshift(chunk);
         this.size += chunk.length;
         // The terminal is gone: nothing sent now would reach it.
@@ -68,7 +85,7 @@ export class InputQueue {
   /** Gives up on the terminal: what is waiting is dropped and nothing more is sent. */
   stop(): void { this.stopped = true; this.clear(); }
   /** Lets a terminal started in this one's place be written to again. */
-  revive(): void { this.stopped = false; }
+  revive(): void { this.stopped = false; this.setUncertain(false); }
 
   private clear(): void { this.chunks = []; this.size = 0; }
 

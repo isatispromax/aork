@@ -89,6 +89,12 @@
   border: 0.5px solid var(--aork-border);
   border-radius: 8px;
 }
+@media (pointer: coarse) {
+  .toolbar { height: auto; min-height: 48px; overflow-x: auto; }
+  .root .tool { width: 36px; height: 40px; }
+  .root .openWith select { height: 40px; }
+  .name { min-width: 32px; }
+}
 
 .content {
   position: relative;

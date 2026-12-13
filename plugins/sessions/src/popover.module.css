@@ -29,3 +29,8 @@
 @keyframes popover-panel-in {
   from { opacity: 0; }
 }
+
+@media (any-pointer: coarse) {
+  .panel { max-height: min(460px, calc(100dvh - 16px)); overscroll-behavior: contain; }
+  .panel > * { flex-shrink: 0; }
+}

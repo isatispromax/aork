@@ -29,7 +29,7 @@
   cursor: pointer;
   -webkit-user-select: none;
   user-select: none;
-  touch-action: none;
+  touch-action: pan-y pinch-zoom;
   outline: none;
 }
 
@@ -139,10 +139,12 @@
 }
 
 /* Without a hover the action and the pending label stay; only timestamps give up their place. */
-@media (hover: none) {
-  .actions { display: inline-flex; }
+@media (any-pointer: coarse), (hover: none) {
+  .row, .searchRow { min-height: 44px; padding-inline-end: 2px; }
+  .row .actions { display: inline-flex; }
   .row .time { display: none; }
-  .root .iconButton { margin: -4px -6px -4px -4px; }
+  .root .iconButton { width: 40px; height: 40px; margin: 0; }
+  .root .watermark { min-height: 40px; }
 }
 
 /* Session drag insertion marker: a leading chevron and a 2px rule between rows, absolutely positioned
@@ -337,4 +339,6 @@
 
 @media (pointer: coarse) {
   .dialog .input { font-size: 16px; }
+  .menu { max-height: calc(100dvh - 24px); overflow-y: auto; overscroll-behavior: contain; }
+  .menu .menuItem { height: 44px; font-size: 14px; }
 }

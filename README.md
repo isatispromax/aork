@@ -4,6 +4,8 @@
 
 Aork 是由插件组成的个人远程 AI 工作台。当前本地实现覆盖工单 02–15：真实 Host、独立插件、公开 UI 装配、dsh 风格的 Token 访问控制、持久化工作区（顶层组织单位，绑定服务器目录）、文件浏览编辑、Agent Profile 与加密手动凭据、Session 历史（可归档，并按闲置天数自动归档）。现已通过实际外部 ACP 测试进程完成 Run 的原子受理、初始化、原生会话创建、持久工作区占用和确认结束。已接通文本 Turn、持久化流式回答、工具报告、持久队列、一致快照与断线重连、权限请求单次响应及真实取消。权限响应完成本地写入只显示“已发送响应”，不表示 Agent 已应用批准。默认发行组合现带 `providers-acp` 插件：Claude Code、Codex、Gemini CLI、Antigravity、CodeBuddy、GitHub Copilot CLI、DeepSeek Harness、Grok Build、Hermes Agent、Kimi Code、MiniMax Code、Oh My Pi、OpenCode、Qoder CLI 与自定义 ACP 命令共 15 种 Agent 类型在服务器上被发现，「设置 → Agent 配置 → 应用管理」在执行宿主上检查版本，并为支持的安装来源提供安装、升级与卸载。已有发行组合可以在「设置 → 插件」启用 `agent-applications`。Git 功能尚未实现；默认组合启动不代表完整产品已完成。
 
+默认组合包含 [Bots 插件](docs/bots.md)，可从侧栏创建带长期记忆的 Bot、组织群聊、设置定时任务。已有实例请按说明启用。
+
 ## 本机运行
 
 使用 `.node-version` 指定的 **Node 24.22.3** 和 **pnpm 10.30.2**。依赖为精确版本和提交的 lockfile。原生依赖 `better-sqlite3`、`fs-ext` 需要相应 C/C++ 编译工具，不要跨 Node ABI 复用 `node_modules`。
@@ -39,6 +41,12 @@ Web 开发默认用 `.aork/personal`，桌面开发默认用 `~/.aork/desktop`�
 界面永远来自目标 Host：外壳不打包工作台，远程模式下客户端与服务端没有版本偏差，离线不可用。外壳自己启动本机宿主，用独立的数据目录 `~/.aork/desktop`，与命令行维护所用的目录分开。接入远程宿主只需填一次地址、粘贴一次启动链接，走宿主既有的 Token 交换路由；证书走系统信任链，外壳不做例外。关掉窗口只是收进托盘；从托盘退出时外壳向宿主写一行显式停机指令，宿主按同一套关闭流程优雅停机并释放数据目录锁。v1 只做 macOS，先出未签名包。
 
 [桌面外壳说明](docs/desktop/shell.md) 记录启动、远程接入、退出语义、数据目录、深链接与通知的完整行为。
+
+## 安卓应用与手机浏览器
+
+在电脑上打开「手机接入」，开启局域网接入并生成配对码。使用 Aork 安卓应用扫码，核对两端的六位确认码，在电脑上允许配对。已有可信 HTTPS 地址的 Host 也可以为手机浏览器生成独立邀请。工作区、会话和运行实例由同一个 Host 持有，手机离线或锁屏不会结束任务。
+
+用 Android Studio 打开 `apps/android`，或在仓库根目录执行 `./build android` 构建 Android 10 以上的测试 APK。安装说明、设备管理、网络要求和验收步骤见[移动接入](docs/mobile-access.md)。
 
 ## Token 与浏览器授权
 
@@ -108,6 +116,7 @@ pnpm test:browser
 | 位置 | 职责 |
 | --- | --- |
 | `apps/server` | 启动、装配、同锁本地维护分发 |
+| `apps/android` | 安卓外壳、配对、设备上的文件选择和下载、后台提醒 |
 | `apps/web` | 引导、共享模块加载、访问强制及最小错误兜底 |
 | `apps/desktop` | 桌面外壳：窗口、托盘、通知、深链接、自动更新、宿主切换与进程编排；不持有业务界面，不新增 preload 桥与 IPC 契约 |
 | `packages/sdk` | 0.1.x 公开 server/client/maintenance 契约与静态校验 |
@@ -119,6 +128,7 @@ pnpm test:browser
 | `packages/contracts` | 所属领域的公开版本化数据／语义服务契约 |
 | `plugins/workspace` | Workspace schema、迁移、Drizzle 编译、目录校验与浏览、文件服务／写入协调、命令与可替换浏览界面 |
 | `plugins/plugin-diagnostics` | 受保护的诊断查询、可替换诊断视图及设置扩展 |
+| `plugins/bots` | Bot 主页、模板、记忆、群组和 Host 定时任务 |
 | `plugins/sessions` | Session 身份、Run／Turn 投影、文本受理、流式消息／工具报告、取消、思考／计划／提问／子代理行、任务停靠条与待发队列及公开会话视图 |
 | `plugins/runtime-acp` | ACP initialize／new／prompt／cancel、持久操作意图／事实、活响应通道、真实响应写入观察与有界协议流 |
 | `plugins/interactions` | 权限请求投影、一次性响应领取、授权查询／快照及公开可替换卡片／审批表单 |
@@ -139,6 +149,8 @@ SDK 保持 0.x，未承诺长期稳定兼容。已实现 Workspace 业务命令�
 ## 第三方来源与声明
 
 右栏的停靠外壳、会话浏览器与设置层，新建会话与会话界面（问候、输入卡片、思考／计划／提问／子代理行、任务停靠条），以及终端、浏览器、文档预览三种面板，形态取自 deepseek-harness（dsh，MIT 许可，Copyright (c) 2026 DeepSeek）；任务列表、子代理行与时段问候取自 ZCode（Apache-2.0）；ACP 适配器发现、登录 shell 环境与认证重试取自 orca（MIT 许可，Copyright (c) 2026 Lovecast Inc.）与 t3code（MIT 许可）。逐段移植其实现的文件在源码里带有来源声明；其余部分按同一形态为 Aork 重写，不包含这些项目的运行时代码，也没有使用它们的插件框架。
+
+手机配对二维码使用 `qrcode-terminal` 0.12.0 中的 QRCode for JavaScript（MIT，Copyright (c) 2009 Kazuhiko Arase）。安卓外壳使用 ZXing Core 和 OkHttp，在设备上扫码并连接用户选择的 Host。
 
 随插件包打入的第三方库都是纯 JavaScript：`@xterm/xterm` 与 `@xterm/addon-fit`（MIT，终端）、`marked`（MIT）与 `DOMPurify`（MPL-2.0 或 Apache-2.0，Markdown 渲染与消毒）、`highlight.js`（BSD-3-Clause，源码着色）。
 

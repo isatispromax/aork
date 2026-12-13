@@ -24,7 +24,7 @@
         "target": "aork.settings.sections@1",
         "order": 20,
         "label": "Aork 连接与代理",
-        "icon": "settings"
+        "icon": "proxy"
       }
     ]
   },

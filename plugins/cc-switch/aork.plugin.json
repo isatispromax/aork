@@ -17,7 +17,7 @@
       "target": "aork.settings.sections@1",
       "order": 15,
       "label": "CC Switch",
-      "icon": "plugins"
+      "icon": "cc-switch"
     }]
   }
 }

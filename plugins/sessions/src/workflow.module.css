@@ -372,3 +372,8 @@
   .progress { font-size: 11px; }
   .body { padding: 10px; }
 }
+
+@media (any-pointer: coarse) {
+  .graphViewport { touch-action: pan-x pan-y pinch-zoom; }
+  .phaseRoster .graphNode, .source button { min-height: 40px; }
+}

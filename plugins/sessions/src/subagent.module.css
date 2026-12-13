@@ -143,3 +143,8 @@
 @media (prefers-reduced-motion: no-preference) {
   .disclosureChevron { transition: rotate 120ms ease; }
 }
+
+@media (any-pointer: coarse) {
+  .activity { min-height: 44px; }
+  .inspectButton { width: 40px; height: 40px; }
+}

@@ -58,7 +58,9 @@ pnpm start --data-dir .aork/blank-selected --port 6688 --insecure-loopback
 
 manifest 的 `ui.providers` 声明独占视图候选；只有 profile 的 `ui.providers` 显式选择才能使用。manifest 另可声明 `ui.extensions: [{ id, target, order }]`。扩展 ID 在包内稳定，profile 使用 `plugin-id:extension-id` 设置 `order` 和 `hidden`。排序先按显式 order（未配置时使用声明值），再按完整稳定 ID；安装与注册先后顺序没有选择权。
 
-SDK 0.1.0 发布十个扩展目标：`aork.workbench.navigation@1`、`aork.workbench.header@1`、`aork.workbench.toolbar@1`、`aork.workbench.menu-items@1`、`aork.workbench.notification-sources@1`、`aork.workbench.rail-sections@1`、`aork.workbench.conversation@1`、`aork.workbench.inspector-tabs@1`、`aork.settings.sections@1` 与 `aork.sessions.input-extensions@1`。作者通过 `context.registerExtension(id, Component)` 注册，通过 `runtime.renderExtensions(target)` 组合。默认工作台与示例使用同一契约；每项扩展有自己的错误边界。主题与语义图标同样由 profile 明确选择，其设置和扩展呈现偏好纳入图哈希。
+SDK 0.1.0 支持的扩展目标包括 `aork.workbench.navigation@1`、`aork.workbench.header@1`、`aork.workbench.toolbar@1`、`aork.workbench.menu-items@1`、`aork.workbench.notification-sources@1`、`aork.workbench.rail-sections@1`、`aork.workbench.conversation@1`、`aork.workbench.inspector-tabs@1`、`aork.settings.sections@1`、`aork.agent.settings.sections@1`、`aork.sessions.input-extensions@1` 和 `aork.sessions.draft-actions@1`。作者通过 `context.registerExtension(id, Component)` 注册，通过 `runtime.renderExtensions(target)` 组合。默认工作台与示例使用同一契约；每项扩展有自己的错误边界。主题与语义图标同样由 profile 明确选择，其设置和扩展呈现偏好纳入图哈希。
+
+新建会话和会话输入框都提供 `aork.sessions.draft-actions@1`。扩展从 `@aork/contracts/input` 的 `SessionDraftContext` 读取当前草稿、附件存在状态和禁用状态，通过 `replaceText` 修改草稿。异步操作结束时需检查草稿和会话是否仍匹配。可参考 [Bots 的提及操作](../plugins/bots/src/mention.tsx)。
 
 bootstrap 返回 API、SDK、Host 代次、当前图哈希及内容哈希资产。命令携带当前图哈希；旧图请求得到 `RELOAD_REQUIRED`，处理器不会执行。安装新包不会自动刷新旧页面、自动选择新 UI 或接管已有运行环境。
 
@@ -125,6 +127,10 @@ bootstrap 返回 API、SDK、Host 代次、当前图哈希及内容哈希资产�
 全部正常 UI 不可用时，停止 Host 后用维护者保存的完整 profile 执行 `pnpm aork profile apply <file> --data-dir <directory>` 再启动。维护入口取得同一 OS 独占锁，校验静态图后读取公开 persistence 声明，以 allowMigrations:false 绑定现有模式；不调用 activate，不执行 DDL，失败保留原 profile。它可恢复已有组合或首次选定已安装且无需迁移的候选。Host 在 SQLite 同一事务保存 profile 及曾选择的 ID／版本历史；删除 profile 条目也不能绕过版本维护门禁。已有状态但没有可确认版本历史的新 ID 拒绝接管。冲突 schema、新归档安装和已有 ID 更换版本仍属于后续维护工单。首次成功启动之后的普通启动沿用已存在的 schema。诊断 profile 省略配置，不能代替维护者保管的完整源文件。可信同源 UI 和 server 插件不是恶意代码沙箱。
 
 已初始化的实例可以在停止 Host 后使用 `pnpm aork plugin enable <id> <version> --data-dir <directory>` 启用已安装的精确版本。该命令在同一实例锁下验证组合，沿用现有配置和授权，在同一个 SQLite 事务内为指定插件初始化 schema 并保存启用状态。有迁移记录的插件会按现有的版本和校验和验证。正常启动 Host 后加载插件。
+
+本机 CLI 还支持 `pnpm aork plugin enable <id> <version> --data-dir <directory> --on-restart`，限默认发行组合中无需能力授权的插件，不接受 `--grant`。它只写入一份包含目标 ID、版本和包哈希的本地请求，不连接正在运行的数据库。每个数据目录同时只能有一份请求。需要取消时，在重启前移除该目录的 `plugin-enable-on-restart.json` 即可。
+
+下次启动时，Host 取得实例锁后、激活插件前消费一次请求，按离线启用规则检查已存组合和插件表。包内容发生变化或检查失败时，保留原组合，将原因写入预检报告。以前的失败报告不会触发自动启用，已有表升级仍需独立维护。
 
 已有实例安装新归档、升级版本（34）及全部业务界面独立替换验收（35）仍待后续工单。
 

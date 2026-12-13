@@ -31,6 +31,15 @@
   font-weight: 600;
 }
 
+.headingIcon {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-inline-end: 6px;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--aork-muted);
+}
+
 .optionSource, .unavailableOptions {
   margin-top: 12px;
   padding-top: 12px;
@@ -277,5 +286,21 @@
 
 @media (max-width: 640px) {
   .columns { grid-template-columns: minmax(0, 1fr); }
-  .row { align-items: flex-start; }
+  .row, .heading, .credentials li, .actions { flex-wrap: wrap; }
+  .row, .credentials li { align-items: flex-start; gap: 8px; }
+  .providerDetails, .settings { overflow-wrap: anywhere; }
+  .providerHeader > div, .form label { min-width: 0; }
+  .account { padding: 12px; }
+  .settings :is(select, input, button) { max-width: 100%; }
+}
+
+@media (max-width: 599px) {
+  .profileWorkspace { padding: 12px; }
+}
+
+@media (pointer: coarse) {
+  .optionDetails, .optionAction, .detailsClose, .reading button,
+  .settings :is(button, input, select) { min-height: 42px; }
+  .optionHeading a, .providerHeader a, .unavailableOptions summary,
+  .settings summary { padding-block: 10px; }
 }

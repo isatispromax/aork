@@ -104,7 +104,7 @@ export function FileEditor({ runtime, workspaceId, path, line, state, update, wr
     {notice && <p role="status" className={styles.notice}>{notice}</p>}
     {error && <p role="alert" className={styles.error}>{error}</p>}
     {state.editing
-      ? <textarea ref={area} className={styles.text} aria-label="文件文本" spellCheck={false} value={state.draft} disabled={busy} onChange={event => update(next => { next.draft = event.target.value; })} />
+      ? <textarea ref={area} className={styles.text} aria-label="文件文本" spellCheck={false} autoCapitalize="off" autoCorrect="off" autoComplete="off" value={state.draft} disabled={busy} onChange={event => update(next => { next.draft = event.target.value; })} />
       : value && <pre className={styles.code} data-file-source={path}>{value.text.split('\n').map((text, index) => <div className={styles.sourceLine} key={index}><span className={styles.line} aria-hidden="true">{value.startLine + index}</span><code>{text || ' '}</code></div>)}</pre>}
     {value?.truncated && <div className={styles.page}>
       <button type="button" className={styles.textButton} disabled={value.startLine <= 1} onClick={() => onLine(Math.max(1, value.startLine - PAGE))}>前 {PAGE} 行</button>

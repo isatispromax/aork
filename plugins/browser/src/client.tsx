@@ -106,6 +106,10 @@ function BrowserBody({ context }: ViewProps) {
             aria-label="输入 HTTP(S) 地址"
             placeholder="输入 HTTP(S) 地址"
             spellCheck={false}
+            autoCapitalize="none"
+            autoCorrect="off"
+            inputMode="url"
+            enterKeyHint="go"
             onChange={(event) => { setDraft(event.currentTarget.value); }}
           />
           {unknown && <span className={styles.addressChanged}>URL 已变化</span>}

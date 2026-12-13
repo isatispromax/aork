@@ -28,7 +28,9 @@ The terminal's id is the tab's `content`: the browser mints it when the tab open
 
 A read that finds nothing new waits for output or a change of state, for at most 500 ms, and then answers empty. The bound is short on purpose: the Host waits for reads in flight before it closes, and a read must not be what holds it.
 
-**Writing input.** A write carries at most 32 KiB decoded (`TERMINAL_INPUT_TOO_LARGE` beyond that). The transport caps a JSON request body at 64 KiB and base64 makes three bytes four characters, so the panel sends a paste in several writes; it coalesces what is typed during a frame into one write, keeps the order, retries a write that failed for a reason that may pass, and gives up on one whose terminal is gone.
+**Writing input.** A write carries at most 32 KiB decoded (`TERMINAL_INPUT_TOO_LARGE` beyond that). The transport caps a JSON request body at 64 KiB and base64 makes three bytes four characters, so the panel sends a paste in several writes; it coalesces what is typed during a frame into one write and keeps the order. When delivery is uncertain the panel pauses, discards bytes still waiting to be sent and asks the user to check the output. Choosing **继续输入** enables new input without replaying the old keystrokes. A terminal that is gone stops accepting input.
+
+Touchscreens have an extra row for control keys, including one-shot Ctrl, Esc, Tab and cursor arrows. The shell still runs on the Host.
 
 ### Bounds
 

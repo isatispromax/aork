@@ -5659,3 +5659,95 @@
   line-height: var(--aork-lh-body);
   color: var(--aork-text-secondary);
 }
+
+/* 给手机留出完整的设置列。Agent 和全局入口仍然使用同一份导航与选中状态，
+   两组各自横向滑动；页头换行后不能再用桌面 52px 的 sticky 偏移。 */
+@media (max-width: 799px) {
+  .agentProxyPage, .apScope, .toastHost {
+    --ap-space-7: 14px;
+    --ap-pad-control: 10px;
+  }
+  .appShell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+  }
+  .sideNav { border: 0; border-bottom: 1px solid var(--aork-border); }
+  .sideNavSticky, .pageHeader, .modeRow { position: relative; top: auto; }
+  .sideNavSticky { flex-direction: row; align-items: center; padding: 4px; max-height: none; }
+  .sideNavTopBar, .sideNavCollapsed .sideNavTopBar { padding: 0; }
+  .sideNavBrand, .sideNavDivider { display: none; }
+  .sideNavItems { flex: 1; min-width: 0; }
+  .sideNavGroup {
+    flex-direction: row;
+    gap: 4px;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: thin;
+    padding: 2px;
+  }
+  .sideNavItem, .sideNavRailItem { flex: none; margin: 0; min-height: 38px; min-width: 38px; }
+  .appMain, .modeRow, .modeRowTrailing { gap: 10px; }
+  .pageHeader, .logTabRow, .logPagination {
+    height: auto;
+    min-height: 48px;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 10px;
+  }
+  .pageHeaderTitle { flex-wrap: wrap; gap: 6px; }
+  .pageHeaderHeading, .pageHeaderPageHeading {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .pageHeaderActions, .modeRowTrailing, .modelMappingActions,
+  .logToolbar, .noticeActions, .cardActions, .cardRow, .speedTestTools {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  .headerBadge, .fetchedPickerPanel { max-width: 100%; }
+  .cardMain { flex-basis: 50%; }
+  .cardSide { margin-inline-start: auto; max-width: 100%; }
+  .cardActions { justify-content: flex-end; }
+  .notice, .modelMappingHeader, .fieldLabelRow, .endpointLabelRow,
+  .speedTestToolbar, .inlineGroup, .editorFooter, .dialogActions { flex-wrap: wrap; }
+  .notice, .dialogBody, .settingsRow, .fieldHint, .formError { overflow-wrap: anywhere; }
+  .editorFooter { height: auto; min-height: 56px; padding-block: 6px; }
+  .presetPickerBody { flex-direction: column; gap: 8px; }
+  .presetNav {
+    width: 100%;
+    flex-direction: row;
+    overflow: auto;
+    overscroll-behavior-inline: contain;
+  }
+  .presetNavButton { flex-shrink: 0; }
+  .presetGridWrap { min-height: 0; }
+  .presetGrid, .basicGrid, .overridesGrid { grid-template-columns: minmax(0, 1fr); }
+  /* 模型映射保留表头与四列的对应关系，仅在表格内部横向滚动。 */
+  .modelTableBody, .segmented, .failoverSegmented {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .modelTableGrid { min-width: 550px; }
+  .modeTabs { overflow: visible; }
+  .logMenuContent, .menuContent { max-width: min(280px, calc(100vw - 32px)); }
+}
+
+@media (max-width: 599px) {
+  /* 此宽度下宿主给 wide 设置项的左右内边距归零。 */
+  .appShell { margin-inline: 0; }
+  .editorPanel { padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+}
+
+@media (pointer: coarse) {
+  .agentProxyPage, .apScope {
+    --ap-h-control: 40px;
+    --ap-h-control-sm: 38px;
+    --ap-h-tabs: 44px;
+  }
+  .segmentedItemMd { height: 38px; }
+  .segmentedItemSm { height: 32px; }
+  .dragHandle, .speedTestRemove { opacity: 1; min-width: 32px; min-height: 38px; }
+  .dragHandle { touch-action: none; }
+  .hoverTip::after { display: none; }
+  .menuItem, .projectScopeManage, .projectScopeRow, .logQuietButton { min-height: 38px; }
+}

@@ -274,3 +274,9 @@
   .actions { justify-content: stretch; }
   .actions button { flex: 1 1 auto; }
 }
+
+@media (any-pointer: coarse) {
+  .actions button, .choices .choice { min-height: 44px; }
+  .input { min-height: 44px; font-size: 16px; }
+  .fieldTitle, .description, .source, .diagnostic { overflow-wrap: anywhere; }
+}

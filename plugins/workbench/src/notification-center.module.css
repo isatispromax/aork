@@ -17,6 +17,10 @@
 }
 
 .trigger { position: relative; }
+@media (pointer: coarse) {
+    .trigger, .close { width: 38px; height: 42px; }
+    .action { min-height: 36px; }
+}
 .trigger[aria-expanded=true] { background: var(--aork-hover); color: var(--aork-text); }
 
 .badge {

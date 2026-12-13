@@ -160,6 +160,10 @@ settingsLayer（fixed，层级 70）
 - **整页滚动**：cc-switch 的列表在内容区内部滚动，aork 是整个设置面板滚动。所以页头（`top: 0`）、模式行（`top: 52px`）、左栏行组（`top: 0`）都用 `position: sticky` 固定。换页时用 `resetPageScroll` 把滚动容器归零。
 - **列的内衬**：宿主列左右各 24px（窄窗口 14px）。两栏骨架用等值的负 margin 把底色铺到列两侧，改内衬时两处要一起改。
 
+### 手机触屏操作
+
+Aork 连接与代理在宽度小于 800px 时把导航分为两组横向滚动的选项，小于 600px 时供应商编辑器全屏显示。内嵌的 CC Switch 保留上游 900×600 最小窗口。手机上用外层的左右按钮或滑杆平移画面，内嵌页面及未提交的表单保持挂载。
+
 ### 编辑页怎么定位
 
 cc-switch 的 `FullScreenPanel` 用 `createPortal` 挂进 `<main id="content-area">`，再 `absolute; inset: 0` 铺满它。aork 的宿主没有这个节点，而且整页滚动，内容区常比视口高，照搬的话底栏会掉到视口外。

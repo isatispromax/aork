@@ -10,6 +10,15 @@ const MAX_QUEUED_CALLS = 64;
 const LOAD_TIMEOUT_MS = 12_000;
 const COMMAND_TIMEOUT_MS = 15_000;
 
+// The standalone renderer runs in an opaque sandbox. Reveal actions normally
+// shown by mouse hover without granting the frame access to the parent.
+const touchStyle = `<style>
+  @media (pointer: coarse) {
+    button[class~="group-hover:opacity-100"] { opacity: 1; }
+    button.cursor-grab { touch-action: none; }
+  }
+</style>`;
+
 interface SwitchStatus { state: 'unconfigured' | 'ready' | 'running' | 'error'; message?: string; installedConfigAvailable?: boolean }
 interface InstalledConfigResult { read: number; added: number; updated: number; selected: number; skipped: number }
 interface SwitchEvent { event: string; payload: unknown }
@@ -116,8 +125,10 @@ function SwitchSettings({ runtime }: ViewProps) {
 
 function SwitchFrame({ runtime, html, retry, retryDisabled }: { runtime: UiRuntime; html: string; retry(): void; retryDisabled: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const position = useRef<HTMLInputElement>(null);
   const [nonce] = useState(() => crypto.randomUUID());
-  const srcDoc = useMemo(() => html.replace(CHANNEL_MARKER, nonce), [html, nonce]);
+  const srcDoc = useMemo(() => html.replace(CHANNEL_MARKER, nonce).replace('</head>', touchStyle + '</head>'), [html, nonce]);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string>();
   const [eventError, setEventError] = useState<string>();
@@ -221,14 +232,39 @@ function SwitchFrame({ runtime, html, retry, retryDisabled }: { runtime: UiRunti
   }, [runtime, nonce]);
 
   const message = loadError ?? eventError;
+  // The frame consumes gestures for its own lists and dialogs. Keep a second
+  // way to pan its outer viewport while an editor is open or a field has focus.
+  function pan(direction: number) {
+    const view = viewport.current;
+    if (view) view.scrollBy({ left: direction * view.clientWidth * 0.8 });
+  }
+  function syncPosition() {
+    const view = viewport.current;
+    if (!view || !position.current) return;
+    position.current.max = String(Math.max(0, view.scrollWidth - view.clientWidth));
+    position.current.value = String(view.scrollLeft);
+  }
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(syncPosition);
+    observer.observe(viewport.current!);
+    return () => observer.disconnect();
+  }, []);
   return (
     <>
       {message && <div className={styles.notice}>
         <p className={styles.status} role="alert">{message}</p>
         <button className={styles.retry} type="button" disabled={retryDisabled} onClick={retry}>重试连接</button>
       </div>}
-      <iframe ref={frame} className={styles.frame} title="CC Switch" srcDoc={srcDoc}
-        sandbox="allow-scripts" referrerPolicy="no-referrer" aria-busy={!loaded} />
+      <div className={styles.pan} role="group" aria-label="移动 CC Switch 视窗">
+        <button type="button" className={styles.retry} onClick={() => pan(-1)}>向左</button>
+        <input ref={position} type="range" min="0" defaultValue="0" aria-label="CC Switch 横向位置"
+          onChange={event => { if (viewport.current) viewport.current.scrollLeft = event.currentTarget.valueAsNumber; }} />
+        <button type="button" className={styles.retry} onClick={() => pan(1)}>向右</button>
+      </div>
+      <div ref={viewport} className={styles.viewport} onScroll={syncPosition}>
+        <iframe ref={frame} className={styles.frame} title="CC Switch" srcDoc={srcDoc}
+          sandbox="allow-scripts" referrerPolicy="no-referrer" aria-busy={!loaded} />
+      </div>
     </>
   );
 }

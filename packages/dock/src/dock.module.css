@@ -490,3 +490,23 @@
   .surface .dropHint { animation: none; }
   .surface .divider::after { transition: none; }
 }
+
+.surface .touchActions { display: none; }
+.surface .tabMenu { max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain; }
+@media (any-pointer: coarse) {
+  .surface .tabStrip, .surface .stripChips, .surface .tab { touch-action: pan-x pinch-zoom; }
+  .surface .tabStrip { height: 48px; padding: 4px; gap: 2px; }
+  .surface .tab { flex-shrink: 0; min-width: 92px; height: 38px; padding-inline: 8px 34px; }
+  .surface .tabQuiet { padding-right: 8px; }
+  .surface .tab .tabTitle { mask-image: none; }
+  .surface .tabClose { width: 32px; height: 36px; top: 1px; right: 0; }
+  .surface .stripButton { width: 36px; height: 40px; }
+  .surface .stripChrome, .surface .floatHeader { height: 42px; }
+  .surface .floatHeader { padding-top: 0; }
+  .surface .dividerHorizontal::after { top: -9px; bottom: -9px; }
+  .surface .dividerVertical::after { left: -9px; right: -9px; }
+  .surface .divider::after { opacity: 0.6; }
+  .surface .floatResize { width: 32px; height: 32px; }
+  .surface .touchActions { display: inline-flex; }
+  .surface .tabMenuItem { min-height: 42px; }
+}

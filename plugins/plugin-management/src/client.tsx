@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { ClientPluginContext, UiRuntime, ViewProps } from '@aork/sdk/client';
 import type { DistributionProfile } from '@aork/sdk';
 import type { PluginManagementSnapshot } from '@aork/sdk/server';
@@ -10,7 +10,7 @@ type Plugin = Snapshot['plugins'][number];
 type FailedIn = { scope: 'plugin'; plugin: Plugin } | { scope: 'composition' };
 type Failure = FailedIn & { message: string };
 type Tab = 'plugins' | 'providers' | 'extensions';
-interface Choice<T extends string = string> { value: T; label: string; name?: string; disabled?: boolean; on?: boolean }
+interface Choice<T extends string = string> { value: T; label: string; icon?: ReactNode; name?: string; disabled?: boolean; on?: boolean }
 interface Rect { x: number; y: number; width: number; height: number }
 
 const TABS: readonly { id: Tab; label: string }[] = [
@@ -82,7 +82,9 @@ function Segmented<T extends string>({ label, value, choices, size = 'md', mono,
   return <div ref={track} role="group" aria-label={label} className={[styles.segmented, size === 'sm' && styles.small, mono && styles.mono].filter(Boolean).join(' ')}>
     {rect && <span aria-hidden="true" className={sliding ? `${styles.thumb} ${styles.sliding}` : styles.thumb} style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }} />}
     {choices.map(choice => <button key={choice.value} ref={segment(choice.value)} type="button" aria-pressed={choice.value === value} aria-label={choice.name} disabled={choice.disabled}
-      className={choice.on ? `${styles.segment} ${styles.on}` : styles.segment} onClick={() => pick(choice.value)}>{choice.label}</button>)}
+      className={choice.on ? `${styles.segment} ${styles.on}` : styles.segment} onClick={() => pick(choice.value)}>
+      {choice.icon && <span className={styles.segmentIcon} aria-hidden="true">{choice.icon}</span>}{choice.label}
+    </button>)}
   </div>;
 }
 
@@ -176,7 +178,9 @@ function ManagementView({ runtime, snapshot }: { runtime: UiRuntime; snapshot: S
 
   return <>
     <div className={styles.tabs}>
-      <Segmented label="分区" value={tab} choices={TABS.map(item => ({ value: item.id, label: item.label }))} pick={showTab} />
+      <Segmented label="分区" value={tab} choices={TABS.map(item => ({
+        value: item.id, label: item.label, icon: runtime.renderIcon?.(item.id),
+      }))} pick={showTab} />
     </div>
 
     {tab === 'plugins' && <section className={styles.block} aria-labelledby={pluginsTitle}>

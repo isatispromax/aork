@@ -2,7 +2,7 @@
  * terminal, in the shape of deepseek-harness's web terminal (ui-sidebar-terminal; MIT). The shell
  * runs on the Host as the Host's own system user; the panel draws its terminal and carries what is
  * typed to it. Nothing is sent as a command to run: the browser names a shell the Host listed. */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Terminal } from '@xterm/xterm';
 import type { ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -79,7 +79,7 @@ function watch(tab: TerminalTabIdentity, runtime: UiRuntime): InputQueue {
   if (!input) {
     input = new InputQueue(async (bytes) => {
       try { await runtime.command(TERMINAL_COMMANDS.write, { terminalId: id, data: encodeBase64(bytes) }, crypto.randomUUID()); return 'sent'; }
-      catch (failure) { return codeOf(failure) === 'TERMINAL_NOT_FOUND' || codeOf(failure) === 'TERMINAL_EXITED' ? 'stopped' : 'retry'; }
+      catch (failure) { return codeOf(failure) === 'TERMINAL_NOT_FOUND' || codeOf(failure) === 'TERMINAL_EXITED' ? 'stopped' : 'uncertain'; }
     }, TERMINAL_LIMITS.writeBytes);
     inputs.set(id, input);
   }
@@ -143,9 +143,18 @@ function TerminalBody({ runtime, context }: ViewProps) {
   return <TerminalTab key={tab.id} runtime={runtime} tab={tab} />;
 }
 
+const touchKeys = [
+  ['Esc', '\x1b'], ['Tab', '\t'], ['←', '\x1b[D'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['→', '\x1b[C'],
+  ['Ctrl+C', '\x03'], ['Ctrl+D', '\x04'], ['Enter', '\r'],
+] as const;
+
 function TerminalTab({ runtime, tab, login }: { runtime: UiRuntime; tab: TerminalTabIdentity; login?: OfficialLoginTerminalContext }) {
   const id = tab.content ?? tab.id;
   const input = watch(tab, runtime);
+  const uncertain = useSyncExternalStore(input.subscribe, input.isUncertain);
+  const control = useRef(false);
+  const [controlActive, setControlActive] = useState(false);
+  const toggleControl = (value: boolean) => { control.current = value; setControlActive(value); };
   const hash = useHash();
   const workspaceId = login ? undefined : selectedWorkspace(hash);
   const loginCommand = login?.command;
@@ -219,11 +228,26 @@ function TerminalTab({ runtime, tab, login }: { runtime: UiRuntime; tab: Termina
     xterm.loadAddon(addon);
     xterm.open(node);
     xterm.textarea?.setAttribute('aria-label', '终端输入');
+    xterm.textarea?.setAttribute('autocapitalize', 'none');
+    xterm.textarea?.setAttribute('autocorrect', 'off');
+    xterm.textarea?.setAttribute('spellcheck', 'false');
     term.current = xterm;
     fit.current = addon;
     // A title the shell reports — the directory, the command running — names the tab.
     const titles = xterm.onTitleChange((title) => { const name = title.trim(); if (name) tab.setTitle?.(name.slice(0, TITLE_LIMIT)); });
-    const typed = xterm.onData((data) => { if (phaseNow.current === 'connected') input.push(new TextEncoder().encode(data)); });
+    const typed = xterm.onData(data => {
+      if (phaseNow.current !== 'connected' || input.isUncertain()) return;
+      if (control.current) {
+        toggleControl(false);
+        if (data.length === 1) {
+          const code = data.toUpperCase().charCodeAt(0);
+          if (code >= 64 && code <= 95) data = String.fromCharCode(code - 64);
+          else if (data === ' ') data = '\x00';
+          else if (data === '?') data = '\x7f';
+        }
+      }
+      input.push(new TextEncoder().encode(data));
+    });
     cursor.current = 0;
     mounted.current = true;
     return () => { mounted.current = false; titles.dispose(); typed.dispose(); addon.dispose(); xterm.dispose(); term.current = undefined; fit.current = undefined; };
@@ -330,9 +354,10 @@ function TerminalTab({ runtime, tab, login }: { runtime: UiRuntime; tab: Termina
   // The terminal takes the keys as soon as there is something to take them, and no longer when there is not.
   useEffect(() => {
     if (!term.current) return;
-    term.current.options.disableStdin = phase !== 'connected';
-    if (phase === 'connected') term.current.focus();
-  }, [phase]);
+    term.current.options.disableStdin = phase !== 'connected' || uncertain;
+    if (phase === 'connected' && !uncertain) term.current.focus();
+    else toggleControl(false);
+  }, [phase, uncertain]);
 
   /* The workbench's theme is its own to change; the terminal follows it. */
   useLayoutEffect(() => {
@@ -389,7 +414,22 @@ function TerminalTab({ runtime, tab, login }: { runtime: UiRuntime; tab: Termina
         {reauthStatus === 'failed' && <span role="alert">无法发送 /login，请在终端输入框中手动运行。</span>}
       </div>}
       {status !== undefined && <p className={styles.status} role="status">{status}</p>}
+      {connected && uncertain && <div role="alert" className={styles.paused}>
+        <span>输入可能已送达，已暂停输入。请核对终端内容，未确认的按键不会重发。</span>
+        <button type="button" className={styles.restart} onClick={() => input.revive()}>继续输入</button>
+      </div>}
       <div ref={screen} className={styles.screen} data-terminal-screen />
+      {connected && !uncertain && <div className={styles.touchKeys} role="group" aria-label="终端快捷键"
+        onMouseDown={event => event.preventDefault()}>
+        <button type="button" aria-pressed={controlActive} onClick={() => { toggleControl(!control.current); term.current?.focus(); }}>Ctrl</button>
+        {touchKeys.map(([name, value]) => <button key={name} type="button" onClick={() => {
+          const terminal = term.current;
+          if (!terminal) return;
+          const arrow = value.length === 3;
+          terminal.input(arrow && terminal.modes.applicationCursorKeysMode ? '\x1bO' + value.slice(-1) : value, true);
+          terminal.focus();
+        }}>{name}</button>)}
+      </div>}
     </div>
   );
 }

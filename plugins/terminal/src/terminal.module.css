@@ -94,3 +94,47 @@
   font-size: 13px;
   color: var(--aork-muted);
 }
+
+.paused {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  background: var(--aork-warning-soft);
+  color: var(--aork-warning-text);
+  font-size: 13px;
+}
+.paused .restart { white-space: nowrap; }
+.touchKeys { display: none; }
+@media (any-pointer: coarse) {
+  .toolbar { height: auto; min-height: 42px; overflow-x: auto; }
+  .root .shell select, .root .restart { height: 36px; }
+  .touchKeys {
+    display: flex;
+    flex: none;
+    padding: 4px;
+    gap: 4px;
+    overflow-x: auto;
+    overscroll-behavior: contain;
+    border-top: 1px solid var(--aork-border);
+    background: var(--aork-background);
+    scrollbar-width: none;
+  }
+  .touchKeys button {
+    flex: 1 0 auto;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0 8px;
+    border-radius: 8px;
+    border: 1px solid var(--aork-border);
+    color: var(--aork-text);
+    background: var(--aork-surface);
+    font: 13px var(--aork-font-code, monospace);
+    white-space: nowrap;
+    touch-action: manipulation;
+  }
+  .touchKeys button:is(:active, [aria-pressed=true]) {
+    background: var(--aork-primary-fill);
+    color: var(--aork-on-primary);
+  }
+}
