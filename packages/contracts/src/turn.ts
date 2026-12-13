@@ -29,6 +29,14 @@ export const WORKFLOW_PREVIEW_LIMITS = { phases: 24, agents: 48, edges: 64, byte
 export const SESSION_WORKFLOW_AGENT_DETAIL = 'sessions.workflowAgent';
 export const SESSION_SUBAGENT_DETAIL = 'sessions.subagent';
 export const WORKFLOW_AGENT_DETAIL_LIMITS = { entries: 128, text: 16000, bytes: 192 * 1024 } as const;
+const toolTextSchema = z.string().max(4000);
+const transcriptToolSchema = z.object({
+  input: toolTextSchema.optional(),
+  text: toolTextSchema.optional(),
+  outputTruncated: z.literal(true).optional(),
+  // A native call alone does not establish whether the tool succeeded.
+  status: z.enum(['completed', 'failed']).optional(),
+}).strict();
 export const workflowAgentDetailSchema = z.object({
   label: z.string().max(200).optional(),
   entries: z.array(z.object({
@@ -36,7 +44,9 @@ export const workflowAgentDetailSchema = z.object({
     // Native thought events carry only a marker. Their contents stay in the native log.
     kind: z.enum(['text', 'tool', 'thought', 'result']),
     text: z.string().max(WORKFLOW_AGENT_DETAIL_LIMITS.text),
-  }).strict().refine(entry => entry.kind !== 'thought' || entry.text === '')).max(WORKFLOW_AGENT_DETAIL_LIMITS.entries),
+    tool: transcriptToolSchema.optional(),
+  }).strict().refine(entry => entry.kind !== 'thought' || entry.text === '')
+    .refine(entry => entry.kind === 'tool' || entry.tool === undefined)).max(WORKFLOW_AGENT_DETAIL_LIMITS.entries),
   truncated: z.literal(true).optional(),
   /** The Host has a native log entry for this workflow Agent. */
   available: z.literal(true).optional(),
@@ -113,12 +123,12 @@ export const toolDisplaySchema = z.object({
   status: z.enum(['pending', 'in_progress', 'completed', 'failed']), kind: z.string().max(50).optional(),
   /** The Agent's own name of the tool (its wire name); drives the row's presentation. */
   name: z.string().max(100).optional(),
-  text: z.string().max(4000).optional(),
+  text: toolTextSchema.optional(),
   /** A bounded display of structured content. Media bytes, terminal IDs and resource URIs stay with the Agent. */
   output: toolOutputSchema.optional(),
   outputTruncated: z.literal(true).optional(),
-  /** A display summary distilled from a few path- and query-class keys of the raw input. */
-  input: z.string().max(4000).optional(),
+  /** A bounded display of the tool's input, including command text in native child transcripts. */
+  input: toolTextSchema.optional(),
   order: z.number().int().nonnegative().optional(), detail: toolDetailSchema.optional(),
 }).strict();
 export type ToolDisplay = z.infer<typeof toolDisplaySchema>;

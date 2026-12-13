@@ -24,6 +24,13 @@ export function clipToBytes(value: string, budget: number, maxLength = Infinity)
   return text;
 }
 
+/** Make clipped commands visibly incomplete even when the transcript footer is off screen. */
+export function toolInputPreview(value: string): string {
+  if (value.length <= TEXT_LENGTH && jsonBytes(value) <= TEXT_BYTES) return value;
+  const marker = '…';
+  return clipToBytes(value, TEXT_BYTES - Buffer.byteLength(marker), TEXT_LENGTH - marker.length) + marker;
+}
+
 function diffOutput(item: Diff, budget: number): DiffBlock {
   const path = clipToBytes(item.path, 600, TOOL_OUTPUT_LIMITS.path);
   const block: DiffBlock = { type: 'diff', path, additions: 0, deletions: 0, lines: [] };

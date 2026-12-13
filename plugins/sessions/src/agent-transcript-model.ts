@@ -40,10 +40,10 @@ export function buildAgentTranscript(entries: readonly Entry[], report: string |
       if (entry.kind === 'thought') {
         if (group.items.at(-1)?.kind !== 'thought') group.items.push({ kind: 'thought', key, text: '', running: false });
       } else {
-        // Only the call name was recorded. Its category selects an icon, never an outcome.
-        group.items.push({ kind: 'tool', key, running: false, statusUnknown: true, tool: {
+        group.items.push({ kind: 'tool', key, running: false, statusUnknown: !entry.tool?.status, tool: {
           turnId, toolCallId: entry.id, title: entry.text, name: entry.text,
-          kind: toolKinds.get(entry.text.toLowerCase()) ?? 'other', status: 'pending',
+          kind: toolKinds.get(entry.text.toLowerCase()) ?? 'other',
+          ...entry.tool, status: entry.tool?.status ?? 'pending',
         } });
       }
       continue;

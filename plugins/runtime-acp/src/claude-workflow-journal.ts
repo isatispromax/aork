@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { WORKFLOW_AGENT_DETAIL_LIMITS, WORKFLOW_PREVIEW_LIMITS, type WorkflowAgentDetail } from '@aork/contracts/session';
-import { clipToBytes, jsonBytes } from './tool-output.js';
+import { clipToBytes, jsonBytes, toolInputPreview, toolOutputOf } from './tool-output.js';
 import { clipWorkflowTail } from './workflow.js';
 
 const journalBytes = 512 * 1024;
@@ -135,8 +135,7 @@ async function workflowJournalPath(config: string, project: string, sessionId: s
   } catch { return undefined; }
 }
 
-/** Resolve the public workflow Agent ID from the selected journal before opening a child file.
- * Read only the Agent's own visible assistant text, tool names and content-free thought markers. */
+/** Resolve the public workflow Agent ID from the selected journal before opening a child file. */
 export async function readClaudeWorkflowAgentDetail(config: string, directory: string, sessionId: string, workflowId: string, agentId: string): Promise<WorkflowAgentDetail | undefined> {
   if (!/^[\da-f]{24}$/u.test(agentId)) return undefined;
   const journal = await workflowJournalPath(config, projectName(directory), sessionId, workflowId);
@@ -169,35 +168,75 @@ export async function readClaudeSubagentDetail(config: string, directory: string
   } catch { return undefined; }
 }
 
+const fileKeys = ['file_path', 'filePath', 'path'];
+const toolFields = new Map([
+  ['bash', ['command']], ['powershell', ['command']],
+  ['read', [...fileKeys, 'offset', 'limit', 'pages']], ['ls', fileKeys],
+  ['write', fileKeys], ['edit', fileKeys], ['multiedit', fileKeys], ['notebookedit', ['notebook_path', 'cell_id']],
+  ['glob', ['pattern', 'path']], ['grep', ['pattern', 'path', 'glob', 'type']],
+]);
+
+/** Keep write payloads and unrelated arguments out of the preview. Preserve command formatting
+ * for the input copy button. */
+function transcriptInput(fields: string[], input: unknown): string {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return '';
+  const lines: string[] = [];
+  for (const field of fields) {
+    const value = (input as Record<string, unknown>)[field];
+    if (typeof value === 'string' && value.trim()) {
+      if (field === 'command') return value;
+      lines.push(`${field}: ${value}`);
+    } else if ((field === 'offset' || field === 'limit') && Number.isSafeInteger(value)) {
+      lines.push(`${field}: ${value}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function transcriptOutput(content: unknown) {
+  const texts = typeof content === 'string' ? [content] : Array.isArray(content)
+    ? content.flatMap(part => part?.type === 'text' && typeof part.text === 'string' ? [part.text] : [])
+    : [];
+  return toolOutputOf(texts.map(text => ({ type: 'content', content: { type: 'text', text } })));
+}
+
 async function readClaudeAgentTranscript(file: string, sessionId: string, nativeId: string, result?: string, sourceTruncated = false): Promise<WorkflowAgentDetail | undefined> {
   const transcript = await readFilePreview(file, agentDetailReadBytes, true);
   if (!transcript && result === undefined) return undefined;
   let truncated = sourceTruncated || transcript?.truncated === true;
   type Entry = WorkflowAgentDetail['entries'][number];
   const entries: Entry[] = [];
-  const entryBytes: number[] = [];
-  let bytes = 0;
+  const pending = new Map<string, Entry>();
+  const { entries: entryLimit, text: textLimit, bytes: bytesLimit } = WORKFLOW_AGENT_DETAIL_LIMITS;
   const add = (kind: Entry['kind'], id: string, value: string) => {
     if (kind !== 'thought' && !value.trim()) return;
-    const { entries: entryLimit, text: textLimit, bytes: bytesLimit } = WORKFLOW_AGENT_DETAIL_LIMITS;
     const text = clipToBytes(value, bytesLimit / 4, textLimit);
     if (text !== value) truncated = true;
-    const entry = { id, kind, text };
-    const charge = jsonBytes(entry) + 1;
+    const entry: Entry = { id, kind, text };
     entries.push(entry);
-    entryBytes.push(charge);
-    bytes += charge;
-    while (entries.length > entryLimit || bytes > bytesLimit - 1024) {
-      bytes -= entryBytes.shift()!;
+    if (entries.length > entryLimit) {
       entries.shift();
       truncated = true;
     }
+    return entry;
   };
   const sequence = new Map<string, number>();
   for (const entry of completeEntries(transcript?.text ?? '')) {
-    if (entry.type !== 'assistant' || entry.agentId !== nativeId || entry.sessionId !== sessionId || !entry.message || typeof entry.message !== 'object') continue;
+    if (entry.agentId !== nativeId || entry.sessionId !== sessionId || !entry.message || typeof entry.message !== 'object') continue;
     const content = (entry.message as Record<string, unknown>).content;
     if (!Array.isArray(content)) continue;
+    if (entry.type === 'user') {
+      // Parallel calls can settle out of order. Never turn user text or orphan results into replies.
+      for (const block of content) {
+        if (block?.type !== 'tool_result') continue;
+        const call = pending.get(block.tool_use_id);
+        if (!call) continue;
+        pending.delete(block.tool_use_id);
+        call.tool = { ...call.tool, ...transcriptOutput(block.content), status: block.is_error === true ? 'failed' : 'completed' };
+      }
+      continue;
+    }
+    if (entry.type !== 'assistant') continue;
     for (const block of content) {
       let kind: Entry['kind'];
       let value: string;
@@ -216,10 +255,29 @@ async function readClaudeAgentTranscript(file: string, sessionId: string, native
       const key = createHash('sha256').update(typeof entry.uuid === 'string' ? entry.uuid : '').update('\0').update(value).digest('hex');
       const instance = (sequence.get(key) ?? 0) + 1;
       sequence.set(key, instance);
-      add(kind, `${kind}:${key}:${instance}`, value);
+      const call = add(kind, `${kind}:${key}:${instance}`, value);
+      if (!call || kind !== 'tool') continue;
+      const fields = toolFields.get(value.toLowerCase());
+      if (!fields) continue;
+      if (typeof block.id === 'string' && block.id.trim()) pending.set(block.id, call);
+      const input = transcriptInput(fields, block.input);
+      if (input) {
+        call.tool = { input: toolInputPreview(input) };
+        if (call.tool.input !== input) truncated = true;
+      }
     }
   }
   if (result !== undefined) add('result', 'workflow-result', result);
+  // Charge the final rows, including results attached after their calls. Reserve space for the label.
+  let bytes = 1024;
+  for (let index = entries.length - 1; index >= 0; index--) {
+    bytes += jsonBytes(entries[index]) + 1;
+    if (bytes > bytesLimit) {
+      entries.splice(0, index + 1);
+      truncated = true;
+      break;
+    }
+  }
   return { entries, available: true, ...(truncated ? { truncated: true } : {}) };
 }
 
