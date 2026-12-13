@@ -70,8 +70,15 @@ export function pickEnvironment(environment: Readonly<Record<string, string>>, n
 }
 
 export type Disposer = () => void | Promise<void>;
+/** Available only to the selected authorization provider on the primary listener. */
+export interface MobileListener {
+  addresses(): string[];
+  current(): { origin: string; pin: string } | null;
+  listen(address: string | null): Promise<void>;
+}
 export interface RequestContext {
   identity?: string;
+  mobileListener?: MobileListener;
   headers: Readonly<Record<string, string | string[] | undefined>>;
   clientAddress: string;
   session: {
@@ -84,6 +91,8 @@ export interface AuthorizationService {
   inspect(request: RequestContext): AccessState | Promise<AccessState>;
   accessUrl(origin: string): string;
   exchangeToken(request: RequestContext, token: string): void | Promise<void>;
+  /** One-time mobile enrollment, before the device has a user session. */
+  pair?(request: RequestContext, payload: unknown): unknown;
   verifyCsrf(request: RequestContext): void | Promise<void>;
 }
 export interface ScopedState {

@@ -1,4 +1,6 @@
 import { publicManifest, publicProfile, recordRejection, loadRejection, GraphPreflightError } from './diagnostics.js';
+import { applyPendingEnable } from './initial-enable.js';
+import { createMobileListener } from './mobile-listener.js';
 import { loadInitialProfile } from './install.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
@@ -6,13 +8,15 @@ import { resolve, join, extname } from 'node:path';
 import { z } from 'zod';
 import { API_VERSION, SDK_VERSION, AorkError, distributionProfileSchema } from '@aork/sdk';
 import type { Bootstrap, Diagnostic, DistributionProfile } from '@aork/sdk';
-import { activateGraph, affectedPluginClosure, validateConfiguration, preflightRepositories, readRepositoryDeclaration, inspectCatalog, inspectGraph, inspectPackageManifest, maintainPlugin } from '@aork/kernel';
+import { activateGraph, affectedPluginClosure, validateConfiguration, preflightRepositories, inspectCatalog, inspectGraph, inspectPackageManifest, maintainPlugin } from '@aork/kernel';
 import type { ActiveGraph, PluginGraph } from '@aork/kernel';
 import { openStorage } from '@aork/storage';
 import { createHttpTransport } from '@aork/transport-http';
 import type { PublicAsset } from '@aork/transport-http';
 import { AUTHORIZATION_SERVICE, PLUGIN_DIAGNOSTICS_SERVICE, PLUGIN_MANAGEMENT_SERVICE } from '@aork/sdk/server';
 import type { AuthorizationService, PluginManagementService } from '@aork/sdk/server';
+
+export { enablePluginWithInitialSchema } from './initial-enable.js';
 
 export interface HostOptions { dataDir: string; host?: string; port?: number; distributionDir?: string; insecureLoopback?: boolean; publicOrigin?: string; devReload?: boolean }
 const startupSchema = z.object({ version: z.literal(1), host: z.string().min(1), port: z.number().int().min(0).max(65535), insecureLoopback: z.boolean().default(false), publicOrigin: z.string().nullable().default(null) }).strict();
@@ -23,6 +27,7 @@ export async function startHost(options: HostOptions) {
   const hostEpoch = randomUUID();
   let active: ActiveGraph | undefined;
   let transport: ReturnType<typeof createHttpTransport> | undefined;
+  let mobile: ReturnType<typeof createMobileListener> | undefined;
   try {
     const distributionDir = resolve(options.distributionDir ?? 'dist');
     const savedStartup = startupSchema.parse(storage.loadStartup() ?? { version: 1, host: '127.0.0.1', port: 6688 });
@@ -32,6 +37,7 @@ export async function startHost(options: HostOptions) {
       const origin = new URL(startup.publicOrigin);
       if (origin.origin !== startup.publicOrigin || origin.username || origin.password || (origin.protocol !== 'https:' && !(startup.insecureLoopback && origin.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(origin.hostname)))) throw new Error('public-origin must be a canonical HTTPS origin, or HTTP loopback in explicit development mode');
     }
+    await applyPendingEnable(storage, distributionDir);
     const persistedProfile = storage.loadProfile();
     const profile = distributionProfileSchema.parse(persistedProfile ?? await loadInitialProfile(storage.dataDir) ?? JSON.parse(await readFile(join(distributionDir, 'profiles/personal-server.json'), 'utf8')));
     storage.checkProfile(profile);
@@ -124,17 +130,22 @@ export async function startHost(options: HostOptions) {
       maintenance: { command: 'pnpm aork doctor --data-dir <data-directory>' },
     });
     let servedOrigin = startup.publicOrigin ?? '';
-    transport = createHttpTransport({ active, bootstrap, assets, html, origin: () => servedOrigin, insecureLoopback: startup.insecureLoopback, durable: storage.durable });
+    const shared = { active, bootstrap, assets, html, durable: storage.durable, streamCounts: new Map<string, number>() };
+    mobile = createMobileListener(storage.scope('@host/mobile'), shared);
+    transport = createHttpTransport({ ...shared, origin: () => servedOrigin, insecureLoopback: startup.insecureLoopback, mobileListener: mobile.listener });
     const url = await transport.listen({ host: startup.host, port: startup.port });
     servedOrigin ||= url;
     storage.saveStartup(startup);
+    if (active?.service<AuthorizationService>(AUTHORIZATION_SERVICE)?.pair) await mobile.restore();
     let closed = false;
     const accessUrl = active?.service<AuthorizationService>(AUTHORIZATION_SERVICE)?.accessUrl(servedOrigin);
     return { url, accessUrl, dataDir: storage.dataDir, async close() {
       if (closed) return; closed = true;
-      try { await transport!.close(); } finally { try { await active?.close(); } finally { await storage.close(); } }
+      try { await transport!.close(); } finally {
+        try { await mobile!.close(); } finally { try { await active?.close(); } finally { await storage.close(); } }
+      }
     } };
-  } catch (error) { await transport?.close(); await active?.close(); await storage.close(); throw error; }
+  } catch (error) { await transport?.close(); await mobile?.close(); await active?.close(); await storage.close(); throw error; }
 }
 
 function authorizationOwner(graph: PluginGraph) {
@@ -213,47 +224,4 @@ export async function maintainProfile(options: { dataDir: string; distributionDi
     }
     return { profile: publicProfile(profile), rejected: await loadRejection(storage.dataDir), startup: storage.loadStartup(), pluginGraphHash: graph.hash, diagnostics: graph.diagnostics, catalog, plugins: graph.packages.map(pkg => ({ id: pkg.manifest.id, version: pkg.manifest.version })) };
   } catch (error) { if (options.profile) await recordRejection(storage.dataDir, error); throw error; } finally { await storage.close(); }
-}
-
-/** Local maintenance for an installed exact version whose repository has never been initialized. */
-export async function enablePluginWithInitialSchema(options: { dataDir: string; distributionDir?: string; pluginId: string; version: string; grants?: string[] }) {
-  const { pluginId, version } = options;
-  const storage = await openStorage(options.dataDir, { fileMustExist: true });
-  try {
-    const savedProfile = storage.loadProfile();
-    if (!savedProfile || storage.scope('@host/lifecycle').get('started') !== true) {
-      throw new AorkError('PLUGIN_INSTANCE_NOT_INITIALIZED', 'Start the Host successfully before using offline plugin enable', 409);
-    }
-    const profile = distributionProfileSchema.parse(savedProfile);
-    const selection = profile.plugins.find(plugin => plugin.id === pluginId);
-    if (selection) {
-      if (selection.version !== version) throw new AorkError('PLUGIN_VERSION_CHANGE_REQUIRES_MAINTENANCE', 'Replacing a previously selected version requires upgrade maintenance', 409);
-      selection.enabled = true;
-      if (options.grants?.length) selection.grants = [...new Set([...(selection.grants ?? []), ...options.grants])];
-    } else {
-      profile.plugins.push({ id: pluginId, version, enabled: true, ...(options.grants?.length ? { grants: [...new Set(options.grants)] } : {}) });
-    }
-
-    const distributionDir = resolve(options.distributionDir ?? 'dist');
-    const graph = await inspectGraph(profile, join(distributionDir, 'plugins'), join(storage.dataDir, 'plugins'));
-    if (graph.diagnostics.length) throw new GraphPreflightError(graph.diagnostics[0]!);
-    storage.checkProfile(graph.profile);
-    const target = graph.packages.find(pkg => pkg.manifest.id === pluginId);
-    if (!target) throw new AorkError('PLUGIN_NOT_INSTALLED', `${pluginId}@${version} is not installed`, 404);
-    await preflightRepositories(graph.packages.filter(pkg => pkg !== target), storage.durable.bind);
-
-    try {
-      const declaration = await readRepositoryDeclaration(target);
-      storage.saveProfileWithInitialRepository(graph.profile, pluginId, declaration);
-    } catch (error) {
-      if (error instanceof AorkError) throw error;
-      throw new AorkError('PLUGIN_INITIAL_SCHEMA_FAILED', `${pluginId}@${version} could not initialize or validate its repository`, 409);
-    }
-    return { enabled: { id: pluginId, version }, pluginGraphHash: graph.hash };
-  } catch (error) {
-    await recordRejection(storage.dataDir, error);
-    throw error;
-  } finally {
-    await storage.close();
-  }
 }

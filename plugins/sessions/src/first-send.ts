@@ -147,6 +147,11 @@ export function updateFirstSendState(identity: string, sessionId: string, patch:
   const store = storeOf(identity, sessionId);
   const next = { ...store.state, ...(typeof patch === 'function' ? patch(store.state) : patch) };
   if (next.first !== store.state.first) { if (next.first) writeFirstSend(identity, sessionId, next.first); else clearFirstSend(identity, sessionId); }
+  // A reload between dispatch and acknowledgement must never dispatch again on its own.
+  // Keep the command ID so an explicit retry can recover a receipt without duplicating a Turn.
+  if (next.first && next.stage === 'sending' && store.state.stage !== 'sending') {
+    writeFirstSend(identity, sessionId, { ...next.first, paused: true });
+  }
   store.state = next;
   for (const listener of store.listeners) listener();
 }

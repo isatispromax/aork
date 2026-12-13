@@ -1,0 +1,28 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'dev.aork.mobile'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'dev.aork.mobile'
+        minSdk 29
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    // Android Studio bundles ZXing. Offline builders can pass the same jar explicitly.
+    if (project.hasProperty('zxingJar')) {
+        implementation files(project.property('zxingJar'))
+    } else {
+        implementation 'com.google.zxing:core:3.5.0'
+    }
+    testImplementation 'junit:junit:4.13.2'
+}

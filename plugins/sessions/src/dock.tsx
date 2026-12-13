@@ -132,7 +132,7 @@ export function QueuePanel({ queued, timeline, paused, newContext, allowNewConte
         </button>}
         <div className={css.queueText}>
           <span title={message?.text}>{message?.text ?? '已保存的输入（预览不可用）'}{message?.truncated && '…'}</span>
-          {count > 0 && <small>{turn.attachments?.map(item => 'path' in item ? item.path : '产物').join('、') ?? `${count} 个附件`}</small>}
+          {count > 0 && <small>{turn.attachments?.map(item => 'path' in item ? item.path : 'filename' in item ? item.filename : '产物').join('、') ?? `${count} 个附件`}</small>}
         </div>
         {locked ? <>
           <span className={css.queueLock}>{editing ? '正在下方编辑' : '正在其他窗口编辑'}</span>

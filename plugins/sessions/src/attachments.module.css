@@ -193,3 +193,33 @@
     color: var(--aork-text);
   }
 }
+
+.device {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.device button {
+  flex: 1 1 auto;
+  min-height: 32px;
+  padding-inline: 8px;
+  border: 1px solid var(--aork-border);
+  border-radius: var(--aork-radius-md);
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  font: inherit;
+  cursor: pointer;
+}
+.device button:enabled:hover { background: var(--aork-hover); }
+.device button:disabled { opacity: .5; cursor: default; }
+.camera { display: none; }
+
+@media (any-pointer: coarse) {
+  .device .camera { display: block; }
+  .section { flex-shrink: 0; }
+  .device button, .kind, .result, .search { min-height: 40px; }
+  .search { font-size: 16px; }
+  .list { max-height: 22dvh; overflow-y: auto; }
+  .chip { box-sizing: border-box; padding-block: 0; }
+  .chip button { width: 32px; height: 32px; }
+}

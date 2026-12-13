@@ -40,7 +40,7 @@ if (SNAPSHOT !== undefined) {
   }
 }
 
-const PLUGINS = ['auth-single-user', 'workbench', 'workspace', 'plugin-diagnostics', 'plugin-management', 'agent-profiles', 'runner-local', 'runtime-acp', 'providers-acp', 'interactions', 'tools', 'workspace-tools', 'sessions', 'artifacts', 'browser', 'preview', 'terminal', 'agent-proxy', 'agent-applications', 'cc-switch'];
+const PLUGINS = ['auth-single-user', 'workbench', 'workspace', 'plugin-diagnostics', 'plugin-management', 'agent-profiles', 'runner-local', 'runtime-acp', 'providers-acp', 'interactions', 'tools', 'workspace-tools', 'sessions', 'artifacts', 'browser', 'preview', 'terminal', 'agent-proxy', 'agent-applications', 'cc-switch', 'bots'];
 
 // A `pnpm dev` loop, a `pnpm test` and a manual build can all fire at once; they must not assemble
 // or swap dist.next concurrently, or one builder's `rm(dist.next)` deletes another's half-written

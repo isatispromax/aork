@@ -114,3 +114,7 @@ button.row:hover { background: var(--aork-hover); }
   color: var(--aork-text-secondary);
 }
 .waiting { margin: 4px 8px; font-size: 12px; color: var(--aork-text-secondary); }
+
+@media (any-pointer: coarse) {
+  .group > summary, .row { min-height: 42px; }
+}

@@ -54,6 +54,13 @@ export function Composer({ variant, inputId, value, onChange, onSubmit, modified
   const composingRecently = useRef(0);
   const escapeArmed = useRef(0);
   const [modifier, setModifier] = useState(false);
+  const [offline, setOffline] = useState(() => !navigator.onLine);
+  useEffect(() => {
+    const changed = () => setOffline(!navigator.onLine);
+    window.addEventListener('offline', changed);
+    window.addEventListener('online', changed);
+    return () => { window.removeEventListener('offline', changed); window.removeEventListener('online', changed); };
+  }, []);
   const hasAlternative = Boolean(modifiedSubmit);
   useEffect(() => {
     if (!hasAlternative) return;
@@ -87,7 +94,7 @@ export function Composer({ variant, inputId, value, onChange, onSubmit, modified
     const isComposing = composing.current || event.nativeEvent.isComposing || event.keyCode === 229 || Date.now() - composingRecently.current < 10;
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      if (isComposing || event.repeat) return;
+      if (isComposing || event.repeat || !navigator.onLine) return;
       if (modifiedSubmit && (event.ctrlKey || event.metaKey)) {
         if (!modifiedSubmit.disabled) modifiedSubmit.run();
       }
@@ -125,7 +132,7 @@ export function Composer({ variant, inputId, value, onChange, onSubmit, modified
       <div className={css.row}>
         <div className={css.tools}>{leading}</div>
         <div className={css.trailing}>{trailing}
-          <button type="button" className={css.primary} aria-label={action.label} title={action.label} data-state={primary.kind} data-sending={sending ? '' : undefined} disabled={action.disabled}
+          <button type="button" className={css.primary} aria-label={action.label} title={action.label} data-state={primary.kind} data-sending={sending ? '' : undefined} disabled={action.disabled || offline}
             onClick={event => {
               if (modifiedSubmit && (event.metaKey || event.ctrlKey)) {
                 if (!modifiedSubmit.disabled) modifiedSubmit.run();
@@ -138,7 +145,10 @@ export function Composer({ variant, inputId, value, onChange, onSubmit, modified
         </div>
       </div>
     </div>
-    {under && <div className={css.dock} data-composer-dock>{under}</div>}
+    {(under || offline) && <div className={css.dock} data-composer-dock>
+      {offline && <span role="status">当前离线，草稿已保留。连接恢复后请手动发送。</span>}
+      {under}
+    </div>}
   </div>;
 }
 

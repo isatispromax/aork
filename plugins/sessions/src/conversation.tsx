@@ -140,7 +140,7 @@ export function Messages({ runtime, context }: ViewProps) {
         {execution?.state === 'unknown'
           ? <button type="button" onClick={() => dispatchEvent(new CustomEvent('aork:session-details', { detail: { sessionId } }))}>核对运行</button>
           : <button type="button" disabled={state === 'ready' ? !sessionOpen : !canStart}
-            onClick={() => retryFirstSend(identity, sessionId!, state === 'stopped')}>
+            onClick={() => { if (navigator.onLine) retryFirstSend(identity, sessionId!, state === 'stopped'); }}>
             {first.paused && execution?.state === 'ready' ? '发送这条消息' : '重试启动'}
           </button>}
         <button type="button" onClick={() => takeBackFirstSend(identity, sessionId!)}>编辑消息</button>

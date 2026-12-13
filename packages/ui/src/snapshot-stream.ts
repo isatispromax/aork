@@ -8,7 +8,7 @@ export function validSnapshot<T>(value: SnapshotEnvelope<T>) {
 
 /** Only durable snapshots are saved state. This controller never invokes commands. */
 export function observeSavedSnapshot<T>(options: {
-  snapshot(signal:AbortSignal): Promise<SnapshotEnvelope<T>>;
+  snapshot(controller:AbortController): Promise<SnapshotEnvelope<T>>;
   graph: string;
   observer: { next(value:T): void | Promise<void>; error?(error:Error):void };
   owners?: readonly string[];
@@ -27,7 +27,7 @@ export function observeSavedSnapshot<T>(options: {
   const replacement = async (epoch:number) => {
     const controller = new AbortController(); const revision = ++readRevision; read = controller;
     try {
-      const value = validSnapshot(await options.snapshot(controller.signal));
+      const value = validSnapshot(await options.snapshot(controller));
       if (stopped || epoch !== attempt || revision !== readRevision || controller.signal.aborted) return;
       await options.observer.next(value.snapshot);
       if (stopped || epoch !== attempt || revision !== readRevision) return;
@@ -42,7 +42,7 @@ export function observeSavedSnapshot<T>(options: {
       const url = new URL('/api/events', location.href); url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
       url.search = new URLSearchParams({cursor:current.cursor,streamId:current.streamId,graph:options.graph}).toString();
       const ws = new WebSocket(url); socket = ws;
-      let processing = false;
+      let ready = false; let processing = false;
       let application: Promise<void> = Promise.resolve();
       ws.onmessage = event => {
         if (stopped || epoch !== attempt) return;
@@ -61,7 +61,7 @@ export function observeSavedSnapshot<T>(options: {
         application = (async () => {
           if (frame.kind === 'ready') {
             if (!current || frame.streamId !== current.streamId || frame.cursor !== current.cursor) throw new Error('Event stream disagrees with its snapshot');
-            backoff = 250; return;
+            ready = true; backoff = 250; return;
           }
           if (frame.kind !== 'events' || !decimal(frame.cursor) || !Array.isArray(frame.events) || frame.events.length > 8 || !current) throw new Error('Invalid event page');
           let previous = 0n; let relevant = false;
@@ -82,6 +82,9 @@ export function observeSavedSnapshot<T>(options: {
       };
       ws.onclose = () => {
         if (stopped || epoch !== attempt) return;
+        // A refused upgrade has no replay or resync frame. Keep HTTP reads
+        // advancing with the reconnect backoff until a stream is admitted.
+        if (!ready) current = undefined;
         // Abort only our HTTP read. A business observer already applying must
         // finish before another observer application is admitted.
         cancelRead();

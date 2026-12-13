@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { AorkError, isAorkError } from '@aork/sdk';
 import type { AccessState, Bootstrap } from '@aork/sdk';
 import { AUTHORIZATION_SERVICE } from '@aork/sdk/server';
-import type { AuthorizationService, RequestContext } from '@aork/sdk/server';
+import type { AuthorizationService, MobileListener, RequestContext } from '@aork/sdk/server';
 import type { DurableStorage } from '@aork/storage';
 import type { ActiveGraph } from '@aork/kernel';
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -18,8 +18,12 @@ export function createHttpTransport(options: {
   origin: () => string;
   insecureLoopback: boolean;
   durable: DurableStorage;
+  mobileListener?: MobileListener;
+  mobileTls?: { key: string; cert: string };
+  streamCounts?: Map<string, number>;
 }) {
-  const app = Fastify({ logger: false, bodyLimit: 64 * 1024, forceCloseConnections: true });
+  const app = Fastify({ logger: false, bodyLimit: 64 * 1024, forceCloseConnections: true,
+    ...(options.mobileTls && { https: options.mobileTls }) });
   const authorizationOwner = () => { const boot=options.bootstrap({state:'unavailable'}); return boot.profile.services?.[AUTHORIZATION_SERVICE]??boot.plugins.find(plugin=>plugin.manifest.provides.includes(AUTHORIZATION_SERVICE))?.id; };
   async function useAuthorization<T>(operation:(authorization:AuthorizationService)=>T|Promise<T>):Promise<T|undefined>{const owner=authorizationOwner();const authorization=options.active?.service<AuthorizationService>(AUTHORIZATION_SERVICE);if(!owner||!authorization)return undefined;const release=options.active!.lease(owner);try{return await operation(authorization);}finally{await release();}}
   const cookieName = () => `${options.insecureLoopback ? 'aork_dev_session' : '__Host-aork_session'}-${createHash('sha256').update(options.origin()).digest('base64url')}`;
@@ -49,9 +53,11 @@ export function createHttpTransport(options: {
       default: throw new AorkError('AUTH_UNAVAILABLE', 'Authentication service is unavailable; use server maintenance', 503);
     }
   }
-  app.addHook('onRequest', async (_request, reply) => {
+  app.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer');
     reply.header('Cache-Control', 'no-store');
+    if (options.mobileTls && request.headers.host !== new URL(options.origin()).host)
+      throw new AorkError('ORIGIN_REJECTED', 'Invalid mobile Host', 403);
   });
   app.setErrorHandler((error, _request, reply) => {
     if (error !== null && typeof error === 'object' && 'code' in error && error.code === 'FST_ERR_CTP_BODY_TOO_LARGE') return reply.status(413).send({ error: { code: 'REQUEST_TOO_LARGE', message: 'Request body exceeds the allowed byte limit' } });
@@ -61,6 +67,16 @@ export function createHttpTransport(options: {
   });
   app.setNotFoundHandler((_request, reply) => reply.status(404).send({ error: { code: 'ROUTE_NOT_FOUND', message: 'Requested route is unavailable' } }));
   app.get('/api/bootstrap', async (request, reply) => options.bootstrap(await access(requestContext(request, reply))));
+  app.post('/api/pairing', { bodyLimit: 1024 }, async (request, reply) => {
+    requireOrigin(request.headers.origin);
+    const target = new URL(options.origin());
+    if (target.protocol !== 'https:' || request.headers.host !== target.host || request.headers['sec-fetch-site'] === 'cross-site')
+      throw new AorkError('ORIGIN_REJECTED', 'Pairing requires the same HTTPS origin', 403);
+    const context = requestContext(request, reply);
+    const result = await useAuthorization(owner => owner.pair?.(context, request.body));
+    if (result === undefined) throw new AorkError('PAIRING_UNAVAILABLE', '当前认证服务不支持手机配对。', 404);
+    return result;
+  });
   app.get('/api/diagnostics', async (request, reply) => {
     const boot = options.bootstrap(await access(requestContext(request, reply)));
     return { hostEpoch: boot.hostEpoch, pluginGraphHash: boot.pluginGraphHash, access: boot.access, diagnostics: boot.diagnostics, maintenance: boot.maintenance };
@@ -74,6 +90,8 @@ export function createHttpTransport(options: {
     if(request.headers['x-aork-graph']&&request.headers['x-aork-graph']!==options.bootstrap({state:'unavailable'}).pluginGraphHash)throw new AorkError('RELOAD_REQUIRED','The plugin graph changed; reload the page',409);
     query=options.active?.queries.get(name);
     if (!query) throw new AorkError('QUERY_NOT_FOUND', 'Query is not registered', 404);
+    if (options.mobileListener && query.pluginId === authorizationOwner() && context.identity)
+      context.mobileListener = options.mobileListener;
     const release = options.active!.lease(query.pluginId);
     try { return await query.registration.execute(context); } finally { await release(); }
   });
@@ -113,6 +131,8 @@ export function createHttpTransport(options: {
     if(body.pluginGraphHash!==options.bootstrap({state:'unavailable'}).pluginGraphHash)throw new AorkError('RELOAD_REQUIRED','The plugin graph changed; reload the page',409);
     command=options.active?.commands.get(name);
     if (!command) throw new AorkError('COMMAND_NOT_FOUND', 'Command is not registered', 404);
+    if (options.mobileListener && command.pluginId === authorizationOwner())
+      context.mobileListener = options.mobileListener;
     const release = options.active!.lease(command.pluginId);
     try {
     if (command.durable) {
@@ -175,7 +195,7 @@ export function createHttpTransport(options: {
     return { events: options.durable.replay(context.identity!, query.after ?? '0', query.limit === undefined ? 100 : Number(query.limit)).filter(event=>allowed.has(event.owner)) };
   });
   const streams = new WebSocketServer({ noServer: true, maxPayload: 1024, perMessageDeflate: false });
-  const counts = new Map<string,number>();
+  const counts = options.streamCounts ?? new Map<string,number>();
   app.addHook('preClose', async () => { for (const client of streams.clients) client.terminate(); streams.close(); });
   app.server.on('upgrade', (request, socket, head) => {
     const reject = (status: number, reason: string) => { if (!socket.destroyed) socket.end(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); };
@@ -185,6 +205,8 @@ export function createHttpTransport(options: {
     socket.on('error', () => { clearTimeout(admissionTimer); socket.destroy(); });
     void (async () => {
       requireOrigin(request.headers.origin);
+      if (options.mobileTls && request.headers.host !== new URL(options.origin()).host)
+        throw new AorkError('ORIGIN_REJECTED', 'Invalid mobile Host', 403);
       const original = requestContext({ headers: request.headers, ip: request.socket.remoteAddress ?? 'unknown' });
       const context = await requireIdentity(original);
       const url = new URL(request.url ?? '/', options.origin());
@@ -197,7 +219,7 @@ export function createHttpTransport(options: {
       let reason: string | undefined;
       if (streamId !== options.bootstrap({state:'unavailable'}).hostEpoch) reason = 'stream-changed';
       else try { options.durable.replay(context.identity!, cursor); } catch (error) { if (isAorkError(error)) reason = error.code; else throw error; }
-      if (streams.clients.size >= 64 || (counts.get(context.identity!) ?? 0) >= 32) throw new AorkError('STREAM_LIMIT', 'Too many event subscriptions', 429);
+      if ([...counts.values()].reduce((a,b) => a+b, 0) >= 64 || (counts.get(context.identity!) ?? 0) >= 32) throw new AorkError('STREAM_LIMIT', 'Too many event subscriptions', 429);
       if (socket.destroyed) return;
       streams.handleUpgrade(request, socket, head, ws => {
         counts.set(context.identity!, (counts.get(context.identity!) ?? 0) + 1);
@@ -246,7 +268,12 @@ export function createHttpTransport(options: {
           } catch { stop({kind:'resync',reason:'invalid-ack'}); }
         });
         ws.on('error', () => stop());
-        ws.once('close', () => { stopped = true; clearInterval(timer); counts.set(context.identity!, Math.max(0,(counts.get(context.identity!) ?? 1)-1)); });
+        ws.once('close', () => {
+          stopped = true; clearInterval(timer);
+          const remaining = (counts.get(context.identity!) ?? 1) - 1;
+          if (remaining > 0) counts.set(context.identity!, remaining);
+          else counts.delete(context.identity!);
+        });
         if (reason) stop({kind:'resync',reason});
         else { ws.send(JSON.stringify({kind:'ready',streamId,cursor})); void tick(); }
       });
@@ -255,6 +282,7 @@ export function createHttpTransport(options: {
   app.get('/', { exposeHeadRoute: false }, async (request, reply) => {
     const parameters = new URL(request.url, options.origin()).searchParams;
     if (parameters.has('token')) {
+      if (options.mobileTls) throw new AorkError('ORIGIN_REJECTED', 'Use a mobile invitation', 403);
       const expected = new URL(options.origin());
       if (request.headers.host !== expected.host || (request.headers.origin !== undefined && request.headers.origin !== expected.origin) || request.headers['sec-fetch-site'] === 'cross-site') throw new AorkError('ORIGIN_REJECTED', 'Access link source is not allowed', 403);
       const tokens = parameters.getAll('token');
