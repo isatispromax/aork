@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ClientPluginContext, ViewProps } from '@aork/sdk/client';
-import { agentSelectionOptionsSchema, formatAgentLoginCommand, overviewSchema, sessionAgentProviders } from '@aork/contracts/agent';
+import { CC_SWITCH_TOOL_IDS, agentSelectionOptionsSchema, ccSwitchAgentId, formatAgentLoginCommand, isCodeBuddyProvider, overviewSchema, sessionAgentProviders } from '@aork/contracts/agent';
 import type { AgentProfile, AgentsOverview, AuthenticationMethod } from '@aork/contracts/agent';
 import { withWorkbenchSelection } from '@aork/contracts/workspace';
 import { AgentLoginAction } from './login-action.js';
@@ -23,7 +23,7 @@ const authLabels: Record<AuthenticationMethod, string> = {
 const officialStatusLabels = { observed: '已登录', absent: '未登录', unknown: '无法确认登录状态' };
 const CC_SWITCH_SECTION = 'cc-switch:cc-switch';
 const CC_SWITCH_PROVIDER_PREFIX = 'cc-switch.';
-const CC_SWITCH_AGENTS = new Set(['claude', 'codex', 'gemini']);
+const CC_SWITCH_AGENTS = new Set<string>(CC_SWITCH_TOOL_IDS.map(ccSwitchAgentId));
 
 type AgentReading = { value: AgentsOverview | undefined; error: string };
 type ProviderReading = AgentsOverview['providers'][number];
@@ -271,7 +271,7 @@ function AgentLogin({ runtime, context }: { runtime: ViewProps['runtime']; conte
     : provider?.hostLogin === 'absent' || (hostLoginProfiles.length > 0 && hostLoginProfiles.every(({ credentialStatus }) => credentialStatus === 'host-login-absent'))
       ? 'absent'
       : 'unknown';
-  const hasOfficialAccount = !ccSwitchManaged && Boolean(provider?.authentication.includes('host-login') || hostLoginCommand);
+  const hasOfficialAccount = Boolean(hostLoginCommand || (!ccSwitchManaged && provider?.authentication.includes('host-login')));
   const detection = provider?.detection;
   const canInstallAdapter = detection?.status === 'unavailable' && detection.installable === true;
   const canAddApiKey = provider?.authentication.includes('api-key') && !profiles.some(({ profile }) => profile.authentication === 'api-key');
@@ -305,7 +305,9 @@ function AgentLogin({ runtime, context }: { runtime: ViewProps['runtime']; conte
     setError('');
     setStatus('');
     try {
-      await runtime.command('agents.installAdapter', { providerId: provider.id.replace(/^cc-switch\./, '') }, crypto.randomUUID());
+      const providerId = provider.id === 'cc-switch.claude' || provider.id === 'cc-switch.codex'
+        ? provider.id.slice(CC_SWITCH_PROVIDER_PREFIX.length) : provider.id;
+      await runtime.command('agents.installAdapter', { providerId }, crypto.randomUUID());
       const current = (await reload()).providers.find(item => item.id === provider.id);
       if (current?.detection.status === 'available') setStatus('适配器已就绪。');
       else setError('尚未检测到适配器，请重新检测。');
@@ -385,15 +387,16 @@ function AgentLogin({ runtime, context }: { runtime: ViewProps['runtime']; conte
     {!overview && !visibleError && <p>正在读取 Agent 登录信息…</p>}
     {overview && !provider && <p>Agent 类型未注册。请在「插件管理」启用提供此 Agent 的插件。</p>}
     {provider && <>
+      {(provider.id === 'cc-switch.openclaw' || provider.id === 'cc-switch.pi') && <p>{provider.description}</p>}
       {hasOfficialAccount && <div className={styles.account}>
         <div className={styles.heading}>
           <div>
             <h2>官方账号</h2>
-            {!officialOnly && <p>使用官方直连创建会话时可沿用这个账号。账号状态保存在执行主机上。</p>}
+            {!officialOnly && <p>{ccSwitchManaged ? '登录状态保存在 CC Switch 的独立目录中。' : '使用官方直连创建会话时可沿用这个账号。账号状态保存在执行主机上。'}</p>}
           </div>
           <button type="button" disabled={busy || installing} onClick={checkLogin}>重新检测</button>
         </div>
-        {(detection?.status === 'available' || hostLoginStatus !== 'unknown') && <p>{provider.id === 'codebuddy' && hostLoginStatus === 'observed'
+        {(detection?.status === 'available' || hostLoginStatus !== 'unknown') && <p>{isCodeBuddyProvider(provider.id) && hostLoginStatus === 'observed'
           ? '检测到本机登录记录，尚未验证授权是否有效。' : officialStatusLabels[hostLoginStatus]}</p>}
         {detection?.status === 'available' && <>
           {hostLoginStatus !== 'observed' && (hostLoginCommand

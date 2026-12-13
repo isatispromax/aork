@@ -13,7 +13,7 @@ const STARTUP_COMMAND_TIMEOUT = 8_000;
 const CONNECTION_PROBE_TIMEOUT = 4_000;
 const PROGRAM_OPERATION_TIMEOUT = 10 * 60_000;
 export const CC_SWITCH_APPS = ['claude', 'codex', 'gemini'] as const;
-const ALL_APPS = [...CC_SWITCH_APPS, 'claude-desktop', 'grokbuild', 'opencode', 'openclaw', 'hermes', 'pi', 'omp', 'mcode', 'kimi', 'dsh', 'agy', 'copilot', 'workbuddy', 'codebuddy', 'zcode', 'qoder'];
+export const ALL_APPS = [...CC_SWITCH_APPS, 'claude-desktop', 'grokbuild', 'opencode', 'openclaw', 'hermes', 'pi', 'omp', 'mcode', 'kimi', 'dsh', 'agy', 'copilot', 'workbuddy', 'codebuddy', 'zcode', 'qoder'] as const;
 
 interface Dependency { binary: string; renderer: string }
 interface ActiveProcess { child: ChildProcess; relay: Relay; exited: Promise<void>; programOperations: number }

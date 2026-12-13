@@ -6,6 +6,18 @@ export const AGENT_PROFILES_SERVICE = 'aork.agent.profiles@1';
 export const CREDENTIAL_BROKER = 'aork.agent.credentials@1';
 export const LAUNCH_ENVIRONMENT = 'aork.agent.launch-environment@1';
 export const AGENT_PROXY_PROVIDER_IDS = ['claude', 'codex', 'gemini'] as const;
+/** CLI management and Run maintenance are independent of proxy configuration support. */
+export const CC_SWITCH_TOOL_IDS = [
+  'claude', 'codex', 'gemini', 'grok', 'opencode', 'openclaw', 'hermes', 'pi', 'mcode',
+  'kimi', 'dsh', 'agy', 'omp', 'copilot', 'codebuddy', 'qoder', 'qodercn',
+] as const;
+export type CcSwitchToolId = typeof CC_SWITCH_TOOL_IDS[number];
+export function ccSwitchAgentId(tool: CcSwitchToolId) {
+  return tool === 'grok' ? 'grokbuild' : tool;
+}
+export function ccSwitchProviderId(tool: CcSwitchToolId) {
+  return `cc-switch.${ccSwitchAgentId(tool)}`;
+}
 export function isAgentProxyProvider(id: string): id is typeof AGENT_PROXY_PROVIDER_IDS[number] {
   return (AGENT_PROXY_PROVIDER_IDS as readonly string[]).includes(id);
 }
@@ -18,7 +30,7 @@ export function isAgentProxyProvider(id: string): id is typeof AGENT_PROXY_PROVI
  * credential to the CLI, or move its state directory to a Profile's own. */
 export const PROVIDER_LAUNCH_ENVIRONMENT_NAMES = ['HOME', 'CLAUDE_CONFIG_DIR', 'CLAUDE_AGENT_ACP_PROTOCOL', 'ANTHROPIC_API_KEY', 'NO_BROWSER', 'CODEX_HOME', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_SMALL_FAST_MODEL', 'OPENAI_BASE_URL', 'GOOGLE_GEMINI_BASE_URL', 'GEMINI_MODEL', 'XAI_API_KEY', 'CODEBUDDY_API_KEY', 'CODEBUDDY_BASE_URL', 'CODEBUDDY_CONFIG_DIR', 'COPILOT_GITHUB_TOKEN', 'DEEPSEEK_API_KEY', 'QODER_PERSONAL_ACCESS_TOKEN', 'KIMI_CODE_HOME'] as const;
 /** Absolute paths resolved from the Host installation, outside Profile or routing configuration. */
-export const NATIVE_EXECUTABLE_ENVIRONMENT_NAMES = ['CLAUDE_CODE_EXECUTABLE', 'CODEX_PATH'] as const;
+export const NATIVE_EXECUTABLE_ENVIRONMENT_NAMES = ['CLAUDE_CODE_EXECUTABLE', 'CODEX_PATH', 'PI_ACP_PI_COMMAND'] as const;
 /** Host environment names the Runtime may pass from the server account's resolved login shell to a
  * managed Agent. No Provider declares them; a Provider plan still overrides any of these names. */
 export const HOST_LAUNCH_ENVIRONMENT_NAMES = ['HOME', 'PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'USER', 'LOGNAME', 'SHELL', 'TERM', 'COLORTERM', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME'] as const;
@@ -41,12 +53,24 @@ export const providerLoginSchema = z.array(z.object({
 }).strict()).max(8);
 export type AgentLoginCommands = z.infer<typeof providerLoginSchema>;
 
+export function isCodeBuddyProvider(id: string): boolean {
+  return id === 'codebuddy' || id === 'cc-switch.codebuddy';
+}
+
+/** Relative to the HOME used by this copy of the CLI, independent of CODEBUDDY_CONFIG_DIR. */
+export function codeBuddyLoginLocation(platform: string) {
+  const dataDirectory = platform === 'darwin' ? 'Library/Application Support/CodeBuddyExtension'
+    : platform === 'win32' ? 'AppData/Local/CodeBuddyExtension' : '.local/share/CodeBuddyExtension';
+  return { dataDirectory, directory: 'Data/Public/auth', filename: 'Tencent-Cloud.coding-copilot.info' };
+}
+
 /** Also used for saved ACP failures that predate the structured authentication flag. */
 export function formatPromptAuthenticationError(profile: Pick<AgentProfile, 'providerId' | 'authentication'>): string {
-  const agent = profile.providerId === 'codebuddy' ? 'CodeBuddy' : 'Agent';
+  const codeBuddy = isCodeBuddyProvider(profile.providerId);
+  const agent = codeBuddy ? 'CodeBuddy' : 'Agent';
   const recovery = profile.authentication === 'api-key'
     ? '请检查该配置的 API Key 和服务地址，更新后重新发送消息。'
-    : profile.providerId === 'codebuddy' && profile.authentication === 'host-login'
+    : codeBuddy && profile.authentication === 'host-login'
       ? '请在 CodeBuddy 中运行 /login 重新登录，授权后重新发送消息。'
       : '请检查当前 Agent 的登录状态和凭据，完成认证后重新发送消息。';
   return `${agent} 认证失败（ACP -32000）。${recovery}`;

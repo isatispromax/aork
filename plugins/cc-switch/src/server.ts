@@ -2,19 +2,30 @@ import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { AGENT_PROVIDER_REGISTRY } from '@aork/contracts/agent';
+import { AGENT_PROVIDER_REGISTRY, CC_SWITCH_TOOL_IDS } from '@aork/contracts/agent';
 import { AorkError } from '@aork/sdk';
 import type { ServerPluginContext } from '@aork/sdk/server';
 import { z } from 'zod';
 import { findInstalledCcSwitchDirectory, readInstalledCcSwitchConfiguration } from './installed-config.js';
-import { CC_SWITCH_APPS, ccSwitchVisibleApps, createNativeCcSwitch } from './native.js';
+import { ALL_APPS, CC_SWITCH_APPS, ccSwitchVisibleApps, createNativeCcSwitch } from './native.js';
 import { CC_SWITCH_RENDERER_MAX_BYTES } from './paths.js';
+import { installPiAdapter } from './pi-adapter.js';
 import { registerCcSwitchProviders, withCcSwitchProgramMaintenance } from './providers.js';
 import { syncInstalledCcSwitch } from './sync-installed.js';
 
 const app = z.enum(CC_SWITCH_APPS);
+const desktopStatus = z.strictObject({ app: z.enum(['workbuddy', 'zcode']) });
+const configStatus = z.strictObject({ app: z.union([app, desktopStatus.shape.app]) });
+const cli = z.enum(CC_SWITCH_TOOL_IDS);
+const lifecycleTools = z.array(cli).min(1).max(CC_SWITCH_TOOL_IDS.length);
 const rpc = z.strictObject({ command: z.string().max(80), args: z.record(z.string(), z.json()) });
+// appOrder uses application IDs, including grokbuild and a single qoder row for both editions.
+const settingsInput = z.looseObject({
+  appOrder: z.array(z.enum(ALL_APPS)).max(ALL_APPS.length).refine(ids => new Set(ids).size === ids.length).optional(),
+  qoderEdition: z.enum(['global', 'cn']).optional(),
+});
 const settingsFields = [
+  'appOrder', 'qoderEdition',
   'language', 'enableLocalProxy', 'enableStackMode', 'enableFailoverToggle', 'proxyConfirmed', 'failoverConfirmed',
   'firstRunNoticeConfirmed', 'onboardingTourSeen', 'newLayoutNoticeConfirmed', 'whatsNewSeenVersion',
   'commonConfigConfirmed', 'showProviderSearch', 'preserveCodexOfficialAuthOnSwitch', 'codexQuotaProtection',
@@ -59,14 +70,20 @@ const globalProxy = z.object({
 });
 const uninstallPlan = z.looseObject({ real_path: z.string() });
 const uninstallCandidates = z.array(z.object({ plan: uninstallPlan.nullish() }));
-const installedPrograms = z.array(z.object({ tool: app, installs: z.array(z.object({ path: z.string() })) }));
+const installedPrograms = z.array(z.object({ tool: cli, installs: z.array(z.object({ path: z.string() })) }));
 
 function parsedRpc(payload: unknown) {
   const parsed = rpc.safeParse(payload);
   if (!parsed.success || !permitted.has(parsed.data.command)) throw new Error('此操作未接入 Aork 的 CC Switch 插件。');
   const { command, args } = parsed.data;
+  // Only these two read-only probes may target WorkBuddy and ZCode.
+  if (command === 'get_config_status' || command === 'is_desktop_app_installed') {
+    const schema = command === 'get_config_status' ? configStatus : desktopStatus;
+    if (!schema.safeParse(args).success) throw new Error('CC Switch 不支持查询此应用的状态。');
+    return parsed.data;
+  }
   if (toolQueries.has(command)) {
-    args.tools = (Array.isArray(args.tools) ? args.tools : CC_SWITCH_APPS).filter(tool => app.safeParse(tool).success);
+    args.tools = (Array.isArray(args.tools) ? args.tools : CC_SWITCH_TOOL_IDS).filter(tool => cli.safeParse(tool).success);
     delete args.wslShellByTool;
   }
   if (args.app !== undefined && !app.safeParse(args.app).success
@@ -80,7 +97,7 @@ function parsedRpc(payload: unknown) {
     throw new Error('CC Switch 代理使用执行主机的回环地址。');
   }
   if (command === 'prepare_tool_uninstall') {
-    app.parse(args.tool);
+    if (!cli.safeParse(args.tool).success) throw new Error('Aork 暂不支持在 CC Switch 中管理此程序。');
     delete args.wslShellByTool;
   }
   return parsed.data;
@@ -93,10 +110,26 @@ export function activate(context: ServerPluginContext): void {
     context.requireCapability('process.spawn');
     return native.ensureRunning(options);
   };
+  let maintenance = 0;
+  let installingPiAdapter = false;
   let removeProviders: (() => void) | undefined;
   function registerProviders() {
     if (!removeProviders && native.isAvailable() && context.owner.serviceOwners[AGENT_PROVIDER_REGISTRY]) {
-      removeProviders = registerCcSwitchProviders(context, { nativeHome, isAvailable: native.isAvailable, ensureRunning });
+      removeProviders = registerCcSwitchProviders(context, {
+        nativeHome, isAvailable: native.isAvailable, ensureRunning,
+        async installPiAdapter(signal) {
+          context.requireCapability('process.spawn');
+          if (installingPiAdapter) throw new AorkError('AGENT_PROGRAM_MAINTENANCE', 'Pi 适配器正在安装，请稍后重试。', 409);
+          installingPiAdapter = true;
+          maintenance++;
+          try {
+            await withCcSwitchProgramMaintenance(context, nativeHome, ['pi'], () => installPiAdapter(nativeHome, signal));
+          } finally {
+            maintenance--;
+            installingPiAdapter = false;
+          }
+        },
+      });
     }
   }
   registerProviders();
@@ -106,7 +139,6 @@ export function activate(context: ServerPluginContext): void {
   });
 
   let settingsWrite: Promise<unknown> = Promise.resolve();
-  let maintenance = 0;
   let nativeConfigurationWrites = 0;
   let readingInstalledConfig = false;
   context.lifecycleGuard({
@@ -195,7 +227,9 @@ export function activate(context: ServerPluginContext): void {
         const relay = await ensureRunning();
         let value: unknown;
         if (command === 'save_settings') {
-          const submitted = z.record(z.string(), z.json()).parse(args.settings);
+          const settings = settingsInput.safeParse(args.settings);
+          if (!settings.success) throw new Error('CC Switch 的应用排序或 Qoder 版本无效。');
+          const submitted = settings.data;
           const patch = Object.fromEntries([...settingsFields, ...optionalStackFields].filter(field => Object.hasOwn(submitted, field)).map(field => [field, submitted[field]]));
           const write = settingsWrite.then(async () => {
             const current = await relay.invoke('get_settings') as Record<string, unknown>;
@@ -205,7 +239,9 @@ export function activate(context: ServerPluginContext): void {
           settingsWrite = write.catch(() => undefined);
           value = await write;
         } else if (command === 'run_tool_lifecycle_action') {
-          const tools = z.array(app).min(1).max(CC_SWITCH_APPS.length).parse(args.tools);
+          const parsed = lifecycleTools.safeParse(args.tools);
+          if (!parsed.success) throw new Error('Aork 暂不支持在 CC Switch 中管理所选程序。');
+          const tools = parsed.data;
           const action = z.enum(['install', 'update', 'uninstall']).parse(args.action);
           maintenance++;
           try {
@@ -219,7 +255,7 @@ export function activate(context: ServerPluginContext): void {
                 () => native.runProgramOperation(relay, { tools, action, uninstallPlan: selected }), { [tool]: [selected.real_path] });
             } else {
               const install = () => native.runProgramOperation(relay, { tools, action });
-              if (action === 'install') value = await install();
+              if (action === 'install') value = await withCcSwitchProgramMaintenance(context, nativeHome, tools, install);
               else {
                 const rows = installedPrograms.parse(await relay.invoke('list_tool_installations', { tools }));
                 const paths = Object.fromEntries(rows.map(row => [row.tool, row.installs.map(program => program.path)]));
@@ -231,7 +267,7 @@ export function activate(context: ServerPluginContext): void {
           const status = await relay.invoke(command, args) as { routingInUse?: boolean } | null;
           value = { supported: false, enabled: false, downloading: false, ready: null, routingInUse: status?.routingInUse === true };
         } else if (command === 'fetch_models_dev') {
-          value = await relay.invoke(command, {}, 70_000);
+          value = await relay.invoke(command, {});
         } else {
           value = await relay.invoke(command, args);
         }

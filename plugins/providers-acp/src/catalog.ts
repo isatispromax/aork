@@ -1,4 +1,4 @@
-import type { AuthenticationMethod, ProviderLaunchEnvironmentPlan, ProviderMetadata } from '@aork/contracts/agent';
+import { codeBuddyLoginLocation, type AuthenticationMethod, type ProviderLaunchEnvironmentPlan, type ProviderMetadata } from '@aork/contracts/agent';
 
 /** The Agent types whose ACP program this Plugin knows how to find and probe: the npm adapters,
  * then the CLIs that are their own ACP program. */
@@ -231,8 +231,7 @@ function cli(spec: CliSpec): CommandAdapterSpec {
   };
 }
 
-const codeBuddyDataDirectory = process.platform === 'darwin' ? 'Library/Application Support/CodeBuddyExtension'
-  : process.platform === 'win32' ? 'AppData/Local/CodeBuddyExtension' : '.local/share/CodeBuddyExtension';
+const codeBuddyLogin = codeBuddyLoginLocation(process.platform);
 
 /** The CLIs that are their own ACP program, each started with the arguments its own documentation names for
  * ACP. A login is only observed where the CLI keeps it in files this Plugin may see the names of. */
@@ -253,8 +252,8 @@ const CLIS: readonly CliSpec[] = [
     authentication: ['host-login', 'api-key'],
     // The first start opens the login screen. An existing account can be renewed through the TUI's documented /login command.
     login: [{ authentication: 'host-login', command: ['codebuddy'], reauthenticate: '/login' }],
-    loginState: { kind: 'files', directory: 'Data/Public/auth', files: ['Tencent-Cloud.coding-copilot.info'] },
-    dataDirectory: { home: codeBuddyDataDirectory }, credentialName: 'CODEBUDDY_API_KEY',
+    loginState: { kind: 'files', directory: codeBuddyLogin.directory, files: [codeBuddyLogin.filename] },
+    dataDirectory: { home: codeBuddyLogin.dataDirectory }, credentialName: 'CODEBUDDY_API_KEY',
     credentialParameters: {
       CODEBUDDY_BASE_URL: { parameter: 'baseUrl', value: 'parameter' },
       CODEBUDDY_CONFIG_DIR: { parameter: 'baseUrl', value: 'state-directory' },

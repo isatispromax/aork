@@ -44,7 +44,7 @@ Agent 在 `session/new` 与原生续接的 `session/load` 走同一条打开路�
 
 `none` 的含义不变：Agent 只得到运行时提供的宿主环境，用服务器账号自己的登录或它自己的凭据配置；未登录时由 Agent 在 ACP 里要求认证。登录无法观察的类型以 `none` 为默认，否则「需要先登录」会一直挡住启动。CLI 的 `api-key` 只把保存的凭据注入该 CLI 文档声明的那个变量，`HOME` 仍是服务器账号的真实目录。只有 Kimi 声明了能搬走整个数据目录的变量，因此只有它支持 `native-oauth`，登录命令是 `env KIMI_CODE_HOME={stateDirectory} kimi login`；其余 CLI 没有可搬走的状态目录，`native-oauth` 档案无法启动。Qoder 国内版可在插件配置里把 `qoder` 的显式命令指向 `qoderclicn`。
 
-这些类型的启动参数与认证方式取自各自的官方文档和 ACP 注册表，登录文件的位置取自各自文档或 cc-switch 的实现。本机只在已安装的 MiniMax Code 上核对过 `mcode acp` 与 `--version`，没有用任何真实账号跑过会话。cc-switch 支持而这里没有的类型：ZCode 的 CLI 只有自有的 app-server 协议，没有 ACP；OpenClaw 的 `openclaw acp` 是转发给常驻 Gateway 的桥接，不接受会话级 MCP 服务器；Pi 只能经第三方适配器 `pi-acp` 接入，而它没有可用的版本探测。
+这些类型的启动参数与认证方式取自各自的官方文档和 ACP 注册表，登录文件的位置取自各自文档或 cc-switch 的实现。本机只在已安装的 MiniMax Code 上核对过 `mcode acp` 与 `--version`，没有用任何真实账号跑过会话。ZCode 桌面版只提供安装检测。启用 [CC Switch 插件](../agent-proxy-cc-switch.md)后，还可选择 `cc-switch.openclaw`（通过 `openclaw acp` 连接 Gateway）和 `cc-switch.pi`（通过 `pi-acp` 启动指定的 Pi，版本取自 `pi --version`）。这两个 Agent 暂不接受会话级 MCP 服务器。
 
 ## 认证方式
 

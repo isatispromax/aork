@@ -11,14 +11,17 @@ const resolveRuntime = createRequire(new URL('../plugins/runtime-acp/package.jso
 const { RequestError } = await import(pathToFileURL(resolveRuntime.resolve('@agentclientprotocol/sdk')).href);
 
 test.each([
-  { authentication: 'host-login', code: -32000, hints: ['CodeBuddy', '重新登录', '/login'] },
-  { authentication: 'api-key', code: -32000, hints: ['API Key'] },
-  { authentication: 'host-login', code: -32603, hints: [] },
-])('CodeBuddy prompt rejection ($authentication, $code) is private and never replayed', async ({ authentication, code, hints }) => {
+  { providerId: 'codebuddy', authentication: 'host-login', code: -32000, hints: ['CodeBuddy', '重新登录', '/login'] },
+  { providerId: 'cc-switch.codebuddy', authentication: 'host-login', code: -32000, hints: ['CodeBuddy', '重新登录', '/login'] },
+  { providerId: 'codebuddy', authentication: 'api-key', code: -32000, hints: ['API Key'] },
+  { providerId: 'codebuddy', authentication: 'host-login', code: -32603, hints: [] },
+  { providerId: 'cc-switch.codebuddy', authentication: 'host-login', code: -32603, hints: [] },
+  { providerId: 'custom.codebuddy', authentication: 'host-login', code: -32000, hints: [] },
+])('$providerId prompt rejection ($authentication, $code) is private and never replayed', async ({ providerId, authentication, code, hints }) => {
   const run = { runId: crypto.randomUUID(), sessionId: crypto.randomUUID(), hostEpoch: crypto.randomUUID(), generation: 1 };
   const op = {
     state: 'ready', stopRequested: false,
-    launch: { run, owner: { pluginId: 'sessions' }, agent: { profile: { providerId: 'codebuddy', authentication } } },
+    launch: { run, owner: { pluginId: 'sessions' }, agent: { profile: { providerId, authentication } } },
   } as Operation;
   const tx = {} as SyncTransaction;
   const facts: RuntimeTurnFact[] = [];

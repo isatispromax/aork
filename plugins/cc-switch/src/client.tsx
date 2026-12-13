@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ClientPluginContext, UiRuntime, ViewProps } from '@aork/sdk/client';
+import { slowQueryTimeouts } from './command-timeouts.js';
 import styles from './cc-switch.module.css';
 
 const CHANNEL_MARKER = '__AORK_CC_SWITCH_CHANNEL__';
@@ -8,7 +9,6 @@ const MAX_IN_FLIGHT_CALLS = 2;
 const MAX_QUEUED_CALLS = 64;
 const LOAD_TIMEOUT_MS = 12_000;
 const COMMAND_TIMEOUT_MS = 15_000;
-const MODELS_DEV_TIMEOUT_MS = 75_000;
 
 interface SwitchStatus { state: 'unconfigured' | 'ready' | 'running' | 'error'; message?: string; installedConfigAvailable?: boolean }
 interface InstalledConfigResult { read: number; added: number; updated: number; selected: number; skipped: number }
@@ -178,7 +178,7 @@ function SwitchFrame({ runtime, html, retry, retryDisabled }: { runtime: UiRunti
     }
 
     async function invoke({ id, command, args }: InvokeRequest) {
-      const timeout = command === 'fetch_models_dev' ? MODELS_DEV_TIMEOUT_MS : COMMAND_TIMEOUT_MS;
+      const timeout = slowQueryTimeouts(command, args)?.clientMs ?? COMMAND_TIMEOUT_MS;
       const deadline = command === 'run_tool_lifecycle_action' ? undefined : AbortSignal.timeout(timeout);
       const signal = deadline ? AbortSignal.any([lifetime.signal, deadline]) : lifetime.signal;
       try {

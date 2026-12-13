@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { gunzipSync } from 'node:zlib';
+import { slowQueryTimeouts } from './command-timeouts.js';
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 // Mirrors MODELS_DEV_MAX_RESPONSE_BYTES in the pinned CC Switch upstream.
@@ -260,7 +261,7 @@ export async function startRelay(): Promise<Relay> {
     checkReady(timeoutMs) {
       return invoke('get_init_error', {}, timeoutMs, true).then(result => result === null, () => false);
     },
-    invoke(command, args = {}, timeoutMs = CALL_TIMEOUT) {
+    invoke(command, args = {}, timeoutMs = slowQueryTimeouts(command, args)?.relayMs ?? CALL_TIMEOUT) {
       return invoke(command, args, timeoutMs);
     },
     events(after) {

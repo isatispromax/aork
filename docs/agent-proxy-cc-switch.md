@@ -2,7 +2,16 @@
 
 ## 在 Aork 设置中使用 CC Switch
 
-从「设置 → CC Switch」直接打开上游界面，可以管理 Claude Code、Codex 和 Gemini CLI 的程序、供应商和代理。网页和桌面端都调用当前执行主机上的 CC Switch Tauri 后端。
+从「设置 → CC Switch」打开上游界面。网页和桌面端都调用当前执行主机上的 CC Switch Tauri 后端。「应用」页支持检查版本、诊断安装位置、安装、升级和卸载以下 17 个 CLI（Qoder 两个版本共用一行）。
+
+- Claude Code、Codex、Gemini CLI、Grok Build、OpenCode、OpenClaw、Hermes Agent、Pi。
+- MiniMax Code、Kimi Code、DeepSeek Harness、Antigravity CLI、Oh My Pi、GitHub Copilot CLI、CodeBuddy、Qoder CLI 国际版和国内版。
+
+Qoder 版本和应用排序会保存在 CC Switch 设置中。两版 Qoder 分别使用 `qodercli` 和 `qoderclicn`，都已安装时可在 Aork 独立选择。应用页根据安装状态分组，WorkBuddy 和 ZCode 桌面版只查询状态。供应商编辑、代理接管和普通安装版配置导入仍限于 Claude Code、Codex 和 Gemini CLI。
+
+安装 CodeBuddy 后，在「设置 → Agent 选项 → CC Switch」选择「CodeBuddy · cc-switch」并登录官方账号。新建会话时选择同名 Agent，直接以 `codebuddy --acp` 启动。Aork 只检查独立目录中是否存在登录记录，授权过期时可在失败消息下重新登录并执行 `/login`。支持即时引导的 CodeBuddy 版本也可在运行中发送引导。
+
+OpenClaw 通过 `openclaw acp` 连接 Gateway。首次使用可从登录入口运行 `openclaw onboard`，按提示完成配置并启动同一配置下的 Gateway。Pi 需要 0.99.0 或更高版本和 `pi-acp` 适配器。在「Agent 选项 → 未就绪的 Agent」中点击「安装 ACP 适配器」可安装独立的 `pi-acp@0.0.36`。这两个 Agent 暂不接受 Aork 附加的会话工具，启动前请取消勾选这些工具。
 
 在「设置 → Agent 选项」中，左列按「系统 Agent」和「CC Switch」显示可用 Agent，右列和新会话菜单都只显示已启用且检测可用的 Agent。系统版和 CC Switch 版的同名 Agent 可以独立添加或移除。点击 Agent 名称即可管理登录方式、会话配置和 ACP 适配器。需要安装程序或适配器时，在左列展开「未就绪的 Agent」。原先启用的 Agent 恢复可用后，会重新出现在右列和新会话菜单中。
 
