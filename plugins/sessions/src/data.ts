@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { UiRuntime } from '@aork/sdk/client';
 import { readWorkbenchSelection, workspaceOverviewSchema } from '@aork/contracts/workspace';
 import type { Workspace, WorkspaceOverview } from '@aork/contracts/workspace';
 import { overviewSchema } from '@aork/contracts/agent';
 import type { AgentsOverview } from '@aork/contracts/agent';
-import { sessionsProjectionSchema, sessionEnvironmentsSchema, sessionsOverviewSchema, sessionTimelineSchema, agentOptionsSchema, sessionArchivePolicySchema } from '@aork/contracts/session';
-import type { SessionsProjection, SessionsOverview, SessionTimeline, AgentOptions, SessionArchivePolicy } from '@aork/contracts/session';
+import { SESSION_BACKGROUND_TASKS, backgroundTasksSchema, sessionsProjectionSchema, sessionEnvironmentsSchema, sessionsOverviewSchema, sessionTimelineSchema, agentOptionsSchema, sessionArchivePolicySchema } from '@aork/contracts/session';
+import type { BackgroundTasks, SessionsProjection, SessionsOverview, SessionTimeline, AgentOptions, SessionArchivePolicy } from '@aork/contracts/session';
+import { taskReports } from './timeline-model.js';
 
 /** What an untitled Session is called until its first accepted input titles it. */
 export const UNTITLED_SESSION = '未命名会话';
@@ -14,6 +15,16 @@ export function sessionTitle(session: { readonly name?: string | undefined }): s
 
 /** Present persisted Agent setup errors without exposing how the connection was opened. */
 export function runStatusText(reason: string): string {
+  if (reason === 'Host shutdown stopped managed execution.') return '主机服务关闭时，Agent 进程已停止。';
+  if (reason === 'Cancellation grace expired; managed execution was stopped.') return '取消任务超时，Agent 进程已停止。';
+  if (reason === 'process launch failed or was interrupted; managed execution was stopped.') return 'Agent 进程启动失败或被中断。';
+  if (reason === 'ACP initialization failed or was interrupted; managed execution was stopped.') return 'Agent 初始化失败或被中断，进程已停止。';
+  if (reason === 'Critical Turn persistence failed; managed execution was stopped.') {
+    return '当前轮次保存失败，Agent 进程已停止。';
+  }
+  if (reason === 'Agent connection or managed process exited; managed execution was stopped.') {
+    return 'Agent 连接已断开，进程已停止。';
+  }
   if (/^native Session (resume|fork|creation) failed or was interrupted; managed execution was stopped\.$/.test(reason)) {
     return 'Agent 连接失败，运行已停止。';
   }
@@ -124,4 +135,26 @@ export function useTimeline(runtime: UiRuntime, sessionId: string | null, eventT
   }, [runtime, identity, sessionId, eventTypes, merge]);
   const belongsToSelection = snapshot?.runtime === runtime && snapshot.identity === identity && snapshot.timeline.sessionId === sessionId;
   return { timeline: belongsToSelection ? snapshot.timeline : undefined, error };
+}
+
+/** A long conversation can push a still-running task out of the timeline. Only then
+ * subscribe to the Session's background reports, keeping visible calls authoritative. */
+export function useTaskReports(runtime: UiRuntime, timeline: SessionTimeline | undefined) {
+  const sessionId = timeline?.truncated ? timeline.sessionId : undefined;
+  const identity = runtime.bootstrap.access.identity;
+  const [snapshot, setSnapshot] = useState<{ runtime: UiRuntime; identity: typeof identity; value: BackgroundTasks }>();
+  useEffect(() => {
+    setSnapshot(undefined);
+    if (!sessionId) return;
+    let active = true;
+    const stop = runtime.observeSnapshot(SESSION_BACKGROUND_TASKS, { sessionId }, {
+      next(raw) {
+        const value = backgroundTasksSchema.parse(raw);
+        if (active && value.sessionId === sessionId) setSnapshot({ runtime, identity, value });
+      },
+    }, { owners: ['sessions'], eventTypes: ['sessions.toolChanged', 'sessions.turnChanged', 'sessions.runChanged'] });
+    return () => { active = false; void stop(); };
+  }, [runtime, identity, sessionId]);
+  const extra = snapshot?.runtime === runtime && snapshot.identity === identity ? snapshot.value : undefined;
+  return useMemo(() => taskReports(timeline, extra), [timeline, extra]);
 }

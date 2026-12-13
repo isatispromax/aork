@@ -309,7 +309,7 @@ test('dark theme keeps data-aork-theme=dark and key surfaces visible across hero
     await input.fill(promptTitle);
     await input.press('Enter');
     await expect(page.getByRole('heading', { name: promptTitle, exact: true })).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByText('运行已就绪', { exact: true })).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator('[data-session-header] [data-run-state="ready"]')).toContainText('进程运行中', { timeout: 20_000 });
 
     const questionForm = page.getByRole('form', { name: '结构化输入表单', exact: true });
     await expect(questionForm).toBeVisible({ timeout: 15_000 });

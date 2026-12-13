@@ -3,7 +3,7 @@ import {createPortal}from'react-dom';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent, ReactNode } from 'react';
 import type { ClientPluginContext, UiExtension, UiRuntime, ViewProps } from '@aork/sdk/client';
 import { AGENT_SETTINGS_SECTIONS } from '@aork/sdk/client';
-import { conversationDisplaySchema, defaultConversationDisplay, defaultPreferences, defaultSettingsNav, preferencesSchema, readPreferences, WORKBENCH_INSPECTOR, WORKBENCH_INSPECTOR_TABS, WORKBENCH_OPEN_INSPECTOR, WORKBENCH_REOPEN_REPLY, type ConversationDisplayMode, type WorkbenchPreferences, type SettingsNavPreferences, type ReadTrackerContext, type WorkbenchLayoutContext, type InspectorTabContext, type OpenInspectorRequest } from '@aork/contracts/workbench';
+import { conversationDisplaySchema, defaultConversationDisplay, defaultPreferences, defaultSettingsNav, openWorkbenchItem, preferencesSchema, readPreferences, WORKBENCH_INSPECTOR, WORKBENCH_INSPECTOR_TABS, WORKBENCH_OPEN_INSPECTOR, WORKBENCH_REOPEN_REPLY, type ConversationDisplayMode, type WorkbenchPreferences, type SettingsNavPreferences, type ReadTrackerContext, type WorkbenchLayoutContext, type InspectorTabContext, type OpenInspectorRequest } from '@aork/contracts/workbench';
 import { pendingIndexSchema, type PendingIndex } from '@aork/contracts/interaction';
 import { SESSION_CREATE, sessionReferencesSchema } from '@aork/contracts/session';
 import { readWorkbenchSelection, withWorkbenchSelection } from '@aork/contracts/workspace';
@@ -240,7 +240,13 @@ function Layout({ runtime }: ViewProps) {
     const inspectorWidth = clampWidth(resizedWidth ?? preferredWidth);
     const rightDrawerOpen = inspectorOverlay && inspectorVisible;
     const leftDrawerOpen = narrow && sidebarVisible;
-    useEffect(() => { setMobileSurface(null); }, [selection.workspaceId, selection.sessionId, selection.creatingSession, new URLSearchParams(hash.slice(1)).get('page')]);
+    useEffect(() => { setMobileSurface(null); }, [selection.workspaceId, selection.sessionId, selection.replyId, selection.creatingSession, new URLSearchParams(hash.slice(1)).get('page')]);
+    useEffect(() => {
+        if (!leftDrawerOpen) return;
+        const close = () => setMobileSurface(null);
+        addEventListener(WORKBENCH_REOPEN_REPLY, close);
+        return () => removeEventListener(WORKBENCH_REOPEN_REPLY, close);
+    }, [leftDrawerOpen]);
     useDrawer(rail, narrow && sidebarVisible, () => save({ sidebarOpen: false }));
     useDrawer(inspector, inspectorOverlay && inspectorVisible, () => save({ inspectorOpen: false }));
     return <div className={styles.layout} data-sidebar={sidebarVisible ? 'open' : 'closed'} data-inspector={inspectorVisible ? 'open' : 'closed'} data-wide={preferences.inspectorWide} style={{ gridTemplateColumns: `${railWidth}px minmax(0, 1fr) ${inspectorVisible && !inspectorOverlay ? inspectorWidth : 0}px` }}>
@@ -990,15 +996,6 @@ function AppearanceSection({ layout }: { layout: LayoutContext | undefined }) {
         </label>
     </div>;
 }
-function openOverviewItem({ workspaceId, sessionId }: { workspaceId: string; sessionId: string }, target: 'input' | 'interaction' | 'reply', id: string) {
-    const previous = readWorkbenchSelection(location.hash);
-    const values = new URLSearchParams(withWorkbenchSelection(location.hash, { workspaceId, sessionId, creatingSession: false }));
-    values.set(target, id);
-    location.hash = values.toString();
-    if (target === 'reply' && previous.replyId === id && previous.sessionId === sessionId && previous.workspaceId === workspaceId) {
-        dispatchEvent(new CustomEvent(WORKBENCH_REOPEN_REPLY, { detail: id }));
-    }
-}
 function Pending({ runtime }: ViewProps) {
     const [after, setAfter] = useState('');
     const pending = useSaved<PendingIndex>(runtime, 'interactions.pendingIndex', pendingIndexSchema.parse, after ? { after } : {});
@@ -1007,7 +1004,7 @@ function Pending({ runtime }: ViewProps) {
     function open(item: PendingIndex['items'][number]) {
         const session = sessions.value?.sessions.find(entry => entry.id === item.sessionId);
         if (!session) return;
-        openOverviewItem({ workspaceId: session.workspaceId, sessionId: session.id }, item.kind === 'form' ? 'input' : 'interaction', item.id);
+        openWorkbenchItem({ workspaceId: session.workspaceId, sessionId: session.id }, item.kind === 'form' ? 'input' : 'interaction', item.id);
     }
     return <section className={styles.overview} aria-label="待处理请求列表"><h1>待处理请求</h1><p>{pending.value?.count ?? '…'} 个有效请求</p>{(pending.error || sessions.error) && <p role="alert">{pending.error || sessions.error}</p>}{pending.value?.items.map(item => <article key={item.id}><strong>{item.title}</strong><span>{item.kind === 'form' ? '补充信息' : '权限选择'} · {sessions.value?.sessions.find(entry => entry.id === item.sessionId)?.name ?? '未命名会话'}{sessions.value?.sessions.find(entry => entry.id === item.sessionId)?.nameTruncated&&<small>（名称已缩略）</small>}</span><button disabled={!sessions.value?.sessions.some(entry => entry.id === item.sessionId) || Boolean(pending.error)} aria-label={`打开请求：${item.title}`} onClick={() => open(item)}>打开请求</button></article>)}{pending.value?.count === 0 && <p>没有待处理请求。普通回复和问句不需要审批。</p>}<div>{after && <button onClick={() => setAfter('')}>返回第一页</button>}{pending.value?.next && <button onClick={() => setAfter(pending.value!.next!)}>下一页请求</button>}</div></section>;
 }
@@ -1026,7 +1023,7 @@ function Unread({ runtime }: ViewProps) {
         {unread.error && <p role="alert">{unread.error}</p>}
         {unread.value?.items.map(item => <article key={item.activityId}>
             <strong>{item.sessionName ?? '未命名会话'}</strong>
-            <button onClick={() => openOverviewItem(item, 'reply', item.activityId)}>打开回复</button>
+            <button onClick={() => openWorkbenchItem(item, 'reply', item.activityId)}>打开回复</button>
         </article>)}
         {unread.value?.count === 0 && <p>没有未读回复。</p>}
         {after && <button onClick={() => setAfter('')}>返回第一页</button>}

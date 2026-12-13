@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { buildAgentTranscript } from '../plugins/sessions/src/agent-transcript-model.ts';
-import { buildTimeline, groupSummary, itemOf, planProgress } from '../plugins/sessions/src/timeline-model.ts';
+import { buildTimeline, groupSummary, itemOf, planProgress, streamingThoughtLine, taskReports } from '../plugins/sessions/src/timeline-model.ts';
 import type { Block, ProcessItem, TurnNode } from '../plugins/sessions/src/timeline-model.ts';
 import type { SessionTimeline, ToolDisplay, Turn } from '@aork/contracts/session';
 
@@ -44,6 +44,26 @@ const processes = (node: TurnNode) => node.blocks.filter((block): block is Extra
 const replies = (node: TurnNode) => node.blocks.filter((block): block is Extract<Block, { kind: 'assistant' }> => block.kind === 'assistant');
 const itemKeys = (node: TurnNode): string[] => processes(node).flatMap(group => group.items.map(item => item.key));
 const thoughtItem = (text = '想。'): ProcessItem => { counter += 1; return { kind: 'thought', key: `thought:${counter}`, text, running: false }; };
+
+test('activity keeps older calls after compaction and never replaces an updated report or its Turn', () => {
+  const old = turn('completed');
+  const current = turn('completed');
+  const detail = { kind: 'subagent' as const, name: 'reviewer', background: true };
+  const earlier = tool(old.id, 'review', '核对', 'in_progress', { detail });
+  const finished = tool(current.id, 'review', '核对', 'completed', { detail });
+  const recent = timeline([current], [], [finished]);
+  const extra = { sessionId: recent.sessionId, tasks: [
+    { turn: { ...current, state: 'running' as const }, tool: { ...finished, status: 'in_progress' as const } },
+    { turn: old, tool: earlier },
+  ] };
+  const compact = { ...recent, truncated: true };
+  const reports = taskReports(compact, extra);
+  expect(reports.tools).toEqual([earlier, finished]);
+  expect(reports.turns.get(old.id)).toEqual(old);
+  expect(reports.turns.get(current.id)?.state).toBe('completed');
+  expect(taskReports(compact, { ...extra, sessionId: 'other' }).tools).toEqual([finished]);
+  expect(taskReports(recent, extra).tools).toEqual([finished]);
+});
 
 test('the workflow digest is unique per Turn and run, without hiding independent calls with identical labels', () => {
   const first = turn('completed');
@@ -229,6 +249,31 @@ test('itemOf classifies the detail kind and a row runs with its own record, not 
     tool(liveTurn.id, 'call-1', '读取 src/a.ts', 'completed', { order: 1, kind: 'read' }),
   ])));
   expect(processes(thoughtNode)[0]!.items.map(item => item.kind === 'thought' && item.running)).toEqual([false, false, true]);
+});
+
+test('a live thought follows its last nonempty line across chunks, including a partial line and trailing blanks', () => {
+  const active = turn('running');
+  const line = (...chunks: string[]) => {
+    const node = only(buildTimeline(timeline([active], chunks.map((text, i) => message(active.id, 'thought', i, text)), [])));
+    return streamingThoughtLine(processes(node)[0]!.items.at(-1));
+  };
+  const initial = line(' 第一行\r\n\r  ');
+  expect(initial?.text).toBe('第一行');
+  const next = line(' 第一行\r', '\n检查');
+  expect(next?.key).not.toBe(initial?.key);
+  const extended = '检查' + '很长的路径/'.repeat(40) + '最新文件 🔍';
+  expect(line(' 第一行\r\n检查', extended.slice(2), '\n  \r\n')).toEqual({ key: next?.key, text: extended });
+  expect(line('旧行\r 新行\r')).toMatchObject({ text: '新行' });
+  expect(line(' \r\n\t')).toBeUndefined();
+});
+
+test('streaming previews skip completed thoughts, private markers and ordinary tool output', () => {
+  expect(streamingThoughtLine(thoughtItem())).toBeUndefined();
+  expect(streamingThoughtLine({ ...thoughtItem(''), running: true })).toBeUndefined();
+  const report = tool('turn', 'call', '思考', 'in_progress', { kind: 'think', text: '正在检查\n第二步' });
+  expect(streamingThoughtLine(itemOf(report, true))?.text).toBe('第二步');
+  expect(streamingThoughtLine(itemOf({ ...report, kind: 'execute' }, true))).toBeUndefined();
+  expect(streamingThoughtLine(itemOf(report, false))).toBeUndefined();
 });
 
 test('groupSummary names what a group did', () => {

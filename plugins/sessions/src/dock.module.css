@@ -119,12 +119,6 @@
   list-style: none;
 }
 
-.backgroundTasks {
-  max-height: min(320px, 38dvh);
-  padding: 2px;
-  overscroll-behavior: contain;
-}
-
 .task {
   display: flex;
   align-items: center;

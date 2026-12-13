@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { clearFirstSend, offeredAgentOptions, readAgentConfiguration, readAgentOptions, readFirstSend, writeAgentConfiguration, writeAgentOptions, writeFirstSend } from '../plugins/sessions/src/first-send.ts';
+import { clearFirstSend, offeredAgentOptions, readAgentConfiguration, readAgentOptions, readFirstSend, readFirstSendState, writeAgentConfiguration, writeAgentOptions, writeFirstSend } from '../plugins/sessions/src/first-send.ts';
 import type { FirstSend } from '../plugins/sessions/src/first-send.ts';
 import type { NegotiatedInput } from '@aork/contracts/input';
 import { draftModelOptions, reasoningOption } from '../plugins/sessions/src/model-options.ts';
@@ -123,4 +123,14 @@ test('storage that throws reads back as empty and drops writes instead of failin
   expect(readFirstSend(identity, 's1')).toBeUndefined();
   expect(() => writeFirstSend(identity, 's1', first)).not.toThrow();
   expect(readFirstSend(identity, 's1')).toBeUndefined();
+});
+
+test('a saved input paused during Agent startup stays unsent when the tab reloads', () => {
+  vi.stubGlobal('sessionStorage', storage());
+  const sessionId = crypto.randomUUID();
+  writeFirstSend(identity, sessionId, { ...first, paused: true });
+  const restored = readFirstSendState(identity, sessionId);
+  expect(restored.first).toEqual({ ...first, paused: true });
+  expect(restored.abort).toBe(true);
+  expect(restored.error).toBeTruthy();
 });

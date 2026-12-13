@@ -197,17 +197,47 @@
 .toolLineBody { grid-column: 1 / -1; min-width: 0; }
 
 /* The workbench seats this title row in its own bar. */
-.header { display: flex; align-items: center; gap: 8px; min-width: 0; container-type: inline-size; }
-.header h2 { min-width: 0; margin: 0; overflow: hidden; font-size: 14px; line-height: 20px; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
+.header { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-width: 0; container-type: inline-size; }
+.header h2 { flex: 1 1 0; min-width: 0; margin: 0; overflow: hidden; font-size: 14px; line-height: 20px; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
 .header > span { flex: none; font-size: 12px; color: var(--aork-text-tertiary); white-space: nowrap; }
 .header .crumb { max-width: 25%; overflow: hidden; text-overflow: ellipsis; }
-.header [data-run-state='ready'] { color: var(--aork-success); }
-.header [data-run-state='unknown'] { color: var(--aork-warning); }
-.header > [data-run-activity] { display: inline-flex; align-items: center; gap: 5px; color: var(--aork-text-secondary); }
-
-@container (max-width: 360px) {
-  .header > span, .header > [data-run-activity] { display: none; }
+.process {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 1px;
+  border: 1px solid var(--aork-border);
+  border-radius: var(--aork-radius-md);
+  background: var(--aork-surface);
 }
+
+.processStatus,
+.processAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--aork-radius-sm);
+  color: var(--aork-text-secondary);
+  background: transparent;
+  font: 500 12px/18px var(--aork-font);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.processStatus { padding-inline-start: 5px; }
+.process[data-run-state='ready'] .processStatus { color: var(--aork-success); }
+.process:is([data-run-state='unknown'], [data-stale]) .processStatus { color: var(--aork-warning); }
+.processAction { color: var(--aork-primary); }
+.processAction[data-stop-run] { color: var(--aork-error); gap: 2px; }
+.process button:disabled { cursor: default; }
+.process button:enabled:hover { background: var(--aork-hover); }
+.processAction[data-stop-run]:enabled:hover { background: color-mix(in srgb, var(--aork-error) 10%, transparent); }
 
 .localHeader {
   flex: none;
@@ -224,6 +254,36 @@
   min-width: 0;
   max-width: min(100%, clamp(96px, 44%, 180px));
   margin-inline-start: auto;
+}
+
+/* These cutoffs follow the available space between the sidebars and toolbar. */
+@container (max-width: 546px) {
+  .header > .crumb, .header > [aria-hidden] { display: none; }
+  .headerAgent { max-width: 31%; }
+}
+
+@container (278px < width <= 380px) {
+  .headerAgent { max-width: 25%; }
+  .processAction[data-stop-run] span,
+  .process:is([data-run-state='stopped'], [data-run-state='not-started']) .processStatus [aria-live] { display: none; }
+}
+
+@container (max-width: 278px) {
+  .headerAgent { max-width: 46%; }
+  .process { flex-basis: 100%; justify-content: space-between; border: 0; background: transparent; }
+}
+
+@container (max-width: 206px) {
+  .processAction:not([data-stop-run]) svg { display: none; }
+  .processStatus { min-width: 0; }
+  .processStatus [aria-live] { overflow: hidden; text-overflow: ellipsis; }
+  .processStatus, .processAction { padding-inline: 3px; }
+}
+
+@container (max-width: 150px) {
+  .processAction:not([data-stop-run]) svg { display: block; }
+  .processAction span { display: none; }
+  .processAction { width: 26px; }
 }
 
 .agentIdentity {

@@ -1,16 +1,15 @@
-import { useEffect, useId, useState } from 'react';
-import type { SessionEntry, SessionTimeline, ToolDisplay } from '@aork/contracts/session';
+import { useEffect, useId } from 'react';
+import type { SessionEntry, ToolDisplay } from '@aork/contracts/session';
 import { SESSION_SUBAGENT_DETAIL } from '@aork/contracts/session';
 import { WORKBENCH_INSPECTOR, WORKBENCH_INSPECTOR_TABS, WORKBENCH_OPEN_INSPECTOR } from '@aork/contracts/workbench';
 import type { ConversationDisplayMode, InspectorTabContext, OpenInspectorRequest } from '@aork/contracts/workbench';
 import type { UiRuntime, ViewProps } from '@aork/sdk/client';
-import { AgentIcon, ArrowRightIcon, BotIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, StateDot, Tag, WarningIcon } from './kit/index.js';
-import { useSessionsProjection, useTimeline } from './data.js';
+import { ArrowRightIcon, BotIcon, CheckIcon, ChevronRightIcon, ClockIcon, StateDot, Tag, WarningIcon } from './kit/index.js';
+import { useSessionsProjection, useTaskReports, useTimeline } from './data.js';
 import { InspectorTranscript, InspectorTranscriptViewport, useInspectorTranscript } from './inspector-transcript.js';
 import { subagentIsActive } from './timeline-model.js';
-import type { ProcessItem } from './timeline-model.js';
+import type { ProcessItem, TaskReports } from './timeline-model.js';
 import { WorkDisclosures } from './work-disclosure.js';
-import dockCss from './dock.module.css';
 import css from './subagent.module.css';
 import inspectorCss from './workflow-inspector.module.css';
 
@@ -35,10 +34,8 @@ function stateOf(tool: SubagentTool, active: boolean): SubagentState {
   return tool.status === 'pending' ? 'pending' : 'running';
 }
 
-function subagentsOf(timeline: SessionTimeline | undefined, execution: SessionEntry['execution'] | undefined): Subagent[] {
-  if (!timeline) return [];
-  const turns = new Map(timeline.turns.map(turn => [turn.id, turn]));
-  return timeline.tools.filter(isSubagent).reverse()
+function subagentsOf({ tools, turns }: TaskReports, execution: SessionEntry['execution'] | undefined): Subagent[] {
+  return tools.filter(isSubagent).reverse()
     .map(tool => ({ tool, state: stateOf(tool, subagentIsActive(tool, turns.get(tool.turnId), execution)) }))
     .sort((left, right) => Number(right.state === 'running') - Number(left.state === 'running'));
 }
@@ -82,11 +79,10 @@ export interface SubagentContext {
   mode?: ConversationDisplayMode | undefined;
 }
 
-export function SubagentRow({ item, open, onToggle, runtime, sessionId, mode, canInspect = hasSubagentInspector(runtime) }: SubagentContext & {
+export function SubagentRow({ item, open, onToggle, runtime, sessionId, mode }: SubagentContext & {
   item: Extract<ProcessItem, { kind: 'subagent' }>;
   open: boolean;
   onToggle(): void;
-  canInspect?: boolean;
 }) {
   const detailsId = useId();
   const { tool } = item;
@@ -94,6 +90,7 @@ export function SubagentRow({ item, open, onToggle, runtime, sessionId, mode, ca
   const { name, background } = tool.detail;
   const state = stateOf(tool, item.running);
   const inspectLabel = `在右侧栏查看 ${name}`;
+  const canInspect = hasSubagentInspector(runtime);
   const inspectOnClick = canInspect && isActive(state) && !open;
   function showAgent() {
     if (inspectOnClick && requestInspector(callKey(tool))) return;
@@ -123,30 +120,6 @@ export function SubagentRow({ item, open, onToggle, runtime, sessionId, mode, ca
   </div>;
 }
 
-/** Active delegation stays within reach while the conversation scrolls. */
-export function SubagentDock({ runtime, timeline, execution }: { runtime: UiRuntime; timeline: SessionTimeline | undefined; execution?: SessionEntry['execution'] | undefined }) {
-  const [expanded, setExpanded] = useState(false);
-  const listId = useId();
-  const active = subagentsOf(timeline, execution).filter(({ state }) => isActive(state));
-  if (!active.length) return null;
-  const running = active.filter(({ state }) => state === 'running').length;
-  const pending = active.length - running;
-  const progress = [running && `执行中 ${running}`, pending && `等待中 ${pending}`].filter(Boolean).join(' · ');
-  return <section className={dockCss.dock} aria-label="子代理进度">
-    <button type="button" className={dockCss.dockHeader} aria-expanded={expanded} aria-controls={listId} onClick={() => setExpanded(value => !value)}>
-      <span className={dockCss.dockIcon} aria-hidden="true"><AgentIcon size={16} /></span>
-      <span className={dockCss.dockTitle}>子代理</span>
-      <span className={dockCss.dockProgress}>{progress}</span>
-      <span className={dockCss.dockChevron}><ChevronDownIcon size={14} /></span>
-    </button>
-    <div id={listId} className={dockCss.dockBody} data-open={expanded || undefined} inert={!expanded || undefined}>
-      <div className={dockCss.dockItem}>
-        <SubagentList agents={active} open={hasSubagentInspector(runtime) ? requestInspector : undefined} />
-      </div>
-    </div>
-  </section>;
-}
-
 export function SubagentInspector({ runtime, context }: ViewProps) {
   const inspector = context as InspectorTabContext | undefined;
   const tab = inspector?.tab;
@@ -155,7 +128,8 @@ export function SubagentInspector({ runtime, context }: ViewProps) {
   const { timeline, error } = useTimeline(runtime, sessionId);
   const { projection } = useSessionsProjection(runtime, sessionId);
   const execution = projection?.sessions.find(entry => entry.session.id === sessionId)?.execution;
-  const selected = subagentsOf(timeline, execution).find(({ tool }) => callKey(tool) === selectedCall);
+  const reports = useTaskReports(runtime, timeline);
+  const selected = subagentsOf(reports, execution).find(({ tool }) => callKey(tool) === selectedCall);
   const tabTitle = selected ? summary(selected.tool) || selected.tool.detail.name : undefined;
   useEffect(() => { if (tabTitle) tab?.setTitle(tabTitle); }, [tab, tabTitle]);
 
@@ -170,23 +144,17 @@ export function SubagentInspector({ runtime, context }: ViewProps) {
   </section>;
 }
 
-function SubagentList({ agents, open }: {
-  agents: readonly Subagent[];
-  open?: ((content: string) => void) | undefined;
-}) {
-  return <ul className={css.dockList}>{agents.map(({ tool, state }) => {
-    const key = callKey(tool);
-    const row = <>
+export function subagentActivities(runtime: UiRuntime, reports: TaskReports, execution: SessionEntry['execution'] | undefined) {
+  const canInspect = hasSubagentInspector(runtime);
+  return subagentsOf(reports, execution).filter(({ state }) => isActive(state)).map(({ tool, state }) => ({
+    key: callKey(tool),
+    inspect: canInspect ? () => requestInspector(callKey(tool)) : undefined,
+    content: <>
       <Avatar name={tool.detail.name} />
       <SubagentTitle tool={tool} />
       <SubagentStatus state={state} />
-    </>;
-    return <li key={key}>
-      {open ? <button type="button" onClick={() => open(key)} className={css.dockRow}>
-        {row}<ChevronRightIcon className={css.openIndicator} size={14} />
-      </button> : <div className={css.dockRow}>{row}</div>}
-    </li>;
-  })}</ul>;
+    </>,
+  }));
 }
 
 function SubagentTitle({ tool }: { tool: SubagentTool }) {

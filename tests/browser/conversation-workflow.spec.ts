@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -30,6 +30,31 @@ const backgroundSubagent = '核对调研来源';
 const backgroundPrompt = '从汇总稿中逐项核对调研来源。';
 const backgroundResult = '已核对三份原始记录的来源。';
 const foregroundSubagent = '检查调研标题';
+const filePath = 'reports/notes.md';
+const command = `wc -l ${filePath}`;
+const tools = [
+  { type: 'tool_use', id: 'read', name: 'Read', input: { file_path: filePath, extra: '不可显示的工具参数' } },
+  { type: 'tool_use', id: 'shell', name: 'Bash', input: { command } },
+];
+const results = { type: 'user', message: { content: [
+  { type: 'tool_result', tool_use_id: 'shell', content: `3 ${filePath}` },
+  { type: 'tool_result', tool_use_id: 'read', content: '调研记录正文' },
+] } };
+
+async function checkToolDetails(panel: Locator, appendResults?: () => Promise<void>) {
+  const read = panel.locator('[data-tool="Read"]');
+  const bash = panel.locator('[data-tool="Bash"]');
+  await expect(read.getByText('Read', { exact: true })).toBeVisible();
+  await read.locator('[data-disclosure-row]').click();
+  await expect(read.getByText(`file_path: ${filePath}`, { exact: true })).toBeVisible();
+  await expect(read).not.toContainText('不可显示的工具参数');
+  await bash.locator('[data-disclosure-row]').click();
+  await expect(bash.getByText(command, { exact: true })).toBeVisible();
+  // Live tool results should appear without reopening the two expanded rows.
+  await appendResults?.();
+  await expect(read.locator('pre').filter({ hasText: '调研记录正文' })).toBeVisible();
+  await expect(bash.getByRole('region', { name: '命令输出' })).toHaveText(`3 ${filePath}`);
+}
 
 const agent = `import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -76,9 +101,10 @@ createInterface({ input: process.stdin }).on('line', async line => {
     { type: 'workflow_edge', from: 'check', to: journalAgentId },
     { type: 'workflow_edge', from: journalAgentId, to: 'compile' },
   ])} });
+  await waitForStep('finish-review');
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'background-review', status: 'completed', rawOutput: { result: ${JSON.stringify(backgroundResult)} } });
   await waitForStep('finish');
   update({ sessionUpdate: 'async_task_state_update', asyncTaskId, state: 'completed', summary: ${JSON.stringify(result)} });
-  update({ sessionUpdate: 'tool_call_update', toolCallId: 'background-review', status: 'completed', rawOutput: { result: ${JSON.stringify(backgroundResult)} } });
   update({ sessionUpdate: 'async_task_progress', asyncTaskId, summary: '迟到的运行中报告' });
 });`;
 
@@ -125,15 +151,23 @@ test('the phase graph opens a live Agent transcript in the inspector and retains
     await expect(turn).toBeVisible({ timeout: 30_000 });
     await expect(turn.getByText('已启动调研工作流。', { exact: true })).toBeVisible();
     const backgroundTasks = page.getByRole('region', { name: '后台任务', exact: true });
-    const backgroundToggle = backgroundTasks.getByRole('button', { name: /后台任务/ });
-    const backgroundWorkflow = backgroundTasks.locator('[data-tool="workflow"]');
-    const backgroundReview = backgroundTasks.getByRole('button', { name: new RegExp(backgroundSubagent) });
-    await expect(backgroundToggle).toHaveAttribute('aria-expanded', 'false');
-    await backgroundToggle.click();
-    await expect(backgroundWorkflow.locator('[data-workflow-kind]')).toHaveText('工作流运行中');
-    await expect(backgroundReview).toContainText(/运行中|执行中/);
-    await expect(backgroundTasks.getByRole('button', { name: new RegExp(foregroundSubagent) })).toHaveCount(0);
-    await backgroundToggle.click();
+    await expect(backgroundTasks).toHaveCount(0);
+    const backgroundButton = page.locator('[data-composer="docked"] button[data-background-total-count]');
+    const panel = page.getByRole('dialog', { name: '后台任务', exact: true });
+    await expect(backgroundButton).toHaveAttribute('data-background-total-count', '2');
+    await expect(backgroundButton).toHaveAttribute('data-background-workflow-count', '1');
+    await expect(backgroundButton).toHaveAttribute('data-background-subagent-count', '1');
+    const typed = backgroundButton.locator('[data-composer-background-layout="typed"]');
+    const compact = backgroundButton.locator('[data-composer-background-layout="compact"]');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(typed).toBeHidden();
+    await expect(compact).toBeVisible();
+    await expect(compact).toHaveText('2');
+    expect(await expectNoHorizontalOverflow(page)).toBe(true);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(typed).toBeVisible();
+    await expect(typed.locator('svg')).toHaveCount(2);
+    await expect(compact).toBeHidden();
 
     const workflow = turn.locator('[data-tool="workflow"]');
     const toggle = workflow.locator('[data-workflow-run-digest]');
@@ -154,7 +188,11 @@ test('the phase graph opens a live Agent transcript in the inspector and retains
     await expect(workflow.locator('ol')).toHaveCount(0);
     await expect(workflow.getByText(/Workflow launched in background/)).toHaveCount(0);
     await expect(right.getByRole('button', { name: /工作流 Agent/ })).toHaveCount(0);
-    await inspectRun.click();
+    await backgroundButton.click();
+    await expect(panel.getByRole('button', { name: new RegExp(backgroundSubagent) })).toBeVisible();
+    await expect(panel.getByText(foregroundSubagent)).toHaveCount(0);
+    await panel.getByRole('button', { name: new RegExp(workflowName) }).click();
+    await expect(panel).toBeHidden();
     await expect(run.getByRole('heading', { name: workflowName })).toBeVisible();
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 
@@ -162,11 +200,9 @@ test('the phase graph opens a live Agent transcript in the inspector and retains
     await expect(run.getByText(activity, { exact: true })).toBeVisible();
     await expect(run.getByText(/2 次工具调用/)).toBeVisible();
     await expect(graph.getByText(phase, { exact: true })).toBeVisible();
-    await backgroundToggle.click();
-    await backgroundWorkflow.locator('[data-workflow-details]').click();
+    await inspectRun.click();
     await expect(run.getByText(activity, { exact: true })).toBeVisible();
     await expect(right.getByRole('tab', { name: new RegExp(workflowName) })).toHaveCount(1);
-    await backgroundToggle.click();
 
     const journalDirectory = join(host.directory, 'claude-config', 'projects', workspace.directory.replace(/[^A-Za-z0-9]/g, '-'), nativeSession, 'subagents', 'workflows', 'wf_research');
     await mkdir(journalDirectory, { recursive: true });
@@ -176,7 +212,7 @@ test('the phase graph opens a live Agent transcript in the inspector and retains
     const transcript = join(journalDirectory, 'agent-reader.jsonl');
     const firstEntry = { ...nativeReader, type: 'assistant', uuid: 'first', message: { content: [
       textBlock('text', journalLiveOutput),
-      { type: 'tool_use', name: 'Read', input: { file_path: '不可显示的工具参数' } },
+      ...tools,
       textBlock('thinking', '不可显示的内部内容'),
     ] } };
     await writeFile(transcript, `${JSON.stringify(firstEntry)}\n`);
@@ -192,12 +228,19 @@ test('the phase graph opens a live Agent transcript in the inspector and retains
     await toggle.press('Enter');
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     const subagentsDirectory = join(journalDirectory, '..', '..');
-    await writeFile(join(subagentsDirectory, `agent-${nativeSubagentId}.jsonl`), `${JSON.stringify({ type: 'assistant', agentId: nativeSubagentId, sessionId: nativeSession, uuid: 'subagent-first', message: { content: [
-      textBlock('text', '开始核对记录。'), { type: 'thinking', thinking: '子代理私有内容' },
-      { type: 'tool_use', name: 'Read' }, textBlock('text', nativeSubagentOutput),
-    ] } })}\n`);
+    const subagentEntries = [
+      { type: 'assistant', uuid: 'subagent-first', message: { content: [
+        textBlock('text', '开始核对记录。'), { type: 'thinking', thinking: '子代理私有内容' }, ...tools,
+      ] } },
+      results,
+      { type: 'assistant', uuid: 'subagent-final', message: { content: [textBlock('text', nativeSubagentOutput)] } },
+    ];
+    await writeFile(join(subagentsDirectory, `agent-${nativeSubagentId}.jsonl`), subagentEntries
+      .map(entry => JSON.stringify({ ...entry, agentId: nativeSubagentId, sessionId: nativeSession })).join('\n') + '\n');
     await expect(page.getByRole('button', { name: '子代理目录', exact: true })).toHaveCount(0);
     await revealProcessGroups(turn);
+    const backgroundReview = turn.locator('[data-tool="subagent"][data-background]').filter({ hasText: backgroundSubagent });
+    await expect(backgroundReview).toContainText('执行中');
     const childRow = turn.locator('[data-tool="subagent"]').filter({ hasText: nativeSubagentName });
     await childRow.getByRole('button', { name: /在右侧栏查看/ }).click();
     const child = right.getByRole('region', { name: '子代理详情', exact: true });
@@ -210,7 +253,7 @@ test('the phase graph opens a live Agent transcript in the inspector and retains
     await expect(child.locator('[data-thought]')).toBeVisible();
     await expect(child.getByText('子代理私有内容')).toHaveCount(0);
     await child.locator('[data-chat-group] > button').click();
-    await expect(child.locator('[data-tool="Read"]')).toBeVisible();
+    await checkToolDetails(child);
     await childWork.click();
     await expect(child.locator('[data-final-reply]')).toBeVisible();
     const output = right.getByRole('region', { name: '工作流 Agent 输出' });
@@ -223,11 +266,10 @@ test('the phase graph opens a live Agent transcript in the inspector and retains
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     await expect(output.locator('[data-chat-running]')).toBeVisible();
     await output.locator('[data-chat-group] > button').click();
-    await expect(output.locator('[data-tool="Read"]').getByText('Read', { exact: true })).toBeVisible();
+    await checkToolDetails(output, () => appendFile(transcript, `${JSON.stringify({ ...nativeReader, ...results })}\n`));
     await expect(output.locator('[data-thought]')).toBeVisible();
     await output.getByRole('heading', { name: journalAgent }).click();
     await expect(output.getByText('不可显示的内部内容', { exact: true })).toHaveCount(0);
-    await expect(output.getByText('不可显示的工具参数', { exact: true })).toHaveCount(0);
     await appendFile(transcript, `${JSON.stringify({ ...nativeReader, type: 'assistant', uuid: 'second', message: { content: [textBlock('text', `${'a'.repeat(2600)}\n进一步核对了记录。`)] } })}\n`);
     await expect(output).toContainText('进一步核对了记录。');
     await expect(output.getByText(journalLiveOutput, { exact: true })).toBeVisible();
@@ -261,6 +303,13 @@ test('the phase graph opens a live Agent transcript in the inspector and retains
     await expect(output.getByRole('heading', { name: actor, exact: true })).toBeVisible();
     await expect(output.getByText(actorResult, { exact: true })).toBeVisible();
 
+    // When the last child finishes, the same control opens the sole workflow directly.
+    await advance('finish-review');
+    await expect(backgroundButton).toHaveAttribute('data-background-total-count', '1');
+    await expect(backgroundButton).toHaveAttribute('data-background-subagent-count', '0');
+    await backgroundButton.click();
+    await expect(run.getByRole('heading', { name: workflowName })).toBeVisible();
+    await expect(panel).toBeHidden();
     await advance('finish');
     await expect(workflow.getByText('工作流已完成', { exact: true })).toBeVisible();
     await expect(workflow.locator('[data-workflow-counts]')).toHaveText(/9 个子代理$/);
@@ -268,12 +317,11 @@ test('the phase graph opens a live Agent transcript in the inspector and retains
     await expect(run.getByRole('heading', { name: '运行结果', exact: true })).toBeVisible();
     await expect(run.getByText(result, { exact: true })).toBeVisible();
     await expect(run.getByText('迟到的运行中报告', { exact: true })).toHaveCount(0);
-    await backgroundToggle.click();
-    await expect(backgroundWorkflow.locator('[data-workflow-kind]')).toHaveText('工作流已完成');
+    await expect(backgroundTasks).toHaveCount(0);
+    await expect(backgroundButton).toHaveCount(0);
     await expect(backgroundReview).toContainText('已完成');
-    await backgroundReview.click();
-    await expect(backgroundTasks.getByText(backgroundResult, { exact: true })).toBeVisible();
-    await backgroundToggle.click();
+    await backgroundReview.locator('button[aria-expanded="false"]').click();
+    await expect(backgroundReview.getByText(backgroundResult, { exact: true })).toBeVisible();
     await run.getByRole('button', { name: '工作流脚本', exact: true }).click();
     await expect(run.locator('pre').filter({ hasText: 'return await agent' })).toBeVisible();
 
@@ -282,11 +330,9 @@ test('the phase graph opens a live Agent transcript in the inspector and retains
     await host.restart();
     await page.reload();
     await expect(turn).toBeVisible({ timeout: 30_000 });
-    if (await backgroundToggle.getAttribute('aria-expanded') === 'false') await backgroundToggle.click();
-    await expect(backgroundWorkflow.locator('[data-workflow-kind]')).toHaveText('工作流已完成');
-    await expect(backgroundReview).toContainText('已完成');
+    await expect(backgroundTasks).toHaveCount(0);
+    await expect(backgroundButton).toHaveCount(0);
     expect(await expectNoHorizontalOverflow(page)).toBe(true);
-    await backgroundToggle.click();
     await expect(workflow).toHaveCount(1);
     await expect(workflow.getByText('工作流已完成', { exact: true })).toBeVisible();
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');

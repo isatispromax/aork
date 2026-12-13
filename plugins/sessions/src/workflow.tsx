@@ -40,7 +40,7 @@ export function readWorkflowAddress(content: string | undefined): WorkflowAddres
   return undefined;
 }
 
-function hasWorkflowAgentInspector(runtime: UiRuntime): boolean {
+export function hasWorkflowAgentInspector(runtime: UiRuntime): boolean {
   return runtime.bootstrap.ui.providers[WORKBENCH_INSPECTOR] === 'workbench:inspector'
     && runtime.listExtensions(WORKBENCH_INSPECTOR_TABS).some(extension => extension.opensWith === workflowAgentTrigger);
 }
@@ -49,7 +49,7 @@ function workflowTarget(agent: WorkflowAgent, index: number): WorkflowAgentTarge
   return agent.id ? { id: agent.id } : { index, label: agent.label, phaseIndex: agent.phaseIndex };
 }
 
-function openWorkflowInspector({ turnId, toolCallId, agent, phaseIndex }: WorkflowAddress) {
+export function openWorkflowInspector({ turnId, toolCallId, agent, phaseIndex }: WorkflowAddress) {
   const identity = agent ? ('id' in agent ? [agent.id] : [agent.index, agent.label, agent.phaseIndex])
     : phaseIndex === undefined ? [] : [phaseIndex];
   const content = `${agent ? 'agent' : 'run'}:${JSON.stringify([turnId, toolCallId, ...identity])}`;
@@ -130,6 +130,13 @@ function phaseGroups(detail: WorkflowDetail, state: WorkflowState) {
       settled: item.state !== undefined && terminal.has(item.state),
     })),
   }));
+}
+
+export function WorkflowIcon({ size = 16 }: { size?: number }) {
+  return <svg className={css.glyph} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="3" y="3" width="8" height="8" rx="2" /><rect x="13" y="13" width="8" height="8" rx="2" />
+    <path d="M7 11v4a2 2 0 0 0 2 2h4" />
+  </svg>;
 }
 
 export function WorkflowStatus({ state, fallback }: { state: AgentState | undefined; fallback?: string }) {
@@ -214,7 +221,7 @@ export function WorkflowDetails({ tool, presentation, renderCopy, phaseIndex }: 
   </div>;
 }
 
-export function WorkflowRow({ runtime, sessionId, tool, turnRunning, connectionLost, renderCopy, mode, disclosurePrefix = '' }: {
+export function WorkflowRow({ runtime, sessionId, tool, turnRunning, connectionLost, renderCopy, mode }: {
   runtime: UiRuntime;
   sessionId: string;
   tool: ToolDisplay;
@@ -222,15 +229,14 @@ export function WorkflowRow({ runtime, sessionId, tool, turnRunning, connectionL
   connectionLost: boolean;
   renderCopy: CopyRenderer;
   mode?: ConversationDisplayMode;
-  disclosurePrefix?: string;
 }) {
-  const [choice, save] = useWorkDisclosure(tool.turnId, `${disclosurePrefix}workflow-graph:${tool.toolCallId}`);
+  const [choice, save] = useWorkDisclosure(tool.turnId, `workflow-graph:${tool.toolCallId}`);
   const [fallback, setFallback] = useState<WorkflowAddress>();
   const presentation = workflowPresentation(tool, turnRunning, connectionLost);
   const { detail, state, title } = presentation;
   const groups = phaseGroups(detail, state);
   const hasRail = groups.length > 0;
-  const expanded = choice ?? !disclosurePrefix;
+  const expanded = choice ?? true;
   const active = state === 'running' || state === 'waiting';
   const agents = detail.agents ?? [];
   const count = active ? groups.reduce((sum, group) => sum + group.nodes.filter(node => node.tone === 'ongoing').length, 0) : agents.length;
@@ -259,10 +265,7 @@ export function WorkflowRow({ runtime, sessionId, tool, turnRunning, connectionL
         }
       }}>
       <header className={css.header} data-workflow-header>
-        <svg className={css.glyph} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="3" y="3" width="8" height="8" rx="2" /><rect x="13" y="13" width="8" height="8" rx="2" />
-          <path d="M7 11v4a2 2 0 0 0 2 2h4" />
-        </svg>
+        <WorkflowIcon />
         <span className={css.runKind} data-workflow-kind key={state}><TextShimmer active={state === 'running'}>{workflowKinds[state]}</TextShimmer></span>
         <span className={css.runName} data-workflow-name title={title}>{title}</span>
         <span className={css.headerEnd}>

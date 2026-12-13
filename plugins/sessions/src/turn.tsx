@@ -13,7 +13,7 @@ import { SubagentRow, type SubagentContext } from './subagent.js';
 import { ToolOutputContent } from './tool-output.js';
 import { TurnFileSummary } from './turn-file-summary.js';
 import type { Block, ProcessItem, TurnNode } from './timeline-model.js';
-import { planProgress } from './timeline-model.js';
+import { planProgress, streamingThoughtLine } from './timeline-model.js';
 import { TaskList } from './dock.js';
 import { ForkReplyButton } from './fork-reply.js';
 import { useWorkDisclosure } from './work-disclosure.js';
@@ -30,12 +30,31 @@ function formatContextTokens(tokens: number): string {
   return contextNumber.format(tokens).replace('K', 'k');
 }
 
-function previewLine(text: string, limit: number, latest = false): string {
-  const lines = text.split(/\r\n?|\n/u);
-  const nonEmpty = (line: string) => line.trim() !== '';
-  const line = latest ? lines.findLast(nonEmpty) : lines.find(nonEmpty);
-  const characters = Array.from(line?.trim() ?? '');
-  return (latest ? characters.slice(-limit) : characters.slice(0, limit)).join('');
+function previewLine(text: string, limit: number): string {
+  const line = text.split(/\r\n?|\n/u).find(line => line.trim() !== '');
+  return Array.from(line?.trim() ?? '').slice(0, limit).join('');
+}
+
+/** Follow the newest characters without scrolling the surrounding transcript. The inner
+ * span grows with the stream, the viewport changes when the reader resizes a panel. */
+function StreamingThoughtLine({ text }: { text: string }) {
+  const viewport = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const node = viewport.current!;
+    const follow = () => {
+      const width = node.scrollWidth;
+      node.toggleAttribute('data-overflow', width > node.clientWidth + 1);
+      node.scrollLeft = width;
+    };
+    follow();
+    const observer = new ResizeObserver(follow);
+    observer.observe(node);
+    observer.observe(node.firstElementChild!);
+    return () => observer.disconnect();
+  }, []);
+  return <span ref={viewport} className={css.streamingLine} data-reasoning-streaming-line aria-hidden="true">
+    <span>{text}</span>
+  </span>;
 }
 /** The glyph of one process row: by what it is, then by the tool's kind. */
 function iconFor(item: ProcessItem, active = false): ReactNode {
@@ -63,14 +82,16 @@ function liveTitle(items: readonly ProcessItem[]): { label: string; detail: stri
 interface RowDisclosure {
   open: boolean;
   onToggle(): void;
+  streamingPreview?: ReactNode;
 }
 
-function ReasoningRow({ item, compact, condensed, open, onToggle }: RowDisclosure & { item: Extract<ProcessItem, { kind: 'thought' }>; compact: boolean; condensed: boolean }) {
-  const preview = condensed || compact ? '' : previewLine(item.text.replaceAll('**', ''), 140, item.running);
-  return <div className={css.thought} data-thought data-state={item.running ? 'running' : 'ok'} data-expanded={open || undefined} data-preview={preview !== '' || undefined}>
+function ReasoningRow({ item, compact, condensed, open, onToggle, streamingPreview }: RowDisclosure & { item: Extract<ProcessItem, { kind: 'thought' }>; compact: boolean; condensed: boolean }) {
+  const preview = item.running || condensed || compact ? '' : previewLine(item.text.replaceAll('**', ''), 140);
+  return <div className={css.thought} data-thought data-state={item.running ? 'running' : 'ok'} data-expanded={open || undefined} data-preview={!!(preview || streamingPreview) || undefined}>
     {item.running && <span className={css.hidden} role="status">思考中</span>}
     <DisclosureRow rowClassName={css.row} leadingClassName={css.leading} titleClassName={css.weakTitle} icon={<TaijiIcon active={item.running} />} title="思考" running={item.running} open={open && !!item.text} expandable={!!item.text} expandOnRowClick keepLeadingIcon={item.running} onToggle={onToggle}
-      collapsedContent={preview && <><span className={css.dot} data-shimmer-decoration aria-hidden /><span className={css.summary} data-streaming={item.running || undefined}><TextShimmer>{preview}</TextShimmer></span></>}>
+      collapsedPreview={streamingPreview}
+      collapsedContent={preview && <><span className={css.dot} data-shimmer-decoration aria-hidden /><span className={css.summary}><TextShimmer>{preview}</TextShimmer></span></>}>
       <div className={css.thoughtBody}><Markdown text={item.text} streaming={item.running} /></div>
     </DisclosureRow>
   </div>;
@@ -136,7 +157,7 @@ function ToolLink({ link }: { link: Extract<ToolDisplay['detail'], { kind: 'link
   return <a className={css.link} href={link.url} target="_blank" rel="noreferrer noopener" data-tool-link>{link.label}</a>;
 }
 
-function ToolReportRow({ item, open, onToggle, condensed }: RowDisclosure & { item: Extract<ProcessItem, { kind: 'tool' }>; condensed: boolean }) {
+function ToolReportRow({ item, open, onToggle, condensed, streamingPreview }: RowDisclosure & { item: Extract<ProcessItem, { kind: 'tool' }>; condensed: boolean }) {
   const tool = item.tool;
   const failed = tool.status === 'failed';
   const thinking = item.running && tool.kind === 'think';
@@ -146,12 +167,13 @@ function ToolReportRow({ item, open, onToggle, condensed }: RowDisclosure & { it
   const outputCount = tool.output?.length ?? 0;
   const expandable = Boolean(tool.text || outputCount || tool.outputTruncated || (!link && tool.input));
   const summary = fileCount > 0 ? `${fileCount} 个文件`
-    : tool.text && (!condensed || failed) ? previewLine(tool.text, 160)
+    : !thinking && tool.text && (!condensed || failed) ? previewLine(tool.text, 160)
     : outputCount > 0 ? `${outputCount} 项输出`
     : tool.outputTruncated ? '部分输出' : '';
   return <div className={css.report} data-tool-kind={tool.kind ?? 'other'} data-tool={tool.name} data-state={item.statusUnknown ? undefined : failed ? 'error' : item.running ? 'running' : 'ok'}>
     <DisclosureRow rowClassName={css.row} leadingClassName={css.leading} titleClassName={css.toolTitle} icon={iconFor(item, thinking)} title={link ? link.label : tool.title} running={item.running} open={open && expandable} expandable={expandable} expandOnRowClick keepLeadingIcon={thinking} keepContentWhenOpen onToggle={onToggle}
-      collapsedContent={summary && <><span className={css.dot} data-shimmer-decoration aria-hidden /><span className={`${css.summary} ${css.toolSummary}${failed ? ` ${css.errorSummary}` : ''}`}><TextShimmer>{summary}</TextShimmer></span></>}
+      collapsedPreview={streamingPreview}
+      collapsedContent={!streamingPreview && summary && <><span className={css.dot} data-shimmer-decoration aria-hidden /><span className={`${css.summary} ${css.toolSummary}${failed ? ` ${css.errorSummary}` : ''}`}><TextShimmer>{summary}</TextShimmer></span></>}
       headerAccessory={!item.statusUnknown && (!condensed || failed || open) && <ToolReportStatus status={tool.status} active={item.running} />}>
       {link && item.running && <p className={css.linkNote}>这个链接需要你在浏览器里打开，Agent 才能继续。</p>}
       {expandable && <ToolReportContent tool={tool} active={item.running} />}
@@ -160,12 +182,13 @@ function ToolReportRow({ item, open, onToggle, condensed }: RowDisclosure & { it
   </div>;
 }
 
-export function ConversationProcessRow({ turnId, item, compact, subagents, condensed = false }: {
-  turnId: string; item: ProcessItem; compact: boolean; subagents?: SubagentContext | undefined; condensed?: boolean;
+export function ConversationProcessRow({ turnId, item, compact, subagents, condensed = false, visible = true }: {
+  turnId: string; item: ProcessItem; compact: boolean; subagents?: SubagentContext | undefined; condensed?: boolean; visible?: boolean;
 }) {
   const [choice, save] = useWorkDisclosure(turnId, `row:${item.key}`);
   const open = choice ?? false;
-  const disclosure = { open, onToggle: () => save(!open) };
+  const line = visible && !open ? streamingThoughtLine(item) : undefined;
+  const disclosure = { open, onToggle: () => save(!open), streamingPreview: line && <StreamingThoughtLine key={line.key} text={line.text} /> };
   if (item.kind === 'thought') return <ReasoningRow item={item} compact={compact} condensed={condensed} {...disclosure} />;
   if (item.kind === 'plan') return <PlanRow item={item} {...disclosure} />;
   if (item.kind === 'subagent') return subagents && <SubagentRow item={item} {...subagents} {...disclosure} />;
@@ -344,6 +367,7 @@ function ProcessGroup({ turnId, block, mode, showSteps, subagents, bundled = fal
   const showLiveDetail = running && (!bundled || !open);
   const labelIcon = showLiveDetail ? current : bundle?.icon;
   const thinking = showLiveDetail && !open && current?.running && (current.kind === 'thought' || (current.kind === 'tool' && current.tool.kind === 'think'));
+  const line = thinking ? streamingThoughtLine(current) : undefined;
   const singleTool = bundled && block.items.length === 1 && current?.kind === 'tool' ? current.tool : undefined;
   const singleTitle = open && current?.kind === 'tool' && current.statusUnknown ? undefined : singleTool?.title;
   const title = showLiveDetail ? live.label : singleTitle ?? bundle?.title ?? block.summary;
@@ -358,12 +382,13 @@ function ProcessGroup({ turnId, block, mode, showSteps, subagents, bundled = fal
     }}>
       {(bundled || thinking) && labelIcon && <span className={css.groupIcon}>{iconFor(labelIcon, thinking)}</span>}
       <TextShimmer active={running && !open}><span className={css.groupLabel} data-failed={singleFailure || undefined}>{title}
-        {singleFailure && ' · 失败'}{singleUnfinished && (current?.running ? ' · 执行中' : ' · 未完成')}{showLiveDetail && !compact && live.detail && <span className={css.groupDetail}> · {previewLine(live.detail, 120)}</span>}</span></TextShimmer>
+        {singleFailure && ' · 失败'}{singleUnfinished && (current?.running ? ' · 执行中' : ' · 未完成')}{showLiveDetail && !line && !compact && live.detail && <span className={css.groupDetail}> · {previewLine(live.detail, 120)}</span>}</span></TextShimmer>
+      {line && <StreamingThoughtLine key={line.key} text={line.text} />}
       <ChevronRightIcon size={16} className={css.groupChevron} />
     </button>
     <div id={bodyId} className={css.groupBody} data-open={open || undefined} inert={!open || undefined}
       onFocusCapture={() => setFocusInside(true)} onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocusInside(false); }}>
-      <div className={css.groupItem}><div className={css.groupContent}>{block.items.map(item => <ConversationProcessRow key={item.key} turnId={turnId} item={item} compact={compact} subagents={subagents} condensed={bundled} />)}</div></div>
+      <div className={css.groupItem}><div className={css.groupContent}>{block.items.map(item => <ConversationProcessRow key={item.key} turnId={turnId} item={item} compact={compact} subagents={subagents} condensed={bundled} visible={open} />)}</div></div>
     </div>
     {!open && bundled && block.items.map(item => item.kind === 'tool' && item.tool.detail?.kind === 'link'
       ? <ToolLink key={item.key} link={item.tool.detail} /> : null)}

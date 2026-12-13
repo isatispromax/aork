@@ -1,6 +1,6 @@
 /** The docked composer of an existing Session: the composer card at the foot of the conversation
  * (deepseek-harness's InputBar as a sticky footer), with what stands above it — the queue of
- * inputs waiting to go, the Agent's task list, active subagents and background tasks — and the Session's own line
+ * inputs waiting to go, the Agent's task list and live activity — and the Session's own line
  * under it. The cards that take the composer over (an approval, a question) are the container's
  * to seat above it. Sending is what it was (accepted once, queued
  * behind a running Turn, cancellable); what is new is that a message typed before the Session's
@@ -15,18 +15,17 @@ import type { RuntimeRun } from '@aork/contracts/runtime';
 import { sessionsProjectionSchema, sendTextSchema } from '@aork/contracts/session';
 import type { SessionsProjection, Turn } from '@aork/contracts/session';
 import { TOOL_SELECTION } from '@aork/contracts/tools';
-import { conversationDisplaySchema, defaultConversationDisplay } from '@aork/contracts/workbench';
 import { Composer as ComposerCard } from './composer.js';
 import { ConfigChips, PermissionChip } from './config-chips.js';
 import { isReasoningSelect, permissionModeOption, primaryModel, reasoningOption } from './model-options.js';
 import { AddContext, AttachmentList } from './attachments.js';
 import { QueuePanel, TaskDock } from './dock.js';
-import { SubagentDock } from './subagent.js';
-import { BackgroundTasksDock } from './background-tasks.js';
-import { abortFirstSend, clearFirstSendState, readAgentConfiguration, readFirstSendState, rememberModelReasoning, updateFirstSendState, useFirstSendState, writeAgentConfiguration, writeAgentOptions } from './first-send.js';
+import { ComposerActivity } from './composer-activity.js';
+import { clearFirstSendState, readAgentConfiguration, readFirstSendState, rememberModelReasoning, updateFirstSendState, writeAgentConfiguration, writeAgentOptions } from './first-send.js';
 import type { FirstSend, SavedAgentConfiguration } from './first-send.js';
 import { runStatusText, useSelection, useSessions, useTimeline } from './data.js';
 import { composerState } from './composer-draft.js';
+import { useRunControl } from './run-control.js';
 import chip from './chips.module.css';
 
 const turnProgress = (turn: Turn) => ({ accepted: 0, queued: 0, removed: 4, dispatching: 1, running: 2, cancelling: 3, completed: 4, cancelled: 4, failed: 4, delivery_unknown: 4, interrupted: 4 })[turn.state];
@@ -44,23 +43,18 @@ export function Composer(props: ViewProps) {
   return sessionId ? <SessionComposer key={sessionId} {...props} sessionId={sessionId} /> : null;
 }
 
-function SessionComposer({ runtime, context, sessionId }: ViewProps & { sessionId: string }) {
-  const display = conversationDisplaySchema.safeParse((context as { mode?: unknown } | undefined)?.mode);
+function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string }) {
   const identity = runtime.bootstrap.access.identity ?? '';
   const { overview, projection, error: queryError } = useSessions(runtime, sessionId);
   const { timeline, error: timelineError } = useTimeline(runtime, sessionId);
-  const pending = useFirstSendState(identity, sessionId);
   const [approvedRun, setApprovedRun] = useState<string>();
   const queueCommands = useRef(new Map<string, string>());
-  const startCommand = useRef<{ generation: number; commandId: string }>(undefined);
-  const [startState, setStartState] = useState<number | 'submitting'>();
   const store = composerState(`aork.composer:${identity}:${sessionId}`);
   const { draft, operation } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const busy = operation !== null;
   const [error, setError] = useState('');
   const [receivedTurn, setReceivedTurn] = useState<Turn>();
   const [cancel, setCancel] = useState<{ turnId: string; commandId: string }>();
-  const [stopCommand, setStopCommand] = useState<{ runId: string; commandId: string }>();
   /** The configuration sequence this tab accepted, kept until a projection carrying it arrives:
    * snapshots older than the acceptance must not unlock the option chips again. */
   const [accepted, setAccepted] = useState<{ runId: string; sequence: number }>();
@@ -69,12 +63,9 @@ function SessionComposer({ runtime, context, sessionId }: ViewProps & { sessionI
   const entry = overview?.sessions.find(item => item.session.id === sessionId);
   const taskExecution = projection?.sessions.find(item => item.session.id === sessionId)?.execution;
   const execution = entry && entry.execution.state !== 'not-started' ? entry.execution : undefined;
-  const generation = execution?.generation ?? 0;
-  // The start receipt can arrive before the overview observes the new Run.
-  const awaitingStart = startState === 'submitting' || (startState !== undefined && startState > generation);
-  const readyRun = !awaitingStart && execution?.state === 'ready' ? execution : undefined;
+  const { state, canStart, canStop, sessionOpen, pending, awaitingStart, change, error: controlError } = useRunControl(runtime, sessionId, entry, queryError);
+  const readyRun = state === 'ready' && execution?.state === 'ready' ? execution : undefined;
   const latched = accepted !== undefined && execution?.runId === accepted.runId && (execution.configuration?.sequence ?? 0) < accepted.sequence;
-  const state = awaitingStart ? 'starting' : entry?.execution.state ?? 'loading';
   const queued = timeline?.turns.filter(queuedTurn) ?? [];
   const paused = Boolean(entry?.dispatchPaused && (!timeline || queued.length > 0));
   const showQueueReconnect = paused && state === 'stopped' && queued.length > 0;
@@ -88,27 +79,23 @@ function SessionComposer({ runtime, context, sessionId }: ViewProps & { sessionI
   // A message goes out while the Agent is ready, or waits for it while the Session has no Agent
   // yet or its last one ended. An uncertain Run keeps the Workspace protected and takes nothing.
   const waiting = Boolean(pending.first);
-  const sessionOpen = entry?.session.status === 'open' && entry.environment.status === 'open' && entry.environment.directory.status === 'available' && !queryError;
-  const canStart = sessionOpen && !waiting && (state === 'not-started' || state === 'stopped');
   const canSend = Boolean(sessionOpen && !waiting && !awaitingStart && !configurationPending && ['not-started', 'starting', 'ready', 'stopped'].includes(state));
   const canContinue = Boolean(paused && readyRun && canSend && !working && timeline && !timelineError && (!newContext || allowNewContext));
-  useEffect(() => {
-    if (typeof startState === 'number' && generation >= startState && execution?.state === 'ready') setStartState(undefined);
-  }, [execution?.state, generation, startState]);
   useEffect(() => { if (receivedTurn && authoritative && ((authoritative.id === receivedTurn.id && turnProgress(authoritative) >= turnProgress(receivedTurn)) || authoritative.acceptanceOrder > receivedTurn.acceptanceOrder)) setReceivedTurn(undefined); }, [receivedTurn, authoritative]);
 
   // ── The first input: start the Agent, apply what was chosen for it, send it once ────────────
-  const starting = useRef(false); const delivering = useRef(false); const attempted = useRef(-1);
+  const starting = useRef(false); const delivering = useRef(false); const attempted = useRef<string>(undefined);
   const runState = entry?.execution.state;
   const runReason = execution?.reason && runStatusText(execution.reason);
   useEffect(() => {
     const first = pending.first;
-    if (!first || !entry || pending.error || starting.current) return;
+    if (!first || !entry || pending.error || pending.abort || starting.current) return;
     // A never-started Session starts at once, and so does an ended one for each input once the reader
     // sends or retries it: the Run continues the previous native session when the Agent can load it.
     const never = entry.execution.state === 'not-started';
-    if (!never && !(entry.execution.state === 'stopped' && pending.retry !== attempted.current)) return;
-    attempted.current = pending.retry;
+    const attempt = `${first.startCommandId}:${pending.retry}`;
+    if (!never && !(entry.execution.state === 'stopped' && attempt !== attempted.current)) return;
+    attempted.current = attempt;
     starting.current = true;
     updateFirstSendState(identity, sessionId, { stage: 'starting', error: '' });
     let live = true;
@@ -116,13 +103,13 @@ function SessionComposer({ runtime, context, sessionId }: ViewProps & { sessionI
       .catch(failure => { if (live) updateFirstSendState(identity, sessionId, { stage: '', error: failed(failure, 'Agent 启动结果未确认') }); })
       .finally(() => { starting.current = false; });
     return () => { live = false; };
-  }, [pending.first, pending.error, pending.retry, runState, runtime, identity, sessionId]);
+  }, [pending.first, pending.error, pending.abort, pending.retry, runState, runtime, identity, sessionId]);
   // An Agent that failed to start, or whose stop cannot be confirmed, leaves the input waiting with the reason.
   useEffect(() => {
     if (!pending.first || !entry || pending.error || (starting.current && !pending.abort)) return;
     if (entry.execution.state === 'unknown') updateFirstSendState(identity, sessionId, { stage: '', error: '上一次运行无法确认已停止，工作区保持保护；请先在「会话与运行详情」里核对。' });
-    else if (entry.execution.state === 'stopped') updateFirstSendState(identity, sessionId, { stage: '', error: runReason ?? 'Agent 未能启动。' });
-  }, [pending.first, pending.error, runState, runReason, identity, sessionId]);
+    else if (entry.execution.state === 'stopped') updateFirstSendState(identity, sessionId, { stage: '', error: pending.abort ? '消息已暂停，等待你确认发送。' : runReason ?? 'Agent 未能启动。' });
+  }, [pending.first, pending.error, pending.abort, runState, runReason, identity, sessionId]);
   const runId = execution?.runId; const runGeneration = execution?.generation; const negotiated = execution?.negotiated;
   const providerId = entry?.session.profile.providerId;
   // What this Run negotiated is what the new-Session surface offers for the type next: cache it per type.
@@ -147,10 +134,10 @@ function SessionComposer({ runtime, context, sessionId }: ViewProps & { sessionI
   }, [identity, providerId, runId, accepted, negotiated?.revision, configurationResult?.sequence, configurationResult?.state]);
   useEffect(() => {
     const first = pending.first; const run = execution;
-    if (!first || !run || run.state !== 'ready' || pending.error || delivering.current) return;
+    if (!first || !run || run.state !== 'ready' || pending.error || pending.abort || delivering.current) return;
     delivering.current = true;
     void deliver(first, run).catch(failure => { if (mounted.current) updateFirstSendState(identity, sessionId, stopAsked() ? { stage: '' } : { stage: '', error: failed(failure, '发送结果未确认，可重试') }); }).finally(() => { delivering.current = false; });
-  }, [pending.first, pending.error, runState, runId, runGeneration, negotiated?.revision]);
+  }, [pending.first, pending.error, pending.abort, runState, runId, runGeneration, negotiated?.revision]);
   /** Whether the reader asked the waiting input to stop; read fresh, since deliver outlives a render. */
   function stopAsked() { return readFirstSendState(identity, sessionId).abort; }
   /** Waits until the Run's configuration change lands; the Run is read again for each try. */
@@ -288,16 +275,6 @@ function SessionComposer({ runtime, context, sessionId }: ViewProps & { sessionI
     catch (failure) { setError(failed(failure, '取消结果未确认，可重试')); }
     finally { store.setOperation(null); }
   }
-  /** Stops the waiting first input: the Run that carries it is ended, the deliver pipeline halts
-   * before sending, and the input falls to its error branch (重试启动 / 编辑消息). */
-  async function stopFirstRun() {
-    if (!firstStoppable || !runId || store.getSnapshot().operation) return;
-    const attempt = stopCommand?.runId === runId ? stopCommand : { runId, commandId: crypto.randomUUID() }; setStopCommand(attempt);
-    abortFirstSend(identity, sessionId); store.setOperation('turn-control'); setError('');
-    try { await runtime.command('sessions.endRun', { runId: attempt.runId }, attempt.commandId, { version: 1 }); }
-    catch (failure) { updateFirstSendState(identity, sessionId, { abort: false }); setError(failed(failure, '停止结果未确认，可重试')); }
-    finally { store.setOperation(null); }
-  }
   async function queueAction(name: 'removeQueuedTurn' | 'continueQueue', id: string) {
     if (store.getSnapshot().operation) return;
     const key = name === 'removeQueuedTurn' ? `${name}:${id}` : `${name}:${id}:${allowNewContext}`;
@@ -331,20 +308,6 @@ function SessionComposer({ runtime, context, sessionId }: ViewProps & { sessionI
     catch (failure) { setError(failed(failure, '配置结果未确认，请刷新运行状态。')); }
     finally { store.setOperation(null); }
   }
-  async function startRun() {
-    if (!canStart || store.getSnapshot().operation) return;
-    const attempt = startCommand.current?.generation === generation ? startCommand.current : { generation, commandId: crypto.randomUUID() };
-    startCommand.current = attempt;
-    store.setOperation('turn-control'); setError('');
-    setStartState('submitting');
-    try {
-      const { result } = await runtime.command<CommandReceipt<RuntimeRun>>('sessions.startRun', { sessionId }, attempt.commandId, { version: 1 });
-      setStartState(result.generation);
-      startCommand.current = undefined;
-    }
-    catch (failure) { setStartState(undefined); setError(failed(failure, 'Agent 启动结果未确认，可重试')); }
-    finally { store.setOperation(null); }
-  }
   const attachments = draft.attachments ?? [];
   const locked = busy || Boolean(draft.uncertain) || waiting;
   const inputContext: SessionInputContext = { version: 1, sessionId, attachments, disabled: locked, onAttachmentsChange(next) { const { draft: current, operation } = store.getSnapshot(); if (!operation && !current.uncertain && !waiting) store.save({ ...current, attachments: next, commandId: crypto.randomUUID() }); } };
@@ -353,15 +316,16 @@ function SessionComposer({ runtime, context, sessionId }: ViewProps & { sessionI
   // The waiting first input can be stopped while its Run exists but the message itself has not gone
   // out: starting once the Run is up (endRun), configuring until the pipeline halts. A startRun
   // still in flight has no Run to end, and a sent message cannot be taken back.
-  const firstStoppable = waiting && !pending.error && Boolean(runId) && (runState === 'starting' || runState === 'ready') && (pending.stage === 'starting' || pending.stage === 'configuring');
+  const firstStoppable = waiting && !pending.error && canStop && (pending.stage === 'starting' || pending.stage === 'configuring');
   const primary = firstStoppable
-    ? { kind: 'stop' as const, label: '停止', disabled: busy, onClick: () => void stopFirstRun() }
+    ? { kind: 'stop' as const, label: '停止', disabled: busy, onClick: () => void change('stop') }
     : working && !draft.text.trim() && !waiting
       ? { kind: 'stop' as const, label: '取消当前轮次', disabled: busy || turn?.state === 'cancelling', onClick: () => void cancelTurn() }
       : { kind: sendingNow ? 'sending' as const : 'send' as const, label: working || paused ? '加入队列' : '发送消息', disabled: busy || !canSend || !draft.text.trim() || Boolean(draft.uncertain), onClick: () => void submit() };
   const configurationError = execution?.state === 'ready' && configurationResult?.state === 'failed' ? configurationResult.reason : undefined;
-  const trouble = error || queryError || timelineError || configurationError;
-  const startFailure = (state === 'stopped' || state === 'unknown') && execution?.generation === startState ? runReason : undefined;
+  const headerControls = runtime.bootstrap.ui.providers['aork.sessions.header@1'] === 'sessions:header';
+  const trouble = error || queryError || timelineError || configurationError || (!headerControls && controlError);
+  const startFailure = state === 'stopped' && !execution?.processIdentity && !pending.first ? runReason : undefined;
   const showRunHint = (!trouble && !pending.error && !firstStage) || ((state === 'stopped' || state === 'not-started') && !waiting);
   const directoryLost = entry !== undefined && entry.environment.directory.status !== 'available';
   const configLocked = !sessionOpen || state !== 'ready' || locked || turn?.state === 'cancelling';
@@ -377,16 +341,15 @@ function SessionComposer({ runtime, context, sessionId }: ViewProps & { sessionI
     </>}
     trailing={negotiated && <ConfigChips negotiated={negotiated} current={currentConfig} pending={configurationPending} disabled={configLocked} onChange={change => void configure(change)} />}
     primary={primary}
-    onStop={() => { if (firstStoppable) void stopFirstRun(); else void cancelTurn(); }}
+    onStop={() => { if (firstStoppable) void change('stop'); else void cancelTurn(); }}
     above={<>
       <QueuePanel queued={queued} timeline={timeline} paused={paused} newContext={newContext} allowNewContext={allowNewContext}
         onAllowNewContext={value => setApprovedRun(value ? readyRun?.runId : undefined)} busy={busy}
         onRemove={id => void queueAction('removeQueuedTurn', id)}
-        action={showQueueReconnect ? { label: '重新连接 Agent', disabled: busy || !canStart, run: () => void startRun() }
+        action={showQueueReconnect ? { label: '重新连接 Agent', disabled: busy || !canStart, run: () => void change('start') }
           : readyRun ? { label: '继续队列', disabled: busy || !canContinue, run: () => { if (canContinue) void queueAction('continueQueue', readyRun.runId); } } : undefined} />
       <TaskDock plan={timeline?.plan} running={working} />
-      <SubagentDock runtime={runtime} timeline={timeline} execution={taskExecution} />
-      <BackgroundTasksDock runtime={runtime} sessionId={sessionId} execution={taskExecution} mode={display.success ? display.data : defaultConversationDisplay} />
+      <ComposerActivity runtime={runtime} timeline={timeline} execution={taskExecution} />
     </>}
     under={<>
       {operation === 'send' && <p className={chip.status} role="status">正在提交消息…</p>}
@@ -396,11 +359,12 @@ function SessionComposer({ runtime, context, sessionId }: ViewProps & { sessionI
       {startFailure && <p className={chip.status} role="alert" data-tone="error">{startFailure}</p>}
       {execution?.state === 'ready' && runReason && <p className={chip.status} role="status" data-tone="warning">{runReason}</p>}
       {showRunHint && <p className={chip.status} data-run-state={state}>
-        {state === 'not-started' && <>{stateLabels['not-started']} · <button type="button" className={chip.link} disabled={busy || !canStart} onClick={() => void startRun()}>启动运行</button>，或直接发送消息</>}
+        {state === 'not-started' && <>{stateLabels['not-started']} · <button type="button" className={chip.link} disabled={busy || !canStart} onClick={() => void change('start')}>启动运行</button>，或直接发送消息</>}
         {state === 'starting' && stateLabels.starting}
         {state === 'ready' && (working || paused ? 'Enter 加入队列 · Shift+Enter 换行 · 连按两次 Esc 停止' : 'Enter 发送 · Shift+Enter 换行')}
         {state === 'stopping' && stateLabels.stopping}
-        {state === 'stopped' && <>{stateLabels.stopped}{!showQueueReconnect && <> · <button type="button" className={chip.link} disabled={busy || !canStart} onClick={() => void startRun()}>重新连接 Agent</button></>}</>}
+        {state === 'stopped' && headerControls && (showQueueReconnect ? '重新连接后可继续队列' : '发送消息时自动连接 Agent')}
+        {state === 'stopped' && !headerControls && <>{stateLabels.stopped}{!showQueueReconnect && <> · <button type="button" className={chip.link} disabled={busy || !canStart} onClick={() => void change('start')}>重新连接 Agent</button></>}</>}
         {state === 'unknown' && stateLabels.unknown}
         {directoryLost && ' 目录不可用；历史仍保留，启动前须重新验证工作区。'}
       </p>}

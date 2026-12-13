@@ -23,6 +23,8 @@ export interface DisclosureRowProps {
   /** Keeps `collapsedContent` inline while open. */
   keepContentWhenOpen?: boolean | undefined;
   collapsedContent?: ReactNode;
+  /** An independently scrolling preview inside the click target, outside the shimmer's decorative copy. */
+  collapsedPreview?: ReactNode;
   /** Independent action beside the title, outside the disclosure target and shimmer. */
   headerAccessory?: ReactNode;
   children?: ReactNode;
@@ -51,6 +53,7 @@ export const DisclosureRow = memo(function DisclosureRow({
   keepLeadingIcon = false,
   keepContentWhenOpen = false,
   collapsedContent,
+  collapsedPreview,
   headerAccessory,
   children,
   className,
@@ -119,6 +122,7 @@ export const DisclosureRow = memo(function DisclosureRow({
             <TextShimmer className={cx(css.title, titleClassName)}>{title}</TextShimmer>
             {(keepContentWhenOpen || !open) && collapsedContent}
           </TextShimmer>
+          {!open && collapsedPreview}
         </div>
         {headerAccessory}
       </div>

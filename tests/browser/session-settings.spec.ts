@@ -30,7 +30,7 @@ test('the top menu leads to the archived Sessions in 设置 → 会话, where a 
     await shelf.getByRole('button', { name: 'Done long ago', exact: true }).click();
     await expect(layer).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Done long ago', exact: true })).toBeVisible();
-    await expect(page.getByText('此会话已归档', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '恢复会话', exact: true })).toBeVisible();
     await expect(page.getByRole('region', { name: '会话输入', exact: true })).toHaveCount(0);
     expect(address(page, 'session')).toBe(sessions[1]!.id);
     expect(address(page, 'settings')).toBeNull();
@@ -43,7 +43,7 @@ test('the top menu leads to the archived Sessions in 设置 → 会话, where a 
     await expect(confirmation).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(confirmation).toBeHidden();
-    await expect(page.getByText('此会话已归档', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '恢复会话', exact: true })).toBeVisible();
     await expect(remove).toBeFocused();
   } finally {
     await page.goto('about:blank').catch(() => {});

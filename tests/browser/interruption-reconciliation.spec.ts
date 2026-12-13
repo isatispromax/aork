@@ -13,8 +13,15 @@ test('retained Session shows safe diagnostics and retries the original check com
     await f.command('sessions.sendText',{sessionId:session.id,text:'Original input with source https://example.org/source'});
     await page.goto(f.host.accessUrl!);await page.evaluate(({session,env})=>{location.hash=new URLSearchParams({workspace:env.workspace.id,session:session.id}).toString();},{session,env});
     await expect(page.getByText('Saved answer https://example.org/reference',{exact:true})).toBeVisible();
-    // The unknown state renders twice (header span and composer dock line); either proves it.
-    await f.crashAndRestart();await page.reload();await expect(page.getByText('运行状态未知',{exact:true}).first()).toBeVisible();
+    await f.crashAndRestart();
+    await page.reload();
+    const header = page.locator('[data-session-header]');
+    await expect(header.getByText('运行状态未知', { exact: true })).toBeVisible();
+    await expect(header.getByRole('button', { name: '重新连接 Agent' })).toHaveCount(0);
+    await expect(header.getByRole('button', { name: '停止 Agent 进程' })).toHaveCount(0);
+    await expect(page.getByRole('region', { name: '中断核对' })).toBeVisible();
+    await header.getByRole('button', { name: '核对运行' }).click();
+    await expect(page.getByRole('region', { name: '中断核对' })).toBeFocused();
     await expect(page.getByText('工作区保持保护；已保存的内容仍可查看。',{exact:true})).toBeVisible();
     await expect(page.getByText('Original input with source https://example.org/source',{exact:true})).toBeVisible();
     const ids:string[]=[];let first=true;

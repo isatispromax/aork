@@ -1,11 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
-import {
-  SESSION_BACKGROUND_TASKS, backgroundTasksSchema, isTurnRunning,
-  type BackgroundTasks,
-} from '@aork/contracts/session';
+import { useEffect, useMemo } from 'react';
+import { isTurnRunning } from '@aork/contracts/session';
 import type { ConversationDisplayMode, InspectorTabContext } from '@aork/contracts/workbench';
 import type { UiRuntime, ViewProps } from '@aork/sdk/client';
-import { useSessionsProjection, useTimeline } from './data.js';
+import { useSessionsProjection, useTaskReports, useTimeline } from './data.js';
 import { renderToolCopy } from './turn.js';
 import { workflowConnectionLost } from './timeline-model.js';
 import { WorkDisclosures } from './work-disclosure.js';
@@ -27,24 +24,9 @@ function WorkflowPanel({ runtime, tab, sessionId, address, mode }: {
   const { timeline } = useTimeline(runtime, sessionId);
   const { projection } = useSessionsProjection(runtime, sessionId);
   const execution = projection?.sessions.find(entry => entry.session.id === sessionId)?.execution;
-  const timelineTool = timeline?.tools.find(record => record.turnId === address.turnId && record.toolCallId === address.toolCallId);
-  const useBackgroundReport = timeline !== undefined && timelineTool === undefined;
-  const [backgroundReport, setBackgroundReport] = useState<BackgroundTasks['tasks'][number]>();
-  useEffect(() => {
-    if (!useBackgroundReport) return;
-    let active = true;
-    const stop = runtime.observeSnapshot(SESSION_BACKGROUND_TASKS, { sessionId }, {
-      next(value) {
-        const snapshot = backgroundTasksSchema.parse(value);
-        if (active && snapshot.sessionId === sessionId) {
-          setBackgroundReport(snapshot.tasks.find(({ tool }) => tool.turnId === address.turnId && tool.toolCallId === address.toolCallId));
-        }
-      },
-    }, { owners: ['sessions'], eventTypes: ['sessions.toolChanged', 'sessions.turnChanged', 'sessions.runChanged'] });
-    return () => { active = false; void stop(); };
-  }, [runtime, sessionId, address.turnId, address.toolCallId, useBackgroundReport]);
-  const turn = timeline?.turns.find(record => record.id === address.turnId) ?? backgroundReport?.turn;
-  const tool = timelineTool ?? backgroundReport?.tool;
+  const { tools, turns } = useTaskReports(runtime, timeline);
+  const tool = tools.find(record => record.turnId === address.turnId && record.toolCallId === address.toolCallId);
+  const turn = turns.get(address.turnId);
   const presentation = tool && workflowPresentation(tool, !!turn && isTurnRunning(turn), workflowConnectionLost(turn, execution));
   const phaseTitle = presentation?.detail.phases?.find(phase => phase.index === address.phaseIndex)?.title;
   const runTitle = !address.agent && (phaseTitle ?? presentation?.title);

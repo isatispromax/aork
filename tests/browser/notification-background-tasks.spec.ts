@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionEnvironment, sessionHost } from '../fixtures/session-host.js';
-import { completedTurn } from '../fixtures/session-ui.js';
+import { completedTurn, revealProcessGroups } from '../fixtures/session-ui.js';
 import { openWorkbench } from '../fixtures/workbench-host.js';
 import { resource } from '../fixtures/context-handoff.js';
 
@@ -30,7 +30,7 @@ createInterface({ input: process.stdin }).on('line', async line => {
     update({ sessionUpdate: 'tool_call_update', toolCallId: 'review', status: 'completed', rawOutput: { result: '调研来源已核对。' } });
 });`;
 
-test('notification center follows a background task from another workspace and opens its session', async ({ page }) => {
+test('a background subagent stays in its conversation while the notification center shows only the reply', async ({ page }) => {
     const host = await sessionHost();
     try {
         const ownerName = '来源核对会话';
@@ -49,28 +49,36 @@ test('notification center follows a background task from another workspace and o
             location.hash = new URLSearchParams({ workspace: workspaceId, session: sessionId }).toString();
         }, { workspaceId: other.workspace.id, sessionId: otherSession.id });
         await expect(page.getByRole('textbox', { name: '消息输入', exact: true })).toBeVisible();
+        const row = page.getByRole('treeitem', { name: ownerName, exact: true });
+        await expect(row).toHaveAccessibleDescription('有未读回复');
         const bell = page.getByRole('button', { name: /^通知中心/ });
+        const panel = page.getByRole('dialog', { name: '通知中心' });
         await expect(bell).toHaveAccessibleName('通知中心 · 1');
         await bell.click();
-
-        const center = page.getByRole('dialog', { name: '通知中心', exact: true });
-        const tasks = center.getByRole('region', { name: '后台任务', exact: true });
-        const task = tasks.getByRole('button', { name: new RegExp(`^打开后台任务.*${taskName}`) });
-        await expect(task).toHaveCount(1);
-        await expect(task).toContainText(ownerName);
-        await expect(task).toContainText(/运行中|执行中/);
-        await expect(tasks.getByText(foregroundName, { exact: true })).toHaveCount(0);
+        await expect(panel.getByRole('region', { name: '后台任务' })).toHaveCount(0);
+        await panel.getByRole('button', { name: `打开未读回复：${ownerName}` }).click();
+        await expect(panel).toBeHidden();
+        const completed = completedTurn(page, 1);
+        await expect(completed.getByText(reply, { exact: true })).toBeInViewport();
+        await expect(row).toHaveAccessibleDescription('');
+        await expect(bell).toHaveAccessibleName('通知中心');
+        await expect(page.getByRole('region', { name: '后台任务', exact: true })).toHaveCount(0);
+        await revealProcessGroups(completed);
+        const task = completed.locator('[data-tool="subagent"][data-background]').filter({ hasText: taskName });
+        await expect(task).toContainText('执行中');
+        await expect(completed.locator('[data-tool="subagent"][data-background]').filter({ hasText: foregroundName })).toHaveCount(0);
 
         await writeFile(join(env.workspace.directory, 'finish-background-task'), '');
         await expect(task).toContainText('已完成');
-        await expect(task).toHaveCount(1);
-        await expect(bell).toHaveAccessibleName('通知中心 · 1');
-        await task.click();
-        await expect(center).toBeHidden();
-        await expect(completedTurn(page, 1).getByText(reply, { exact: true })).toBeVisible();
+        await expect(row).toHaveAccessibleDescription('');
+        await expect(page.getByRole('region', { name: '后台任务', exact: true })).toHaveCount(0);
+        await bell.click();
+        await expect(panel.getByText('暂无通知')).toBeVisible();
+        await page.keyboard.press('Escape');
         const selected = new URLSearchParams(new URL(page.url()).hash.slice(1));
         expect(selected.get('workspace')).toBe(session.workspaceId);
         expect(selected.get('session')).toBe(session.id);
+        expect(selected.has('reply')).toBe(false);
     } finally {
         await page.goto('about:blank').catch(() => {});
         await host.close();

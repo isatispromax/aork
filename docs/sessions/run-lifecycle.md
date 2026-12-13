@@ -19,7 +19,20 @@ The default distribution includes the independent server-only `runner-local` and
 
 Detected binary/adapter version is distinct from optional Agent-reported metadata. If ACP omits `agentInfo`, Agent name/version remain absent and the ready view displays an unreported version; it never substitutes the detected binary version.
 
-The default detail view provides start/end controls through these public commands, shows negotiated capability and version facts, and keeps Files beside the Session. Browser disconnect has no execution meaning. Ending states what the next start does: it continues the native session when the Agent can load it and otherwise opens a new native context. No Run starts without the reader's input and there is no automatic hibernation; history the Agent replays while a native session loads is never projected as live work. A Profile edited after Session creation is rejected at start: create a Session with the current Profile explicitly. Existing Run snapshots never silently bind to that edit.
+## Session header
+
+The header follows the selected Session. Click its process status for the Run generation, PID, versions and any recorded exit reason. A PID shown after the Run ends is historical. Each control uses the public Session command and the same in-flight lock as the composer and menu.
+
+| State | Header behavior |
+| --- | --- |
+| `not-started` | **启动 Agent** starts a Run without sending a message. The first message can also start it. |
+| `starting` | Shows startup or reconnection progress. Stop becomes available once the Run has an ID. |
+| `ready` | Distinguishes idle from working. **停止进程** stops this Run, interrupts active work and pauses the queue. The composer's cancel action ends only the current Turn. |
+| `stopping` | Waits for the Host to confirm termination before offering reconnection. |
+| `stopped` | **重新连接 Agent** starts another Run. Drafts, an explicitly stopped first input and queued messages wait for the user. |
+| `unknown` | **核对运行** leads to [interruption reconciliation](interruption-reconciliation.md). Start and stop remain unavailable until ownership is resolved. |
+
+Disconnecting the browser leaves the Agent running. Reconnecting the Agent continues the native session when supported and otherwise opens a fresh context. Replayed history never appears as new work. Changing a Profile after Session creation requires creating a Session with the current Profile.
 
 ## Atomic admission and facts
 

@@ -115,16 +115,10 @@
     font-size: 11px;
 }
 
-.row[data-kind=background] .dot { background: var(--aork-muted); }
-.row[data-kind=background][data-state=running] .dot { background: var(--aork-primary-fill); }
-.row[data-kind=background][data-state=completed] .dot { background: var(--aork-success); }
-.row[data-kind=background][data-state=failed] .dot { background: var(--aork-error); }
-.row[data-kind=pending] .statusTag, .row[data-state=completed] .statusTag {
+.row[data-kind=pending] .statusTag {
     background: var(--aork-success-soft);
     color: var(--aork-success-text);
 }
-.row[data-state=running] .statusTag { color: var(--aork-info-text); }
-.row[data-state=failed] .statusTag { color: var(--aork-error); }
 
 .chevron { flex: none; color: var(--aork-muted); }
 .message { margin: 4px 8px; color: var(--aork-muted); font-size: 12px; }

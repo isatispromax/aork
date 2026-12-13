@@ -81,8 +81,8 @@ test('the composer tracks parallel subagents and chat opens their reports inline
     const messages = page.getByRole('region', { name: '会话消息', exact: true });
     const turn = page.locator('article[data-turn-id]');
     const dock = page.locator('section[data-task-dock]');
-    const subagentDock = page.getByRole('region', { name: '子代理进度', exact: true });
-    const subagentDockHeader = subagentDock.locator('button[aria-expanded]');
+    const activity = page.locator('[data-composer="docked"] button[data-background-total-count]');
+    const progress = page.getByRole('dialog', { name: '后台任务', exact: true });
     const subagent = turn.locator("[data-tool='subagent']").filter({ hasText: 'code-reviewer' });
     const planRow = turn.locator("[data-tool='plan']");
 
@@ -110,7 +110,7 @@ test('the composer tracks parallel subagents and chat opens their reports inline
     await expect(dock.locator('span[role="img"][aria-label="待办"]')).toHaveCount(1);
     await dockHeader.click();
     await expect(dockHeader).toHaveAttribute('aria-expanded', 'false');
-    await expect(subagentDock).toHaveCount(0);
+    await expect(activity).toHaveCount(0);
 
     await release('start-subagents');
     await expect(subagent).toHaveAttribute('data-state', 'running');
@@ -118,14 +118,26 @@ test('the composer tracks parallel subagents and chat opens their reports inline
     await expect(subagent.getByText('code-reviewer', { exact: true }).first()).toBeVisible();
     await expect(subagent.getByText('调研子代理的类型选择方案', { exact: true }).first()).toBeVisible();
     await expect(subagent.getByText('后台', { exact: true })).toBeVisible();
-    await expect(subagentDockHeader).toHaveAttribute('aria-expanded', 'false');
-    await expect(subagentDockHeader).toContainText('执行中 1');
-    await subagentDockHeader.click();
-    await expect(subagentDockHeader).toHaveAttribute('aria-expanded', 'true');
-    const progressList = subagentDock.getByRole('list');
-    const runningAgent = progressList.getByRole('button', { name: /code-reviewer/ });
+    // A background child appears once, even though it also belongs to the conversation.
+    await expect(activity).toHaveAttribute('data-background-total-count', '1');
+    await expect(activity).toHaveAttribute('data-background-subagent-count', '1');
+    await expect(activity).toHaveAttribute('data-background-workflow-count', '0');
+    await expect(activity).toHaveAccessibleName(/后台任务.*子代理/);
+    await expect(page.getByRole('region', { name: '子代理进度' })).toHaveCount(0);
+    await expect(activity).toHaveAttribute('aria-expanded', 'false');
+    const buttonBox = (await activity.boundingBox())!;
+    expect(buttonBox.y + buttonBox.height).toBeLessThanOrEqual((await input.boundingBox())!.y);
+    await activity.press('Enter');
+    await expect(progress).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(progress).toBeHidden();
+    await expect(activity).toBeFocused();
+    await activity.click();
+    await expect(activity).toHaveAttribute('aria-expanded', 'true');
+    const runningAgent = progress.getByRole('button', { name: /code-reviewer/ });
     await expect(runningAgent).toBeVisible();
     await runningAgent.click();
+    await expect(progress).toBeHidden();
     const details = right.getByRole('region', { name: '子代理详情', exact: true });
     await expect(details.getByText('调研 dsh 的 Agent 类型选择实现', { exact: true })).toBeVisible();
     await expect(details.getByText('等待子代理输出…', { exact: true })).toBeVisible();
@@ -136,14 +148,18 @@ test('the composer tracks parallel subagents and chat opens their reports inline
     await expect(right.getByRole('tab', { name: /^调研子代理的类型选择方案/ })).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByRole('button', { name: '子代理目录' })).toHaveCount(0);
 
+    await activity.click();
+    await expect(runningAgent).toBeVisible();
     await release('start-parallel-subagent');
-    const waitingAgent = progressList.getByRole('button', { name: /validation-runner/ });
+    await expect(activity).toHaveAttribute('data-background-subagent-count', '2');
+    const waitingAgent = progress.getByRole('button', { name: /validation-runner/ });
     await expect(waitingAgent).toBeVisible();
     await expect(runningAgent).toBeVisible();
     await expect(waitingAgent).toContainText('等待中');
 
     await release('finish-plan');
     await expect(dock.getByText('已完成 5', { exact: true })).toBeVisible();
+    await expect(activity).toHaveAttribute('data-background-subagent-count', '1');
     await expect(waitingAgent).toHaveCount(0);
     await expect(runningAgent).toBeVisible();
     await expect(turn.locator('[data-tool="subagent"]').filter({ hasText: 'validation-runner' })).toHaveAttribute('data-state', 'error');
@@ -152,7 +168,8 @@ test('the composer tracks parallel subagents and chat opens their reports inline
     await expect(messages.getByText('子代理调研完成，任务清单全部收尾。', { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect(completedTurn(page, 1)).toBeVisible({ timeout: 30_000 });
     await expect(dock).toHaveCount(0);
-    await expect(subagentDock).toHaveCount(0);
+    await expect(activity).toHaveCount(0);
+    await expect(progress).toBeHidden();
 
     // The selected report stays open when the live progress list disappears.
     await expect(details.getByText('已完成', { exact: true })).toBeVisible();

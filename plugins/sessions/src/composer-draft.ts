@@ -10,9 +10,17 @@ interface Draft extends DraftInput {
   uncertain?: DraftInput;
 }
 type Operation = 'send' | 'turn-control' | null;
+/** A manual Run command can outlive its initiating header, menu or composer. */
+export interface RunRequest {
+  action: 'start' | 'stop';
+  generation: number;
+  commandId: string;
+  error?: string;
+}
 interface ComposerState {
   draft: Draft;
   operation: Operation;
+  runRequest?: RunRequest;
 }
 
 const attachmentList = attachmentReferenceSchema.array().max(INPUT_LIMITS.attachments);
@@ -50,6 +58,9 @@ function createComposerState(key: string) {
     },
     setOperation(operation: Operation) {
       publish({ ...state, operation });
+    },
+    setRunRequest(runRequest: RunRequest, submitting: boolean) {
+      publish({ ...state, runRequest, operation: submitting ? 'turn-control' : null });
     },
   };
 }

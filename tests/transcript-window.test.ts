@@ -1,9 +1,9 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { SessionTimeline, ToolDisplay, Turn } from '@aork/contracts/session';
 import { buildTimeline } from '../plugins/sessions/src/timeline-model.js';
 import { boundedTimeline } from '../plugins/sessions/src/timeline.js';
-import { mergeTranscriptWindow } from '../plugins/sessions/src/transcript-window.js';
+import { loadCompleteReply, mergeTranscriptWindow } from '../plugins/sessions/src/transcript-window.js';
 
 const sessionId = randomUUID();
 const runId = randomUUID();
@@ -23,6 +23,35 @@ function tool(turn: Turn, status: ToolDisplay['status']): ToolDisplay {
 function snapshot(data: Partial<SessionTimeline> = {}): SessionTimeline {
   return { sessionId, turns: [], messages: [], tools: [], completedReplies: [], dispatchPaused: false, truncated: false, ...data };
 }
+
+test('a compacted answer is restored through its last chunk before it becomes readable', async () => {
+  const last = turn(1, 'completed');
+  const target = { sessionId, turnId: last.id, activityId: last.id };
+  const first = reply(last, 1, '开头');
+  const final = reply(last, 3, '结尾');
+  const read = vi.fn()
+    .mockResolvedValueOnce({ snapshot: { ...target, messages: [first], next: '1' } })
+    .mockResolvedValueOnce({ snapshot: { ...target, messages: [final] } });
+
+  const answer = await loadCompleteReply({ snapshot: read }, sessionId, last.id, new AbortController().signal);
+  expect(read.mock.calls).toEqual([
+    ['sessions.reply', { turnId: last.id, after: '0' }],
+    ['sessions.reply', { turnId: last.id, after: '1' }],
+  ]);
+  expect(answer).toEqual({ ...target, messages: [first, final] });
+});
+
+test('leaving a conversation stops paging and discards a late answer', async () => {
+  const last = turn(1, 'completed');
+  const controller = new AbortController();
+  const read = vi.fn().mockResolvedValue({ snapshot: {
+    sessionId, turnId: last.id, activityId: last.id, messages: [reply(last, 1, '开头')], next: '1',
+  } });
+  const pending = loadCompleteReply({ snapshot: read }, sessionId, last.id, controller.signal);
+  controller.abort();
+  await expect(pending).resolves.toBeUndefined();
+  expect(read).toHaveBeenCalledTimes(1);
+});
 
 test('a late bounded snapshot keeps the beginning and the key of a reply already on screen', () => {
   const active = turn(1, 'running');

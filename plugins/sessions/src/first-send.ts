@@ -21,6 +21,8 @@ export interface FirstSend {
   /** Command identities kept across retries: a replayed receipt starts no second Run or Turn. */
   startCommandId: string;
   sendCommandId: string;
+  /** Stopping during startup must keep an unsent message paused across a reload or reconnect. */
+  paused?: true;
   /** The configuration used by an in-flight send. Retries reuse it with the original command ID. */
   expectedConfiguration?: { runId: string; revision: number };
 }
@@ -67,6 +69,7 @@ export function readFirstSend(identity: string, sessionId: string): FirstSend | 
     configuration: configurationOf(value.configuration && typeof value.configuration === 'object' ? value.configuration as Record<string, unknown> : {}),
     ...(isModelReasoningChoice(value.modelReasoning) ? { modelReasoning: value.modelReasoning } : {}),
     startCommandId: value.startCommandId, sendCommandId: value.sendCommandId,
+    ...(value.paused === true ? { paused: true } : {}),
     ...(expectedConfiguration.success && expectedConfiguration.data ? { expectedConfiguration: expectedConfiguration.data } : {}),
   };
 }
@@ -132,7 +135,9 @@ function storeOf(identity: string, sessionId: string) {
   if (!store) {
     const key = `${identity}:${sessionId}`;
     const first = readFirstSend(identity, sessionId);
-    store = { state: first ? { ...emptyState, first } : { ...emptyState }, listeners: new Set() };
+    const state = { ...emptyState, first };
+    if (first?.paused) { state.abort = true; state.error = '消息已暂停，等待你确认发送。'; }
+    store = { state, listeners: new Set() };
     stores.set(key, store);
   }
   return store;
@@ -162,16 +167,21 @@ export function useFirstSendState(identity: string, sessionId: string): FirstSen
   return useSyncExternalStore(subscribe, read, read);
 }
 
-/** Asks for the waiting input to go out again: an ended Agent starts once more under the same
- * command identities, so a lost receipt replays rather than doubles. */
-export function retryFirstSend(identity: string, sessionId: string) {
-  updateFirstSendState(identity, sessionId, current => ({ retry: current.retry + 1, error: '', abort: false }));
+/** Keep the send ID on retry. A confirmed stopped Run needs a new start command,
+ * since replaying the old receipt cannot bring its process back. */
+export function retryFirstSend(identity: string, sessionId: string, stopped = false) {
+  updateFirstSendState(identity, sessionId, current => {
+    const retry = { retry: current.retry + 1, error: '', abort: false };
+    if (!current.first || (!current.first.paused && !stopped)) return retry;
+    const { paused: _paused, ...first } = current.first;
+    return { ...retry, first: { ...first, startCommandId: crypto.randomUUID() } };
+  });
 }
-/** The reader stopped the waiting input before it went out: the composer ends the Run that carries
- * it, and the deliver pipeline sends no further step. The input keeps waiting; the Run's outcome
- * becomes its error, offering 重试启动 and 编辑消息. */
+/** Keep a waiting input paused during a manual stop or reconnect, including after a reload. */
 export function abortFirstSend(identity: string, sessionId: string) {
-  updateFirstSendState(identity, sessionId, { abort: true });
+  updateFirstSendState(identity, sessionId, current => ({
+    abort: true, first: current.first && { ...current.first, paused: true },
+  }));
 }
 /** The waiting input goes back to the Session's draft to be changed and sent again. It stays
  * waiting while the composer is mid-operation or holding an input of uncertain fate. */

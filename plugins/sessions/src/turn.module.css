@@ -401,11 +401,30 @@
   text-overflow: ellipsis;
 }
 
-.summary[data-streaming] {
-  mask-image: linear-gradient(to right, black calc(100% - 48px), transparent);
+.streamingLine {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--aork-text-tertiary);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre;
 }
 
-.summary[data-streaming] > span { overflow: visible; }
+.row > .streamingLine { margin-inline-start: 8px; }
+.streamingLine > span { display: block; width: max-content; padding-inline-end: 14px; }
+.report .row:has(> .streamingLine) > [data-shimmer] { max-width: 45%; }
+.streamingLine[data-overflow] {
+  mask-image: linear-gradient(to right, transparent, black 16px, black calc(100% - 14px), transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .streamingLine > span { animation: thought-line-in 140ms ease-out; }
+}
+
+@keyframes thought-line-in {
+  from { opacity: 0; translate: 0 5px; }
+}
 
 .errorSummary { color: var(--aork-error); }
 

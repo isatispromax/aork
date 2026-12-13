@@ -43,12 +43,12 @@ export function useTranscriptFollow(enabled = true) {
       body.removeEventListener('scroll', measure);
     };
   }, [body, enabled, landAtBottom]);
-  const jump = () => {
+  const jump = useCallback(() => {
     if (!body) return;
     stick.current = true;
     landAtBottom(body);
     setAway(false);
-  };
+  }, [body, landAtBottom]);
   const revealReply = useCallback((target: HTMLElement) => {
     scrollToReply(target);
     if (!body) return;

@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import { completedTurn } from '../fixtures/session-ui.js';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionHost, sessionEnvironment } from '../fixtures/session-host.js';
@@ -60,6 +61,10 @@ test('a reply notification opens the full conversation and only visible replies 
         await page.bringToFront();
         const notices = page.getByRole('button', { name: /^通知中心/ });
         const otherNotices = other.getByRole('button', { name: /^通知中心/ });
+        const first = page.getByRole('treeitem', { name: 'First reply', exact: true });
+        const otherFirst = other.getByRole('treeitem', { name: 'First reply', exact: true });
+        await expect(first).toHaveAccessibleDescription('有未读回复');
+        await expect(otherFirst).toHaveAccessibleDescription('有未读回复');
         await expect(notices).toHaveAccessibleName('通知中心 · 2');
         await notices.click();
         const center = page.getByRole('dialog', { name: '通知中心', exact: true });
@@ -70,13 +75,15 @@ test('a reply notification opens the full conversation and only visible replies 
         const target = turn.getByText('Completed ordinary question: First reply?', { exact: true });
         await expect(turn.getByText('First reply', { exact: true })).toBeVisible();
         await expect(target).toBeInViewport();
-        await expect(page.getByRole('article', { name: '选中的完成回复', exact: true })).toHaveCount(0);
+        await expect(turn.getByRole('article', { name: '选中的完成回复', exact: true })).toHaveCount(0);
         await expect(page.getByRole('button', { name: '返回会话时间线', exact: true })).toHaveCount(0);
         expect(Object.fromEntries(new URLSearchParams(new URL(page.url()).hash.slice(1)))).toEqual({
             workspace: one.session.workspaceId, session: one.session.id,
         });
         await expect(notices).toHaveAccessibleName('通知中心 · 1');
         await expect(otherNotices).toHaveAccessibleName('通知中心 · 1');
+        await expect(first).toHaveAccessibleDescription('');
+        await expect(otherFirst).toHaveAccessibleDescription('');
         await page.evaluate(() => {
             sessionStorage.setItem('test:window-blurred', '1');
             window.dispatchEvent(new Event('blur'));
@@ -101,32 +108,42 @@ test('a reply notification opens the full conversation and only visible replies 
         await f.close();
     }
 });
-test('an explicit reply link keeps the paged reply accessible after timeline compaction', async ({ page }) => {
+
+// Simulate timeline compaction while leaving the saved reply snapshot intact.
+async function compactReply(page: Page, sessionId: string, turnId: string) {
+    await page.route('**/api/snapshots/sessions.timeline?*', async route => {
+        const response = await route.fetch();
+        const payload = await response.json();
+        const { snapshot } = payload;
+        if (snapshot?.sessionId !== sessionId) return route.fulfill({ response });
+        await route.fulfill({ response, json: { ...payload, snapshot: { ...snapshot, truncated: true,
+            completedReplies: snapshot.completedReplies.filter((item: { turnId: string }) => item.turnId !== turnId),
+            messages: snapshot.messages.filter((item: { turnId: string; role: string }) => item.turnId !== turnId || item.role !== 'agent'),
+        } } });
+    });
+}
+
+test('an unread session row reveals the saved reply even after timeline compaction', async ({ page }) => {
     const { openWorkbench } = await import('../fixtures/workbench-host.js');
     const f = await sessionHost();
     try {
         const { session, turn } = await openWorkbench(f, 'long');
-        await page.route('**/api/snapshots/sessions.timeline?*', async route => {
-            const response = await route.fetch();
-            const payload = await response.json();
-            if (payload.snapshot?.sessionId !== session.id) return route.fulfill({ response });
-            const snapshot = payload.snapshot;
-            // Simulate timeline compaction while leaving the saved reply snapshot intact.
-            await route.fulfill({ response, json: { ...payload, snapshot: { ...snapshot, truncated: true,
-                completedReplies: [], messages: snapshot.messages.filter((message: { turnId: string; role: string }) =>
-                    message.turnId !== turn.id || message.role !== 'agent'),
-            } } });
-        });
+        await compactReply(page, session.id, turn.id);
         await page.goto(f.host.accessUrl);
         const notices = page.getByRole('button', { name: /^通知中心/ });
         await expect(notices).toHaveAccessibleName('通知中心 · 1');
-        const hash = new URLSearchParams({ workspace: session.workspaceId, session: session.id, reply: turn.id });
-        await page.evaluate(selection => { location.hash = selection; }, hash.toString());
+        const row = page.getByRole('treeitem', { name: 'long', exact: true });
+        await expect(row).toHaveAccessibleDescription('有未读回复');
+        await row.click();
         const reply = page.getByRole('article', { name: '选中的完成回复', exact: true });
         await expect(reply).toContainText('Reply page 49');
+        await expect(reply).toBeInViewport();
+        await expect(row).toHaveAccessibleDescription('');
         await expect(notices).toHaveAccessibleName('通知中心');
+        await expect.poll(async () => (await (await f.query('workbench.unread')).json()).count).toBe(0);
         await page.getByRole('button', { name: '展开后续回复内容', exact: true }).click();
         await expect(reply).toContainText('Reply page 54');
+        await expect(row).toHaveAccessibleDescription('');
         await expect(notices).toHaveAccessibleName('通知中心');
     }
     finally {
@@ -264,11 +281,40 @@ test('a visible reply stays unread until the window regains focus', async ({ pag
         await f.close();
     }
 });
-test('a notification opens over the new-session controls on a short screen', async ({ page }) => {
+
+test('opening an older notification lands at the conversation tail without paging the compacted reply', async ({ page }) => {
+    const { openWorkbench } = await import('../fixtures/workbench-host.js');
+    const host = await sessionHost();
+    try {
+        const { session, turn } = await openWorkbench(host, 'long', '多轮会话');
+        await expect.poll(async () => (await (await host.query('workbench.unread')).json()).count).toBe(1);
+        const text = '补充说明\n\n'.repeat(30) + '最新进展';
+        expect((await host.command('sessions.sendText', { sessionId: session.id, text })).status).toBe(200);
+        await compactReply(page, session.id, turn.id);
+        await page.goto(host.host.accessUrl);
+        await page.getByRole('button', { name: '通知中心 · 2', exact: true }).click();
+        const notices = page.getByRole('button', { name: '打开未读回复：多轮会话', exact: true });
+        await expect(notices).toHaveCount(2);
+        await notices.last().click();
+
+        const transcript = page.getByRole('region', { name: '会话记录', exact: true });
+        await expect(completedTurn(page, 2).getByText('最新进展?', { exact: true })).toBeInViewport();
+        await expect.poll(() => transcript.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(2);
+        await expect(transcript.getByRole('button', { name: '展开后续回复内容' })).toHaveCount(0);
+        await expect(transcript.getByRole('article', { name: '选中的完成回复' })).toHaveCount(0);
+        expect(new URLSearchParams(new URL(page.url()).hash.slice(1)).has('reply')).toBe(false);
+    } finally {
+        await page.goto('about:blank').catch(() => {});
+        await host.close();
+    }
+});
+
+test('a notification opens the conversation at the end of a long reply on a short screen', async ({ page }) => {
     const { openWorkbench } = await import('../fixtures/workbench-host.js');
     const f = await sessionHost();
     try {
         const { session, turn } = await openWorkbench(f, 'long', 'Long reply');
+        await compactReply(page, session.id, turn.id);
         await page.setViewportSize({ width: 390, height: 400 });
         await page.goto(f.host.accessUrl);
         await expect(page.getByRole('region', { name: '新建会话', exact: true })).toBeVisible();
@@ -279,12 +325,26 @@ test('a notification opens over the new-session controls on a short screen', asy
         const center = page.getByRole('dialog', { name: '通知中心', exact: true });
         await center.getByRole('button', { name: '打开未读回复：Long reply', exact: true }).click({ timeout: 5000 });
         await expect(center).toBeHidden();
-        const transcript = page.getByRole('region', { name: '会话消息', exact: true });
-        await expect(transcript.locator(`[data-turn-id="${turn.id}"]`)).toContainText('Reply page 54');
-        await expect(page.getByRole('article', { name: '选中的完成回复', exact: true })).toHaveCount(0);
+        const transcript = page.getByRole('region', { name: '会话记录', exact: true });
+        const reply = transcript.locator(`[data-turn-id="${turn.id}"]`).getByLabel('Agent 回复', { exact: true });
+        await expect(reply).toContainText('Reply page 0');
+        await expect(reply).toContainText('Reply page 54');
+        await expect(reply).toBeInViewport();
+        await expect.poll(() => transcript.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(2);
+        await expect(transcript.getByRole('button', { name: '展开后续回复内容' })).toHaveCount(0);
         expect(Object.fromEntries(new URLSearchParams(new URL(page.url()).hash.slice(1)))).toEqual({
             workspace: session.workspaceId, session: session.id,
         });
+        await expect(notices).toHaveAccessibleName('通知中心');
+
+        // The Session is already selected and its tracker has acknowledged this reply once.
+        await transcript.evaluate(node => { node.scrollTop = 0; });
+        await expect(page.getByRole('button', { name: '回到底部', exact: true })).toBeVisible();
+        expect((await f.command('workbench.markUnread', { sessionId: session.id })).status).toBe(200);
+        await expect(notices).toHaveAccessibleName('通知中心 · 1');
+        await notices.click();
+        await center.getByRole('button', { name: '打开未读回复：Long reply', exact: true }).click();
+        await expect.poll(() => transcript.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(2);
         await expect(notices).toHaveAccessibleName('通知中心');
     }
     finally { await page.goto('about:blank').catch(() => { }); await f.close(); }

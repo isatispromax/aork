@@ -51,7 +51,8 @@ test('an archived session stays readable and can be restored from the settings',
     await row.click();
     await (await openMenu(page)).getByRole('button', { name: '归档会话', exact: true }).click();
     await expect(row).toHaveCount(0);
-    await expect(page.getByText('此会话已归档', { exact: true })).toBeVisible();
+    // The row's menu is still open and offers its own 恢复会话: the notice is the one inside the detail.
+    await expect(page.getByRole('region', { name: '会话详情', exact: true }).getByRole('button', { name: '恢复会话', exact: true })).toBeVisible();
     await expect(page.getByRole('region', { name: '会话输入', exact: true })).toHaveCount(0);
     // The Workspace browser no longer lists archived Sessions: 设置 → 会话 does.
     const layer = await openSettings(page, '会话');
@@ -76,12 +77,46 @@ test('marking a session unread reopens its latest saved reply', async ({ page })
     expect((await f.command('workbench.markRead', { sessionId: session.id, activityIds: [turn.id] })).status).toBe(200);
 
     await page.goto(f.host.accessUrl);
-    await page.getByRole('treeitem', { name: 'Unread thread', exact: true }).click({ button: 'right' });
+    const row = page.getByRole('treeitem', { name: 'Unread thread', exact: true });
+    const bell = page.getByRole('button', { name: /^通知中心/ });
+    await row.click({ button: 'right' });
     await page.getByRole('menu', { name: '会话操作' }).getByRole('menuitem', { name: '标记为未读' }).click();
-    await expect(page.getByRole('button', { name: '通知中心 · 1', exact: true })).toBeVisible();
-    await page.getByRole('treeitem', { name: 'Unread thread', exact: true }).click();
+    await expect(bell).toHaveAccessibleName('通知中心 · 1');
+    await expect(row).toHaveAccessibleDescription('有未读回复');
+    await row.click();
     await expect(page.getByText('Completed ordinary question: Set aside?', { exact: true })).toBeVisible();
     await expect.poll(async () => (await (await f.query('workbench.unread')).json()).count).toBe(0);
+    await expect(row).not.toHaveAccessibleDescription('有未读回复');
+    await expect(bell).toHaveAccessibleName('通知中心');
+
+    const selected = page.url();
+    expect(new URLSearchParams(new URL(selected).hash.slice(1)).get('reply')).toBe(turn.id);
+    // On a narrow screen, reopening the same reply must also dismiss the covering drawer.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('button', { name: '切换导航', exact: true }).click();
+    await row.click({ button: 'right' });
+    await page.getByRole('menu', { name: '会话操作' }).getByRole('menuitem', { name: '标记为未读' }).click();
+    await expect(row).toHaveAccessibleDescription('有未读回复');
+    await row.press('Enter');
+    await expect(page.getByRole('dialog', { name: '工作台侧栏' })).toBeHidden();
+    await expect.poll(async () => (await (await f.query('workbench.unread')).json()).count).toBe(0);
+    await expect(page).toHaveURL(selected);
+
+    // The bell clears the row's reply anchor even when the Session is already open.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await row.click({ button: 'right' });
+    await page.getByRole('menu', { name: '会话操作' }).getByRole('menuitem', { name: '标记为未读' }).click();
+    await expect(bell).toHaveAccessibleName('通知中心 · 1');
+    await bell.click();
+    await page.getByRole('button', { name: '打开未读回复：Unread thread', exact: true }).click();
+    await expect(page).not.toHaveURL(/reply=/);
+    await expect(bell).toHaveAccessibleName('通知中心');
+    await expect(row).toHaveAccessibleDescription('');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await page.getByRole('button', { name: '切换导航', exact: true }).click();
+    await expect(row).toHaveAccessibleDescription('');
   } finally {
     await page.goto('about:blank').catch(() => {});
     await f.close();

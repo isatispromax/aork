@@ -6,13 +6,13 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import type { ReactNode } from 'react';
 import type { ViewProps } from '@aork/sdk/client';
 import { readWorkbenchSelection, withWorkbenchSelection } from '@aork/contracts/workspace';
-import { SESSION_COMPOSER, SESSION_CREATE, SESSION_MESSAGES, SESSION_TOOLS, isSessionWorking, isTurnRunning, replyPageSchema } from '@aork/contracts/session';
+import { SESSION_COMPOSER, SESSION_CREATE, SESSION_MESSAGES, SESSION_TOOLS, isTurnRunning, replyPageSchema } from '@aork/contracts/session';
 import type { SessionEntry, ReplyPage } from '@aork/contracts/session';
 import { INTERACTION_CARDS } from '@aork/contracts/interaction';
 import { INPUT_CARDS } from '@aork/contracts/structured-input';
 import { TOOL_SELECTION } from '@aork/contracts/tools';
-import { conversationDisplaySchema, defaultConversationDisplay, WORKBENCH_REOPEN_REPLY } from '@aork/contracts/workbench';
-import { ActivityIndicator } from '@aork/ui';
+import { conversationDisplaySchema, defaultConversationDisplay, WORKBENCH_REOPEN_REPLY, WORKBENCH_REOPEN_SESSION, type ReopenSessionRequest } from '@aork/contracts/workbench';
+import { AgentProcess } from './agent-process.js';
 import { ArrowDownIcon, Markdown } from './kit/index.js';
 import { PendingTurn, renderToolCopy, ToolReportContent, ToolReportStatus, TurnView } from './turn.js';
 import { WorkDisclosures } from './work-disclosure.js';
@@ -22,7 +22,7 @@ import { useTranscriptWindow } from './transcript-window.js';
 import { scrollToReply, useTranscriptFollow } from './transcript-follow.js';
 import { Linkage, HandoffModalHost } from './handoff.js';
 import { ReconciliationPanel } from './reconciliation.js';
-import { useFirstSendState } from './first-send.js';
+import { processLabel, useRunControl } from './run-control.js';
 import { retryFirstSend, takeBackFirstSend } from './first-send.js';
 import { runStatusText, sessionTitle, useSelection, useSessions, useTimeline } from './data.js';
 import { ForkReplyButton } from './fork-reply.js';
@@ -32,7 +32,7 @@ import { selectSession, useSessionManagement } from './session-management.js';
 import css from './conversation.module.css';
 
 /** The composer seat's live height, written onto the detail root as `--aork-composer-height`
- * before the first paint and on every seat resize: the queue panel, the task dock and takeover
+ * before the first paint and on every seat resize: the queue panel and takeover
  * cards all render above the input card and change the seat, so the seat element itself is what
  * gets observed — measuring only the card would drop those. The floating 回到底部 button reads
  * the variable to keep its 16px clearance above the stack. */
@@ -55,14 +55,15 @@ function useComposerHeight() {
   return watchSeat;
 }
 
-const stateLabels = { 'not-started': '尚未启动', starting: '正在启动', ready: '运行已就绪', stopping: '正在结束', stopped: '运行已结束', unknown: '运行状态未知' } as const;
 const readTrackerContract = 'aork.workbench.read-tracker@1';
+type ReadCheck = { activityId: string; attempt: number };
 
 /** The reading column: every Turn in order, the first message while it waits, and the Agent's live line. */
 export function Messages({ runtime, context }: ViewProps) {
   const { sessionId, replyId } = useSelection();
   const identity = runtime.bootstrap.access.identity ?? '';
-  const { timeline, error } = useTranscriptWindow(runtime, sessionId);
+  const messageContext = context as { mode?: unknown; revealReply?: (target: HTMLElement) => void; readCheck?: ReadCheck } | undefined;
+  const { timeline, error } = useTranscriptWindow(runtime, sessionId, replyId, messageContext?.readCheck?.attempt);
   const visibleTimelineId = timeline?.sessionId;
   const [openedTimelineId, setOpenedTimelineId] = useState<string>();
   const [replyNavigation, setReplyNavigation] = useState({ id: replyId, landed: false });
@@ -71,10 +72,10 @@ export function Messages({ runtime, context }: ViewProps) {
   const landReply = useCallback((id: string) => {
     setReplyNavigation(current => current.id === id && !current.landed ? { id, landed: true } : current);
   }, []);
-  const { overview, projection } = useSessions(runtime, sessionId);
+  const { overview, projection, error: queryError } = useSessions(runtime, sessionId);
   const entry = overview?.sessions.find(item => item.session.id === sessionId);
   const execution = projection?.sessions.find(item => item.session.id === sessionId)?.execution;
-  const pending = useFirstSendState(identity, sessionId ?? '');
+  const { pending, state, canStart, sessionOpen } = useRunControl(runtime, sessionId ?? '', entry, queryError);
   const { turns, completedReplies } = useMemo(() => ({
     turns: timeline ? buildTimeline(timeline, execution) : [],
     completedReplies: new Map(timeline?.completedReplies.map(reply => [reply.turnId, reply])),
@@ -85,7 +86,6 @@ export function Messages({ runtime, context }: ViewProps) {
   const usesBuiltinReadTracker = runtime.bootstrap.ui.providers[readTrackerContract] === 'workbench:read-tracker';
   const canRevealFinalBlock = usesBuiltinReadTracker && replyId && completedReplies.has(replyId) &&
     selectedTurn?.blocks.some(block => block.kind === 'assistant' && block.text.trim());
-  const messageContext = context as { mode?: unknown; revealReply?: (target: HTMLElement) => void } | undefined;
   const revealReply = typeof messageContext?.revealReply === 'function' ? messageContext.revealReply : scrollToReply;
   // The transcript can initially be at the tail while a linked reply is still loading.
   const canTrackTimeline = !replyId || replyNavigation.landed;
@@ -116,12 +116,16 @@ export function Messages({ runtime, context }: ViewProps) {
           </ReplyAnchor>;
         }
         if (!usesBuiltinReadTracker && (!final || !reply || !canTrackTimeline)) return content;
-        return runtime.renderView(readTrackerContract, {
+        const tracked = runtime.renderView(readTrackerContract, {
           sessionId: turn.turn.sessionId,
           activityId: reply?.activityId ?? turn.turn.id,
           content,
           ...(usesBuiltinReadTracker ? { enabled: final && reply !== undefined && canTrackTimeline } : {}),
         });
+        // A manually unread reply may already have a completed tracker in this view.
+        const check = messageContext?.readCheck;
+        return final && check && check.activityId === reply?.activityId
+          ? <Fragment key={check.attempt}>{tracked}</Fragment> : tracked;
       };
       return <TurnView key={turn.turn.id} runtime={runtime} turn={turn} mode={mode} trackFinalReply={trackFinalReply}
         recoveryProfile={turn === turns.at(-1) && !turn.turn.inherited && entry?.session.status === 'open'
@@ -135,7 +139,10 @@ export function Messages({ runtime, context }: ViewProps) {
       actions={pending.error ? <>
         {execution?.state === 'unknown'
           ? <button type="button" onClick={() => dispatchEvent(new CustomEvent('aork:session-details', { detail: { sessionId } }))}>核对运行</button>
-          : <button type="button" onClick={() => retryFirstSend(identity, sessionId!)}>重试启动</button>}
+          : <button type="button" disabled={state === 'ready' ? !sessionOpen : !canStart}
+            onClick={() => retryFirstSend(identity, sessionId!, state === 'stopped')}>
+            {first.paused && execution?.state === 'ready' ? '发送这条消息' : '重试启动'}
+          </button>}
         <button type="button" onClick={() => takeBackFirstSend(identity, sessionId!)}>编辑消息</button>
       </> : undefined} />}
   </section>;
@@ -224,19 +231,33 @@ export function Detail(props: ViewProps) {
 }
 
 function SessionDetail({ runtime, context, chosen }: ViewProps & { chosen: ReturnType<typeof readWorkbenchSelection> }) {
-  const [revision, setRevision] = useState(0); const { overview, error, projectionError, environmentError } = useSessions(runtime, revision);
-  const [busy, setBusy] = useState(false);
+  const { overview, error, projectionError, environmentError } = useSessions(runtime, chosen.sessionId);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [runError, setRunError] = useState('');
   const management = useSessionManagement(runtime);
   const follow = useTranscriptFollow();
+  const [readCheck, setReadCheck] = useState<ReadCheck>();
   const watchSeat = useComposerHeight();
   const { sessionId } = chosen;
+  const { jump } = follow;
+  const showsTranscript = context !== 'header' && context !== 'menu';
   useEffect(() => {
+    if (!showsTranscript) return;
+    const reopen = (event: Event) => {
+      const request = (event as CustomEvent<ReopenSessionRequest>).detail;
+      if (request?.sessionId !== sessionId) return;
+      const { activityId } = request;
+      jump();
+      if (activityId) setReadCheck(previous => ({ activityId, attempt: (previous?.attempt ?? 0) + 1 }));
+    };
+    addEventListener(WORKBENCH_REOPEN_SESSION, reopen);
+    return () => removeEventListener(WORKBENCH_REOPEN_SESSION, reopen);
+  }, [sessionId, jump, showsTranscript]);
+  useEffect(() => {
+    if (!showsTranscript) return;
     const open = (event: Event) => { if ((event as CustomEvent<{ sessionId?: string }>).detail?.sessionId === sessionId) setDetailsOpen(true); };
     addEventListener('aork:session-details', open); return () => removeEventListener('aork:session-details', open);
-  }, [sessionId]);
+  }, [sessionId, showsTranscript]);
   const entry = overview?.sessions.find(item => item.session.id === sessionId); const session = entry?.session;
   if (context === 'menu' && (!overview || !session || !entry)) return null;
   if (context === 'header' && (!overview || !session || !entry)) return <span>会话</span>;
@@ -245,37 +266,26 @@ function SessionDetail({ runtime, context, chosen }: ViewProps & { chosen: Retur
   if (!session || !entry) return <div className={css.detail}><h2>会话不可用</h2><p>此身份无法访问所选会话，或会话不存在。</p></div>;
   if (context === 'header' && (session.workspaceId !== chosen.workspaceId)) return <span>会话环境待确认</span>;
   if (session.workspaceId !== chosen.workspaceId) return <div className={css.detail}><h2>会话与所选环境不匹配</h2><button onClick={() => { location.hash = withWorkbenchSelection(location.hash, { workspaceId: session.workspaceId }); }}>打开会话所属工作区</button></div>;
-  async function changeRun(action: 'start' | 'end') {
-    if (!session || !entry || busy) return;
-    setBusy(true); setRunError('');
-    try { await runtime.command(action === 'start' ? 'sessions.startRun' : 'sessions.endRun', action === 'start' ? { sessionId: session.id } : { runId: entry.execution.state === 'not-started' ? '' : entry.execution.runId }, crypto.randomUUID(), { version: 1 }); setRevision(value => value + 1); }
-    catch (failure) { setRunError(failure instanceof Error ? failure.message : '运行操作失败'); }
-    finally { setBusy(false); }
-  }
   const state = entry.execution.state;
   const archived = session.status === 'archived';
-  const working = isSessionWorking(entry);
+  const processControls = <AgentProcess runtime={runtime} entry={entry} queryError={error} stale={Boolean(projectionError)} menu={context === 'menu'} />;
   const header = <div className={css.header} data-session-header>
     <span className={css.crumb} title={session.workspace.name}>{session.workspace.name}</span>
     <span aria-hidden="true">/</span>
     <h2 title={sessionTitle(session)}>{sessionTitle(session)}</h2>
-    <span data-run-state={archived ? 'archived' : state} data-run-activity={working || undefined}>
-      {working && <ActivityIndicator size={12} />}{archived ? '已归档' : stateLabels[state]}
-    </span>
     <SessionAgent runtime={runtime} session={session}
       sessionOpen={session.status === 'open' && entry.environment.status === 'open' && entry.environment.directory.status === 'available' && !error} />
+    {processControls}
   </div>;
   if (context === 'header') return header;
   if (context === 'menu') return <>
-    {!archived && state === 'not-started' && <button disabled={busy} onClick={() => void changeRun('start')}>启动运行</button>}
-    {!archived && ['starting', 'ready'].includes(state) && <button disabled={busy} onClick={() => void changeRun('end')}>结束运行</button>}
+    {processControls}
     {!archived && <button onClick={() => setHandoffOpen(true)}>交接到新会话…</button>}
     {management.items(entry).map(item => <button key={item.id} type="button" disabled={item.disabled} title={item.title}
       onClick={item.run}>{item.label}</button>)}
     {/* The menu items belong to their own actions instance: it asks the mounted detail over the
       same aork:session-details channel the 核对运行 control uses, since its own state renders nowhere. */}
     <button onClick={() => dispatchEvent(new CustomEvent('aork:session-details', { detail: { sessionId: session.id } }))}>会话与运行详情…</button>
-    {runError && <p role="alert">{runError}</p>}
     {management.feedback}
     {management.dialog}
     {handoffOpen && <HandoffModalHost runtime={runtime} sourceSessionId={session.id} close={() => setHandoffOpen(false)} busy={false} />}
@@ -297,7 +307,6 @@ function SessionDetail({ runtime, context, chosen }: ViewProps & { chosen: Retur
           {entry.environment.status !== 'open' && <p role="status" className={css.notice}>工作区不可用。</p>}
           {lostDirectory && <p role="status" className={css.notice}>目录不可用；历史仍保留，启动前须重新验证工作区。</p>}
           {archived && <div className={`${css.notice} ${css.sessionNotice}`}>
-            <span>此会话已归档</span>
             <button type="button" disabled={management.busy} onClick={() => void management.restore(session)}>恢复会话</button>
             <button type="button" disabled={management.busy} onClick={() => management.requestDelete(session)}>删除会话…</button>
             {management.feedback}
@@ -314,7 +323,7 @@ function SessionDetail({ runtime, context, chosen }: ViewProps & { chosen: Retur
           </div>}
           {(session.linkedFrom || entry.linkedTo.length > 0) && <Linkage runtime={runtime} session={session} ready={state === 'ready'} workspaceOpen={entry.environment.status === 'open'} linkedTo={entry.linkedTo} />}
         </div>
-        {runtime.renderView(SESSION_MESSAGES, inlineTools ? { mode, revealReply: follow.revealReply } : undefined)}
+        {runtime.renderView(SESSION_MESSAGES, inlineTools ? { mode, revealReply: follow.revealReply, readCheck } : undefined)}
         {!inlineTools && runtime.renderView(SESSION_TOOLS, runtime.bootstrap.ui.providers[SESSION_TOOLS] === 'sessions:tools' ? { mode } : undefined)}
         <div className={css.notices}>
           {/* An uncertain Run blocks the Workspace: its check is the one thing to do here. */}
@@ -348,6 +357,8 @@ function DetailsDialog({ runtime, entry, close }: { runtime: ViewProps['runtime'
     <section aria-label="下次运行的工具">{runtime.renderView(TOOL_SELECTION)}</section>
     {execution.state !== 'not-started' && <section aria-label="运行信息">
       <dl>
+        <dt>Agent 进程</dt><dd>{processLabel(entry)}</dd>
+        {execution.processIdentity && <><dt>{execution.state === 'ready' ? '进程 PID' : '记录的 PID'}</dt><dd>{execution.processIdentity.pid}</dd></>}
         <dt>运行身份</dt><dd>{execution.runId}</dd>
         <dt>连接代次</dt><dd>{execution.generation}</dd>
         <dt>检测版本</dt><dd>{execution.detectedVersion}</dd>

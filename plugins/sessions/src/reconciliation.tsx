@@ -19,7 +19,7 @@ export function ReconciliationPanel({runtime,runId,state}:{runtime:UiRuntime;run
     catch(failure){setError(failure instanceof Error?failure.message:'核对回执暂不可用，可使用原命令重试。');}finally{setBusy(false);}
   }
   if(state!=='unknown'&&!diagnostic&&!readError)return null;
-  return <section className={styles.reconciliation} aria-label="中断核对">
+  return <section id={`reconciliation-${runId}`} tabIndex={-1} className={styles.reconciliation} aria-label="中断核对">
     <h3>中断核对</h3>
     {diagnostic?.status==='verified-stopped'?<p role="status">已核实受管写入停止；队列仍保持暂停。</p>:state==='stopped'?<p>运行已结束；核对详情暂不可用。</p>:<>
       <p>工作区保持保护；已保存的内容仍可查看。</p>

@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import * as workspaceContracts from '@aork/contracts/workspace';
 import { createWorkspaceSchema, readWorkbenchSelection, withWorkbenchSelection, workspaceOverviewSchema, workspaceSchema } from '@aork/contracts/workspace';
 import { artifactChangedSchema, artifactSchema, registerArtifactSchema, withArtifactSelection } from '@aork/contracts/artifact';
@@ -7,7 +7,7 @@ import { runtimeTurnFactSchema } from '@aork/contracts/runtime';
 import { TOOL_SELECTION, toolRefSchema } from '@aork/contracts/tools';
 import type { ToolRef, ToolSelectionDraftContext } from '@aork/contracts/tools';
 import { structuredInputSchema } from '@aork/contracts/structured-input';
-import { defaultPreferences, defaultSettingsNav, preferencesSchema, readPreferences, replySummarySchema, settingsNavSchema, WORKBENCH_CONVERSATION_BAND, WORKBENCH_INSPECTOR, WORKBENCH_INSPECTOR_TABS, WORKBENCH_RAIL_SECTIONS, WORKBENCH_SIDEBAR } from '@aork/contracts/workbench';
+import { defaultPreferences, defaultSettingsNav, openSessionAtEnd, openWorkbenchItem, preferencesSchema, readPreferences, replySummarySchema, settingsNavSchema, WORKBENCH_CONVERSATION_BAND, WORKBENCH_INSPECTOR, WORKBENCH_INSPECTOR_TABS, WORKBENCH_RAIL_SECTIONS, WORKBENCH_REOPEN_REPLY, WORKBENCH_REOPEN_SESSION, WORKBENCH_SIDEBAR } from '@aork/contracts/workbench';
 import { UI_CONTRACTS, UI_EXTENSION_TARGETS } from '@aork/sdk/client';
 import { pluginManifestSchema } from '@aork/sdk';
 
@@ -26,6 +26,52 @@ test('workspace contract exports no project symbols', () => {
 test('workbench selection reads workspace-scoped URL state without project keys', () => {
   const selection = readWorkbenchSelection('#workspace=ws-1&session=s-1&reply=r-1&createSession=1&artifact=a-1&artifactVersion=v-1');
   expect(selection).toEqual({ workspaceId: 'ws-1', sessionId: 's-1', replyId: 'r-1', creatingSession: true, settings: null });
+});
+
+test('notification navigation clears reply anchors and returns an already open Session to the end', () => {
+  const target = { workspaceId: uuid(), sessionId: uuid(), activityId: uuid() };
+  const address = { hash: '#page=unread&custom=keep&reply=old&createSession=1' };
+  const dispatch = vi.fn();
+  vi.stubGlobal('location', address);
+  vi.stubGlobal('dispatchEvent', dispatch);
+  try {
+    openSessionAtEnd(target);
+    const selection = { workspace: target.workspaceId, session: target.sessionId, custom: 'keep' };
+    expect(Object.fromEntries(new URLSearchParams(address.hash))).toEqual(selection);
+    expect(dispatch).not.toHaveBeenCalled();
+    address.hash += '&reply=old';
+    openSessionAtEnd(target);
+    expect(Object.fromEntries(new URLSearchParams(address.hash))).toEqual(selection);
+    openSessionAtEnd(target);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: WORKBENCH_REOPEN_SESSION, detail: { sessionId: target.sessionId, activityId: target.activityId },
+    }));
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('opening an unread reply selects its exact address and reopens it on a second click', () => {
+  const target = { workspaceId: uuid(), sessionId: uuid() };
+  const activityId = uuid();
+  const address = { hash: '#page=unread&custom=keep' };
+  const dispatch = vi.fn();
+  vi.stubGlobal('location', address);
+  vi.stubGlobal('dispatchEvent', dispatch);
+  try {
+    openWorkbenchItem(target, 'reply', activityId);
+    expect(Object.fromEntries(new URLSearchParams(address.hash))).toEqual({
+      workspace: target.workspaceId, session: target.sessionId, reply: activityId, custom: 'keep',
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+    openWorkbenchItem(target, 'reply', activityId);
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: WORKBENCH_REOPEN_REPLY, detail: activityId }));
+    openWorkbenchItem(target, 'reply', uuid());
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 test('settings section travels the selection contract as a key, not a label', () => {

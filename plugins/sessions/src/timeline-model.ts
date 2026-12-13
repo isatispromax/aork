@@ -1,5 +1,5 @@
 import { isTurnRunning } from '@aork/contracts/session';
-import type { PlanEntry, SessionEntry, SessionTimeline, ToolDisplay, Turn, WorkflowDetail } from '@aork/contracts/session';
+import type { BackgroundTasks, PlanEntry, SessionEntry, SessionTimeline, ToolDisplay, Turn, WorkflowDetail } from '@aork/contracts/session';
 
 /** The conversation as it reads: every Turn is the reader's message, then what the Agent did and
  * said in the order it happened — process (reasoning, tools, plans, subagents, questions) grouped
@@ -26,6 +26,17 @@ export interface TurnNode {
 
 type TimelineMessage = SessionTimeline['messages'][number];
 type Entry = { order: number; sort: number; value: { kind: 'message'; role: 'agent' | 'thought'; sequence: number; text: string; messageId?: string } | { kind: 'tool'; tool: ToolDisplay } };
+
+/** Only use visible reasoning or the public output of a think tool. A blank marker
+ * has no preview. Appending another chunk to the same line keeps its animation key. */
+export function streamingThoughtLine(item: ProcessItem | undefined) {
+  if (!item?.running) return;
+  const text = item.kind === 'thought' ? item.text : item.kind === 'tool' && item.tool.kind === 'think' ? item.tool.text : undefined;
+  const end = text?.trimEnd();
+  if (!end) return;
+  const start = Math.max(end.lastIndexOf('\n'), end.lastIndexOf('\r')) + 1;
+  return { key: `${item.key}:${start}`, text: end.slice(start).trimStart() };
+}
 
 function indexByTurn<T extends { turnId: string }>(records: readonly T[]): Map<string, T[]> {
   const index = new Map<string, T[]>();
@@ -116,14 +127,13 @@ export function legacyLaunch(text: string | undefined): WorkflowDetail | undefin
 
 /** A launch and its async report can carry different tool IDs. Only coalesce known runs
  * in the same Turn. Keep the original order, and prefer the report with the actual graph. */
-export function distinctWorkflowRuns<T extends ToolDisplay | { tool: ToolDisplay }>(rows: readonly T[]): T[] {
+export function distinctWorkflowRuns(tools: readonly ToolDisplay[]): ToolDisplay[] {
   type Match = { index: number; runId?: string | undefined; rank: number };
   const seen = new Map<string, Match>();
-  const result: T[] = [];
-  for (const row of rows) {
-    const tool: ToolDisplay = 'tool' in row ? row.tool : row;
+  const result: ToolDisplay[] = [];
+  for (const tool of tools) {
     if (!isWorkflowReport(tool)) {
-      result.push(row);
+      result.push(tool);
       continue;
     }
     const detail = tool.detail?.kind === 'workflow' ? tool.detail : undefined;
@@ -141,17 +151,38 @@ export function distinctWorkflowRuns<T extends ToolDisplay | { tool: ToolDisplay
       match = prior;
       match.runId ||= runId;
       if (rank > match.rank) {
-        result[match.index] = row;
+        result[match.index] = tool;
         match.rank = rank;
       }
     } else {
       match = { index: result.length, runId, rank };
-      result.push(row);
+      result.push(tool);
     }
     if (runKey) seen.set(runKey, match);
     if (taskKey) seen.set(taskKey, match);
   }
   return result;
+}
+
+type TaskTurn = BackgroundTasks['tasks'][number]['turn'];
+export interface TaskReports {
+  turns: ReadonlyMap<string, TaskTurn>;
+  tools: readonly ToolDisplay[];
+}
+
+/** Supplement the bounded timeline with older calls. An overlapping snapshot may
+ * still say "running" after the timeline has already received the result. */
+export function taskReports(timeline: SessionTimeline | undefined, extra?: BackgroundTasks): TaskReports {
+  const turns = new Map<string, TaskTurn>(timeline?.turns.map(turn => [turn.id, turn]));
+  const tools = timeline?.tools ?? [];
+  if (!timeline?.truncated || !extra?.tasks.length || extra.sessionId !== timeline.sessionId) return { turns, tools };
+  const visible = new Set(tools.map(tool => `${tool.turnId}:${tool.toolCallId}`));
+  const older: ToolDisplay[] = [];
+  for (const { turn, tool } of extra.tasks) {
+    if (!turns.has(turn.id)) turns.set(turn.id, turn);
+    if (!visible.has(`${tool.turnId}:${tool.toolCallId}`)) older.push(tool);
+  }
+  return { turns, tools: [...older.reverse(), ...tools] };
 }
 
 export function workflowConnectionLost(turn: Pick<Turn, 'inherited' | 'runId' | 'generation'> | undefined, execution: SessionEntry['execution'] | undefined): boolean {

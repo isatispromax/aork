@@ -37,13 +37,15 @@ export function Popover({ open, onOpenChange, anchor, side = 'top', align = 'sta
   }, [open]);
   useEffect(() => {
     if (!open) return;
-    placed();
     const update = () => placed();
+    // Live lists can grow or fold without a scroll or a window resize.
+    const observer = new ResizeObserver(update);
+    if (panel.current) observer.observe(panel.current);
     window.addEventListener('resize', update); window.addEventListener('scroll', update, true);
     const outside = (event: PointerEvent) => { const target = event.target; if (target instanceof Node && !panel.current?.contains(target) && !anchor.current?.contains(target)) onOpenChange(false); };
     document.addEventListener('pointerdown', outside, true);
-    return () => { window.removeEventListener('resize', update); window.removeEventListener('scroll', update, true); document.removeEventListener('pointerdown', outside, true); };
-  }, [open, anchor, onOpenChange]);
+    return () => { observer.disconnect(); window.removeEventListener('resize', update); window.removeEventListener('scroll', update, true); document.removeEventListener('pointerdown', outside, true); };
+  }, [open, anchor, onOpenChange, side, align]);
   useEffect(() => { if (open) panel.current?.querySelector<HTMLElement>('input, button, select, textarea, [tabindex="0"]')?.focus({ preventScroll: true }); }, [open]);
   if (!open) return null;
   return createPortal(<div ref={panel} role="dialog" aria-label={label} className={`${css.panel}${className ? ` ${className}` : ''}`} style={position ?? { position: 'fixed', visibility: 'hidden', top: 0, left: 0 }}

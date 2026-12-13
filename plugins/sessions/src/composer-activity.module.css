@@ -1,0 +1,89 @@
+.bar {
+  container-type: inline-size;
+  display: flex;
+  padding-bottom: 4px;
+}
+
+.trigger,
+.group > summary,
+button.row {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.bar .trigger {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  margin-inline-start: 6px;
+  padding: 0 6px;
+  border-radius: 8px;
+  /* The sticky composer's top edge fades over the scrolling transcript. */
+  background: var(--aork-background);
+  color: var(--aork-text-secondary);
+  font: 500 13px/20px var(--aork-font);
+  font-variant-numeric: tabular-nums;
+}
+
+.trigger[aria-expanded='true'],
+.trigger:hover { background: color-mix(in srgb, var(--aork-text) 6%, var(--aork-background)); }
+
+.group > summary:hover,
+button.row:hover { background: var(--aork-hover); }
+
+.trigger:focus-visible { outline: 2px solid var(--aork-accent); outline-offset: 1px; }
+.typed, .typed > span, .compact { display: flex; align-items: center; gap: 2px; }
+.typed { gap: 4px; }
+.compact { display: none; }
+
+@container (max-width: 480px) {
+  .typed { display: none; }
+  .compact { display: flex; }
+}
+
+@media (pointer: coarse) {
+  .bar .trigger { min-height: 36px; padding-inline: 10px; }
+}
+
+.panel[role='dialog'] {
+  width: min(340px, calc(100vw - 16px));
+  max-height: min(360px, 50dvh);
+  padding: 6px;
+  gap: 4px;
+  overscroll-behavior: contain;
+}
+
+.group { flex: none; min-width: 0; }
+
+.group > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  border-radius: var(--aork-radius-sm);
+  color: var(--aork-text-secondary);
+  font-size: 12px;
+}
+
+.group > summary::-webkit-details-marker { display: none; }
+.group:not([open]) > summary svg { rotate: -90deg; }
+.group ul { padding: 0; margin: 0; list-style: none; }
+
+.row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 8px;
+  border-radius: var(--aork-radius-sm);
+  color: var(--aork-text);
+  text-align: start;
+  font: 13px/18px var(--aork-font);
+}
+
+.row > svg { flex: none; color: var(--aork-text-tertiary); }
+.name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+.workflowIcon { display: grid; flex: none; width: 24px; place-items: center; }

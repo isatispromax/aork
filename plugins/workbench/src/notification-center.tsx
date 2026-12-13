@@ -2,17 +2,12 @@ import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { UiRuntime } from '@aork/sdk/client';
 import { pendingIndexSchema, type PendingIndex } from '@aork/contracts/interaction';
-import { backgroundTaskIndexSchema, SESSION_BACKGROUND_TASK_INDEX, sessionReferencesSchema, type BackgroundTaskIndex } from '@aork/contracts/session';
-import { unreadPageSchema } from '@aork/contracts/workbench';
-import { withWorkbenchSelection } from '@aork/contracts/workspace';
+import { sessionReferencesSchema } from '@aork/contracts/session';
+import { openSessionAtEnd, unreadPageSchema } from '@aork/contracts/workbench';
 import { useSaved } from './saved-snapshot.js';
 import styles from './notification-center.module.css';
 
 const newestReplies = { order: 'newest' };
-const backgroundEvents = ['sessions.toolChanged', 'sessions.turnChanged', 'sessions.runChanged', 'sessions.sessionChanged', 'sessions.archived', 'sessions.deleted'];
-const backgroundStatus: Record<BackgroundTaskIndex['items'][number]['status'], string> = {
-    pending: '等待中', running: '运行中', paused: '已暂停', completed: '已完成', failed: '失败', cancelled: '已取消', unknown: '状态未知',
-};
 
 export function useUnreadReplies(runtime: UiRuntime, after = '') {
     return useSaved(runtime, 'workbench.unread', unreadPageSchema.parse, after ? { ...newestReplies, after } : newestReplies);
@@ -60,9 +55,9 @@ function Bell({ size = 17 }: { size?: number }) {
     </svg>;
 }
 
-type NoticePage = { count: number; items: readonly unknown[]; next?: string | undefined; truncated?: true | undefined };
+type NoticePage = { count: number; items: readonly unknown[]; next?: string | undefined };
 type NoticeSnapshot<Page> = ReturnType<typeof useSaved<Page>>;
-type SessionTarget = { workspaceId: string; sessionId: string };
+type SessionTarget = Parameters<typeof openSessionAtEnd>[0];
 
 function NoticeGroup<Page extends NoticePage>({ runtime, name, parse, parameters, first, title, action, renderItems }: {
     runtime: UiRuntime;
@@ -92,7 +87,6 @@ function NoticeGroup<Page extends NoticePage>({ runtime, name, parse, parameters
             {unavailable && <p className={styles.message} role="status">暂时无法刷新{title}。</p>}
             {!value && !unavailable && <p className={styles.message} role="status">正在加载…</p>}
             {value && value.items.length > 0 && <ul className={styles.list}>{renderItems(value, unavailable)}</ul>}
-            {value?.truncated && <p className={styles.message}>显示 {value.items.length} 项，优先显示未结束的任务。</p>}
             {after && value?.items.length === 0 && !unavailable && <p className={styles.message}>本页暂无通知。</p>}
             {(after || next) && <div className={styles.pager}>
                 {after && <button className={styles.action} type="button" onClick={() => changePage(cursors.slice(0, -1))}>上一页</button>}
@@ -120,20 +114,18 @@ function NoticePageSnapshot<Page>({ runtime, name, parse, parameters, render }: 
     return render(useSaved(runtime, name, parse, parameters));
 }
 
-function NoticeRow({ kind, title, caption, label, state, disabled, open }: {
-    kind: 'pending' | 'unread' | 'background';
+function NoticeRow({ kind, title, caption, label, disabled, open }: {
+    kind: 'pending' | 'unread';
     title: string;
     caption: string;
     label: string;
-    state?: BackgroundTaskIndex['items'][number]['status'];
     disabled?: boolean;
     open(): void;
 }) {
-    return <li><button className={styles.row} data-kind={kind} data-state={state} type="button" aria-label={label} disabled={disabled} onClick={open}>
+    return <li><button className={styles.row} data-kind={kind} type="button" aria-label={label} disabled={disabled} onClick={open}>
         <span className={styles.dot} aria-hidden="true" />
         <span className={styles.rowText}><strong title={title}>{title}</strong><span>{caption}</span></span>
         {kind === 'pending' && <span className={styles.statusTag}>等待确认</span>}
-        {state && <span className={styles.statusTag}>{backgroundStatus[state]}</span>}
         <svg className={styles.chevron} width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>
     </button></li>;
 }
@@ -144,13 +136,7 @@ export function NotificationCenter({ runtime }: { runtime: UiRuntime }) {
     const newest = unread.value?.items[0];
     const count = (pending.value?.count ?? 0) + (unread.value?.count ?? 0);
     const [open, setOpen] = useState(false);
-    const hasSessions = runtime.bootstrap.plugins.some(plugin => plugin.id === 'sessions');
-    const background = useSaved(runtime, SESSION_BACKGROUND_TASK_INDEX, backgroundTaskIndexSchema.parse, {}, {
-        enabled: open && hasSessions,
-        eventTypes: backgroundEvents,
-    });
-    const empty = pending.value?.count === 0 && unread.value?.count === 0 && !pending.error && !unread.error
-        && (!hasSessions || (background.value?.count === 0 && !background.error));
+    const empty = pending.value?.count === 0 && unread.value?.count === 0 && !pending.error && !unread.error;
     const anchor = useRef<HTMLDivElement>(null);
     const trigger = useRef<HTMLButtonElement>(null);
     const panel = useRef<HTMLDivElement>(null);
@@ -163,9 +149,9 @@ export function NotificationCenter({ runtime }: { runtime: UiRuntime }) {
         trigger.current?.focus({ preventScroll: true });
     }
 
-    function openSession({ workspaceId, sessionId }: SessionTarget) {
+    function openSession(target: SessionTarget) {
         dismiss();
-        location.hash = withWorkbenchSelection(location.hash, { workspaceId, sessionId, creatingSession: false });
+        openSessionAtEnd(target);
     }
 
     useLayoutEffect(() => {
@@ -226,16 +212,9 @@ export function NotificationCenter({ runtime }: { runtime: UiRuntime }) {
                                 unavailable={Boolean(unread.error)} restoreFocus={() => closeButton.current?.focus()} />}
                             renderItems={page => page.items.map(item => {
                                 const name = item.sessionName ?? '未命名会话';
-                                return <NoticeRow key={item.activityId} kind="unread" label={`打开未读回复：${name}`} title={name} caption="Agent 已完成回复" open={() => openSession(item)} />;
-                            })} />
-                        {hasSessions && <NoticeGroup runtime={runtime} name={SESSION_BACKGROUND_TASK_INDEX} parse={backgroundTaskIndexSchema.parse} first={background} title="后台任务"
-                            renderItems={(page, unavailable) => page.items.map(item => {
-                                const name = item.sessionName ?? '未命名会话';
-                                const kind = item.kind === 'workflow' ? '工作流' : '子代理';
-                                return <NoticeRow key={`${item.sessionId}:${item.turnId}:${item.toolCallId}`} kind="background" state={item.status} disabled={unavailable}
-                                    label={`打开后台任务：${item.title}，${name}，${backgroundStatus[item.status]}`} title={item.title} caption={`${name} · ${kind}`}
+                                return <NoticeRow key={item.activityId} kind="unread" label={`打开未读回复：${name}`} title={name} caption="Agent 已完成回复"
                                     open={() => openSession(item)} />;
-                            })} />}
+                            })} />
                     </>}
             </div>
         </div>}

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { readWorkbenchSelection, withWorkbenchSelection } from './workspace.js';
 /** Workbench projection watermarks are reply IDs, never global browser event cursors. */
 export const replySummarySchema = z.object({ activityId: z.uuid(), sessionId: z.uuid(), turnId: z.uuid(), workspaceId: z.uuid(), sessionName: z.string().max(120).optional() }).strict();
 export const unreadPageSchema = z.object({ count: z.number().int().nonnegative(), items: z.array(replySummarySchema), next: z.string().optional() }).strict();
@@ -9,6 +10,29 @@ export const markAllReadResultSchema = z.object({ count: z.number().int().nonneg
 export const markUnreadSchema = z.object({ sessionId: z.uuid() }).strict();
 /** An explicit reopen of the selected reply, with the activity ID as the event detail. */
 export const WORKBENCH_REOPEN_REPLY = 'aork:reopen-reply';
+/** A mounted Session needs an explicit jump to the end even when its address stays the same. */
+export const WORKBENCH_REOPEN_SESSION = 'aork:reopen-session';
+export interface ReopenSessionRequest { sessionId: string; activityId?: string }
+export function openSessionAtEnd({ workspaceId, sessionId, activityId }: ReopenSessionRequest & { workspaceId: string }) {
+    const previous = readWorkbenchSelection(location.hash);
+    location.hash = withWorkbenchSelection(location.hash, { workspaceId, sessionId, creatingSession: false });
+    if (previous.workspaceId === workspaceId && previous.sessionId === sessionId) {
+        dispatchEvent(new CustomEvent<ReopenSessionRequest>(WORKBENCH_REOPEN_SESSION, {
+            detail: { sessionId, ...(activityId && { activityId }) },
+        }));
+    }
+}
+/** Jump to a particular item from either the Session rows or a Workbench list.
+ * Selecting the same reply twice needs a fresh visibility check even without a hash change. */
+export function openWorkbenchItem({ workspaceId, sessionId }: { workspaceId: string; sessionId: string }, target: 'input' | 'interaction' | 'reply', id: string) {
+    const previous = readWorkbenchSelection(location.hash);
+    const values = new URLSearchParams(withWorkbenchSelection(location.hash, { workspaceId, sessionId, creatingSession: false }));
+    values.set(target, id);
+    location.hash = values.toString();
+    if (target === 'reply' && previous.replyId === id && previous.sessionId === sessionId && previous.workspaceId === workspaceId) {
+        dispatchEvent(new CustomEvent(WORKBENCH_REOPEN_REPLY, { detail: id }));
+    }
+}
 /** The three workbench regions are independently replaceable; each region also exposes
  * multi-plugin extension targets. Region containers and sections use only public
  * queries/commands; the right region is not owned by Files. Inspector tabs are panel

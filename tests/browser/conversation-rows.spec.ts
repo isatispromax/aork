@@ -6,42 +6,53 @@ import { sessionEnvironment, sessionHost } from '../fixtures/session-host.js';
 import { completedTurn, openProcessGroup, startRun } from '../fixtures/session-ui.js';
 import { openSettings } from '../fixtures/settings.js';
 
-// The Agent holds its thought and Read call long enough to inspect both running states.
+const firstLine = '先检查消息模型。';
+const afterRead = '准备核对接口定义。';
 const thought = '先把 contracts 里的 Turn、Run 与会话时间线模型读了一遍，又对照 runtime-acp 的 turns 与恢复路径确认了思考更新的落点：思考行要落在过程分组里，运行中带流光和只给读屏的提示，完成后折叠成一行摘要，展开才能看到完整正文，并且始终不会混进助手的回复里。这样的分层让读者先扫一眼过程，再决定要不要深入。';
 const preview = Array.from(thought).slice(0, 140).join('');
 const toolTitle = '读取 packages/contracts/src/agent.ts';
 const toolPath = 'packages/contracts/src/agent.ts';
 const toolOutput = 'export interface AgentProvider { id: string }';
 const reply = '类型选择的落点已经确定：放在新建会话的视角，下一步开始动工。';
-// A waiting Agent in two beats: the thought holds first, then
-// the in-progress Read call, so both rows can be caught while their Turn still runs.
-const agent = `import {createInterface} from 'node:readline';
+// Hold each streamed update until the test has inspected it, independent of rendering speed.
+const agent = (stepped = false) => `import {createInterface} from 'node:readline';
+import {existsSync} from 'node:fs';
+import {setTimeout as delay} from 'node:timers/promises';
 if(process.argv[2]==='--version'){console.log('1.2.3');process.exit(0);}
 const send=value=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...value})+'\\n');
-const SID='rows-native';const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const SID='rows-native';
+const waitFor=async name=>{while(${stepped}&&!existsSync(name))await delay(20);};
+const think=text=>send({method:'session/update',params:{sessionId:SID,update:{sessionUpdate:'agent_thought_chunk',content:{type:'text',text}}}});
 const thought=${JSON.stringify(thought)};const output=${JSON.stringify(toolOutput)};const replyText=${JSON.stringify(reply)};
 createInterface({input:process.stdin}).on('line',async line=>{const r=JSON.parse(line);
 if(r.method==='initialize')send({id:r.id,result:{protocolVersion:1,agentCapabilities:{},authMethods:[]}});
 else if(r.method==='session/new')send({id:r.id,result:{sessionId:SID}});
 else if(r.method==='session/prompt'){
-  send({method:'session/update',params:{sessionId:SID,update:{sessionUpdate:'agent_thought_chunk',content:{type:'text',text:thought}}}});
-  await sleep(3000);
+  think(${JSON.stringify(firstLine)});
+  await waitFor('extend-thought');
+  think('\\r\\n\\r\\n'+thought.slice(0, 20));
+  await waitFor('finish-line');
+  think(thought.slice(20)+'\\r\\n  \\n');
+  await waitFor('start-read');
   send({method:'session/update',params:{sessionId:SID,update:{sessionUpdate:'tool_call',toolCallId:'read-1',title:'读取 packages/contracts/src/agent.ts',name:'Read',kind:'read',status:'in_progress',rawInput:{file_path:'packages/contracts/src/agent.ts'}}}});
-  await sleep(2500);
+  await waitFor('finish-read');
   send({method:'session/update',params:{sessionId:SID,update:{sessionUpdate:'tool_call_update',toolCallId:'read-1',status:'completed',content:[{type:'content',content:{type:'text',text:output}}]}}});
+  think('检查完成。\\n'+${JSON.stringify(afterRead)});
+  await waitFor('send-reply');
   send({method:'session/update',params:{sessionId:SID,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:replyText}}}});
   send({id:r.id,result:{stopReason:'end_turn'}});
 }});`;
 
-test('standalone thinking and the compact Read summary expose their details on demand', async ({ page }) => {
+test('standalone and grouped thinking follow the latest streamed line while collapsed', async ({ page }) => {
   test.setTimeout(120000);
   const f = await sessionHost();
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(`console: ${message.text()}`); });
   try {
-    await writeFile(join(f.directory, 'controlled-agent.mjs'), agent);
+    await writeFile(join(f.directory, 'controlled-agent.mjs'), agent(true));
     const env = await sessionEnvironment(f);
+    const advance = (name: string) => writeFile(join(env.workspace.directory, name), '');
     const session = (await (await f.command('sessions.create', env.input)).json()).result;
     await page.goto(f.host.accessUrl);
     await page.evaluate(({ workspaceId, sessionId }) => { location.hash = new URLSearchParams({ workspace: workspaceId, session: sessionId }).toString(); }, { workspaceId: env.workspace.id, sessionId: session.id });
@@ -56,27 +67,47 @@ test('standalone thinking and the compact Read summary expose their details on d
     await expect(page.getByRole('button', { name: '发送消息', exact: true })).toBeEnabled();
     await input.press('Enter');
     const turn = page.locator('article[data-turn-id]');
-    const thoughtRow = turn.locator('[data-thought]');
+    const thoughtRow = turn.locator('[data-thought]').first();
     const thoughtButton = thoughtRow.getByRole('button', { name: '思考', exact: true });
     await expect(thoughtRow).toHaveAttribute('data-state', 'running');
     await expect(thoughtRow.getByRole('status')).toHaveText('思考中');
     await expect(thoughtButton).toHaveAttribute('aria-expanded', 'false');
-    await expect(thoughtRow.getByText(preview, { exact: true })).toHaveCount(0);
+    const line = thoughtButton.locator('[data-reasoning-streaming-line]');
+    await expect(line).toBeVisible();
+    await expect(line).toHaveText(firstLine);
+    await advance('extend-thought');
+    await expect(line).toHaveText(thought.slice(0, 20));
+    await advance('finish-line');
+    await expect(line).toHaveText(thought);
+    const atEnd = () => line.evaluate(el => el.clientWidth > 0 && el.scrollWidth > el.clientWidth &&
+      Math.abs(el.scrollWidth - el.clientWidth - el.scrollLeft) <= 1);
+    await expect.poll(atEnd).toBe(true);
+    const initialSize = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(atEnd).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.setViewportSize(initialSize);
     const thoughtIcon = thoughtButton.locator('[data-think-icon]');
     const isAnimating = (element: Element) => element.getAnimations({ subtree: true }).some(animation => animation.playState === 'running');
     await expect.poll(() => thoughtIcon.evaluate(isAnimating)).toBe(true);
     await thoughtButton.press('Enter');
     await expect(thoughtButton).toHaveAttribute('aria-expanded', 'true');
+    await expect(line).toHaveCount(0);
+    await expect(thoughtRow.getByText(firstLine, { exact: true })).toBeVisible();
+    await expect(thoughtRow.getByText(thought, { exact: true })).toBeVisible();
     await expect.poll(() => thoughtIcon.evaluate(isAnimating)).toBe(true);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await expect(thoughtIcon).toBeVisible();
     await expect.poll(() => thoughtIcon.evaluate(isAnimating)).toBe(false);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await thoughtButton.press('Enter');
+    await expect(line).toHaveText(thought);
+    await advance('start-read');
 
     const group = turn.locator('[data-chat-group]');
     const groupTitle = group.locator('> button');
     await expect(groupTitle).toContainText('正在读取');
+    await expect(line).toHaveCount(0);
     await expect(groupTitle).toContainText(toolTitle);
     await expect(groupTitle).toHaveAttribute('aria-expanded', 'false');
     await expect(groupTitle.locator('svg').first()).toBeVisible();
@@ -89,7 +120,17 @@ test('standalone thinking and the compact Read summary expose their details on d
     await expect(toolRow).toHaveAttribute('data-tool', 'Read');
     await expect(toolRow.getByText(toolTitle, { exact: true })).toBeVisible();
 
+    await groupTitle.click();
+    await advance('finish-read');
+    const groupLine = groupTitle.locator('[data-reasoning-streaming-line]');
+    await expect(groupLine).toBeVisible();
+    await expect(groupLine).toHaveText(afterRead);
+    await groupTitle.click();
+    await expect(groupLine).toHaveCount(0);
+    await expect(group.locator('[data-thought] [data-reasoning-streaming-line]')).toHaveText(afterRead);
+    await advance('send-reply');
     await expect(completedTurn(page, 1)).toBeVisible({ timeout: 30_000 });
+    await expect(turn.locator('[data-reasoning-streaming-line]')).toHaveCount(0);
     const work = turn.locator('button[data-turn-work]');
     await expect(work).toHaveAttribute('aria-expanded', 'true');
     await expect(groupTitle).toBeFocused();
@@ -405,7 +446,7 @@ test('long prompts expand and both message actions copy their full text on a com
   const page = await context.newPage();
   const f = await sessionHost();
   try {
-    await writeFile(join(f.directory, 'controlled-agent.mjs'), agent);
+    await writeFile(join(f.directory, 'controlled-agent.mjs'), agent());
     const env = await sessionEnvironment(f);
     const session = (await (await f.command('sessions.create', env.input)).json()).result;
     await page.goto(f.host.accessUrl);

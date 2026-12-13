@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import type { UiRuntime, ViewProps } from '@aork/sdk/client';
+import { openWorkbenchItem } from '@aork/contracts/workbench';
 import { readWorkbenchSelection } from '@aork/contracts/workspace';
 import { isSessionWorking } from '@aork/contracts/session';
 import type { SessionRowsContext, SessionsProjection } from '@aork/contracts/session';
@@ -116,7 +117,14 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
     ctx.onRevealed?.(id);
   }, [ctx.revealSessionId, ctx.onRevealed, limit, rows.length]);
   function select(entry: ProjectionEntry) {
-    selectSession(entry.session);
+    // Reveal the first unread answer, including replies outside the compact timeline.
+    // The tracker still requires the answer itself to be visible before acknowledging it.
+    const reply = data.unread?.items.find(item => item.sessionId === entry.session.id);
+    if (reply && rowStatus(entry, data.pending, data.unread) === 'unread') {
+      openWorkbenchItem(reply, 'reply', reply.activityId);
+    } else {
+      selectSession(entry.session);
+    }
   }
   function menuItems(): readonly MenuItem[] {
     const entry = menuFor.current;
