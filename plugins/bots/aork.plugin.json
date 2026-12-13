@@ -1,0 +1,74 @@
+{
+  "manifestVersion": 1,
+  "id": "bots",
+  "version": "0.1.0",
+  "sdkRange": "^0.1.0",
+  "server": "server.js",
+  "client": "client.js",
+  "assets": [
+    "client.css",
+    "third-party/orca/LICENSE",
+    "third-party/orca/NOTICE",
+    "mascots/A1.webp",
+    "mascots/B1.webp",
+    "mascots/D1.webp",
+    "mascots/E1.webp",
+    "mascots/F1.webp",
+    "mascots/G1.webp",
+    "mascots/H1.webp",
+    "mascots/H2.webp",
+    "mascots/I1.webp",
+    "mascots/J1.webp",
+    "mascots/K2.webp",
+    "mascots/L2.webp",
+    "mascots/M1.webp",
+    "mascots/N1.webp",
+    "mascots/O1.webp",
+    "mascots/P3.webp",
+    "mascots/Q1.webp",
+    "mascots/R3.webp",
+    "mascots/S2.webp",
+    "mascots/T1.webp"
+  ],
+  "requires": [
+    "aork.sessions@1"
+  ],
+  "provides": [],
+  "capabilities": [],
+  "ui": {
+    "providers": [],
+    "extensions": [
+      {
+        "id": "rail",
+        "target": "aork.workbench.rail-sections@1",
+        "order": 5
+      },
+      {
+        "id": "bar",
+        "target": "aork.workbench.conversation@1",
+        "order": 5
+      },
+      {
+        "id": "home",
+        "target": "aork.workbench.inspector-tabs@1",
+        "label": "Bot 主页",
+        "order": 55,
+        "triggerOnly": true,
+        "multiple": true,
+        "opensWith": "bot"
+      },
+      {
+        "id": "settings",
+        "target": "aork.settings.sections@1",
+        "label": "Bots",
+        "icon": "bots",
+        "order": 15
+      },
+      {
+        "id": "mention",
+        "target": "aork.sessions.draft-actions@1",
+        "order": 10
+      }
+    ]
+  }
+}

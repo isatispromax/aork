@@ -1,4 +1,6 @@
 import type { ClientPluginContext, ViewProps } from '@aork/sdk/client';
+import type { SessionReplyBodyContext } from '@aork/contracts/session';
+import { ConversationAgentReply } from './turn.js';
 import { Handoff } from './handoff.js';
 import { SessionRows } from './session-rows.js';
 import { Create } from './hero.js';
@@ -22,6 +24,10 @@ export function activate(context: ClientPluginContext) {
   context.registerView('messages', Messages);
   context.registerView('tools', Tools);
   context.registerView('input-options', InputOptions);
+  context.registerExtension('reply-body', ({ context }) => {
+    const { text, streaming } = context as SessionReplyBodyContext;
+    return <ConversationAgentReply text={text} streaming={streaming} revealOnMount={false} />;
+  });
   context.registerExtension('menu-actions', SessionMenuActions);
   context.registerExtension('subagents', SubagentInspector);
   context.registerExtension('workflow-agent', WorkflowAgentInspector);

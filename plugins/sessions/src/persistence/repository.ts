@@ -9,6 +9,7 @@ import { BACKGROUND_TASKS_LIMIT, sessionSchema, handoffRecordSchema, compareTurn
 import type { RuntimeRun } from '@aork/contracts/runtime';
 import type { BackgroundTaskIndex, BackgroundTasks, Session, SessionHandoff, Turn, SessionTimeline } from '@aork/contracts/session';
 const namespace = repositoryNamespace('sessions');
+const replyLimit = 8000;
 const sessions = sqliteTable(`${namespace}sessions`, { id: text('id').primaryKey(), principal: text('principal').notNull(), record: text('record').notNull() });
 const dialect = new SQLiteSyncDialect(); const p = (key: string) => sql.placeholder(key);
 const statement = (query: SQL, mode: 'read' | 'write') => ({ sql: dialect.sqlToQuery(query).sql, mode });
@@ -48,6 +49,21 @@ export const persistence: RepositoryDeclaration = {
     `CREATE INDEX ${namespace}handoff_source ON ${namespace}handoffs(source_session_id)`,
   ]},{version:9,statements:[`CREATE TABLE ${namespace}plan (session_id TEXT PRIMARY KEY, record TEXT NOT NULL)`]}], statements: {
     turnsOf: { sql: `SELECT rowid AS ordinal, record FROM ${namespace}turns WHERE session_id=? ORDER BY rowid`, mode: 'read' },
+    latestTurn: { sql: `SELECT rowid AS ordinal, record FROM ${namespace}turns WHERE session_id=?
+      AND (? OR json_extract(record,'$.state')<>'removed') ORDER BY rowid DESC LIMIT 1`, mode: 'read' },
+    latestRun: { sql: `SELECT record FROM ${namespace}runs WHERE session_id=? ORDER BY rowid DESC LIMIT 1`, mode: 'read' },
+    backgroundWork: { sql: `SELECT 1 ${taskOrigin}
+      WHERE report.session_id=? AND run.id=? AND ${backgroundReport}
+        AND coalesce(${taskStatus},${toolStatus},'unknown') NOT IN ('completed','cancelled','failed')
+      LIMIT 1`, mode: 'read' },
+    // Count newer characters in one pass over this Turn. Fetch text only for the tail,
+    // without re-scanning thousands of thought chunks for each page of a live reply.
+    replyTail: { sql: `SELECT json_extract(message.record,'$.text') AS part FROM (
+      SELECT rowid AS ordinal, sum(length(json_extract(record,'$.text'))) OVER
+        (ORDER BY rowid DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS newer
+      FROM ${namespace}messages WHERE session_id=? AND id>=? AND id<? AND json_extract(record,'$.role')='agent'
+    ) AS tail JOIN ${namespace}messages AS message ON (message.rowid=tail.ordinal)
+    WHERE coalesce(newer,0)<? ORDER BY tail.ordinal`, mode: 'read' },
     copyForkMessages: { sql: `INSERT INTO ${namespace}messages (id,session_id,record)
       SELECT new_turn || substr(id, length(old_turn) + 1), ?,
         json_set(record, '$.id', new_turn || substr(id, length(old_turn) + 1), '$.turnId', new_turn)
@@ -190,6 +206,22 @@ export const persistence: RepositoryDeclaration = {
 function readTurn(row:{ordinal:number;record:string}):Turn { const value=JSON.parse(row.record);return {...value,state:value.state==='accepted'?'queued':value.state,acceptanceOrder:value.acceptanceOrder??row.ordinal}; }
 export function sessionRepository(binding: OwnerRepository) {
   return {
+    latestTurn(id: string, tx?: SyncTransaction, includeRemoved = false) {
+      const row = binding.all<{ ordinal: number; record: string }>('latestTurn', [id, Number(includeRemoved)], tx)[0];
+      return row && readTurn(row);
+    },
+    latestRun(id: string, tx?: SyncTransaction) {
+      const row = binding.all<{ record: string }>('latestRun', [id], tx)[0];
+      return row ? JSON.parse(row.record) as RuntimeRun : undefined;
+    },
+    hasBackgroundWork(sessionId: string, runId: string, tx: SyncTransaction) {
+      return binding.all('backgroundWork', [sessionId, runId], tx).length > 0;
+    },
+    replyTail(sessionId: string, turnId: string, tx?: SyncTransaction | ReadSnapshot) {
+      const rows = binding.all<{ part: string }>('replyTail', [sessionId, `${turnId}:`, `${turnId};`, replyLimit], tx);
+      // SQLite counts code points. Preserve the public UTF-16 budget without splitting a pair.
+      return rows.map(row => row.part).join('').slice(-replyLimit).replace(/^[\uDC00-\uDFFF]/, '');
+    },
     turnsOf: (id: string, tx?: SyncTransaction | ReadSnapshot) => binding.all<{ ordinal: number; record: string }>('turnsOf', [id], tx).map(readTurn).sort(compareTurnOrder),
     copyForkHistory(tx: SyncTransaction, sourceSessionId: string, sessionId: string, turns: { sourceId: string; child: Turn }[]) {
       for (const { child } of turns) this.insertTurn(tx, child);

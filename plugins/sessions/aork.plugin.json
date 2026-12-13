@@ -60,6 +60,11 @@
     ],
     "extensions": [
       {
+        "id": "reply-body",
+        "target": "aork.sessions.reply-body@1",
+        "order": 10
+      },
+      {
         "id": "menu-actions",
         "target": "aork.workbench.menu-items@1",
         "order": 10

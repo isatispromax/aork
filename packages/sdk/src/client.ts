@@ -9,7 +9,7 @@ export const UI_CONTRACTS = ['aork.tools.selection@1', 'aork.artifacts.registrat
 export const MEDIA_TYPED_UI_CONTRACTS = ['aork.artifacts.renderer@1'] as const;
 /** Agent settings contributes one host entry and mounts optional Agent-specific sections inside it. */
 export const AGENT_SETTINGS_SECTIONS = 'aork.agent.settings.sections@1';
-export const UI_EXTENSION_TARGETS = ['aork.sessions.input-extensions@1', 'aork.workbench.menu-items@1', 'aork.workbench.notification-sources@1', 'aork.workbench.toolbar@1', 'aork.workbench.navigation@1', 'aork.workbench.header@1', 'aork.workbench.rail-sections@1', 'aork.workbench.inspector-tabs@1', 'aork.workbench.conversation@1', 'aork.settings.sections@1', AGENT_SETTINGS_SECTIONS] as const;
+export const UI_EXTENSION_TARGETS = ['aork.sessions.reply-body@1', 'aork.sessions.draft-actions@1', 'aork.sessions.input-extensions@1', 'aork.workbench.menu-items@1', 'aork.workbench.notification-sources@1', 'aork.workbench.toolbar@1', 'aork.workbench.navigation@1', 'aork.workbench.header@1', 'aork.workbench.rail-sections@1', 'aork.workbench.inspector-tabs@1', 'aork.workbench.conversation@1', 'aork.settings.sections@1', AGENT_SETTINGS_SECTIONS] as const;
 export type UiExtensionTarget = typeof UI_EXTENSION_TARGETS[number];
 export interface UiExtension {
   /** Stable qualified ID, in the form `plugin:extension`. */
@@ -51,10 +51,17 @@ export interface UiRuntime {
   /** Media-type-selected renderer view. A missing or failing renderer degrades to the caller's fallback; active-content isolation stays inside the renderer's own restricted frame. */
   renderRenderer(mediaType: string, context?: unknown, options?: { fallback?: ReactNode }): ReactNode;
   icon(semanticId: string): string;
+  /** Selected provider's artwork, then its text icon. Missing IDs leave the fallback to the view. */
+  renderIcon?(semanticId: string): ReactNode;
 }
 export interface ViewProps { runtime: UiRuntime; context?: unknown }
 export interface ThemeProvider { version: 1; tokens: Readonly<Record<`--aork-${string}`, string>> }
-export interface IconProvider { version: 1; icons: Readonly<Record<string, string>> }
+export interface IconProvider {
+  version: 1;
+  icons: Readonly<Record<string, string>>;
+  /** Optional inline artwork for views that can render more than text. */
+  glyphs?: Readonly<Record<string, ReactNode>>;
+}
 export interface ClientPluginContext {
   readonly pluginId: string;
   registerView(providerId: string, component: ComponentType<ViewProps>): void;

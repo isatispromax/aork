@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import {toolRefSchema} from './tools.js';
-import type { FactSource, SyncTransaction } from '@aork/sdk/server';
+import type { FactSource, ReadSnapshot, SyncTransaction, OwnerDescriptor } from '@aork/sdk/server';
 import { publicRunSchema } from './runtime.js';
 
 import { profileSnapshotSchema } from './agent.js';
@@ -34,10 +34,14 @@ export const SESSION_CREATE = 'aork.sessions.create@1';
 export const SESSION_DETAIL = 'aork.sessions.detail@1';
 export const SESSION_COMPOSER = 'aork.sessions.composer@1';
 export const SESSION_MESSAGES = 'aork.sessions.messages@1';
+/** A standalone public Agent reply. The first visible extension in profile order renders
+ * the supplied text without opening a Session or acknowledging it as read. */
+export const SESSION_REPLY_BODY = 'aork.sessions.reply-body@1';
+export interface SessionReplyBodyContext { text: string; streaming: boolean }
 export const SESSION_TOOLS = 'aork.sessions.tools@1';
 export * from './turn.js';
 export * from './background-tasks.js';
-import { isTurnRunning, turnSchema } from './turn.js';
+import { isTurnRunning, turnSchema, type Turn } from './turn.js';
 import { INPUT_LIMITS } from './input.js';
 const id = z.uuid();
 /** A Session names either a saved Profile or an Agent type whose default Profile is used
@@ -134,7 +138,39 @@ export const archivedSessionRepliesFactSchema = z.object({ principal: z.string()
 export type ArchivedSessionRepliesFact = z.infer<typeof archivedSessionRepliesFactSchema>;
 export const deletedSessionFactSchema = z.object({ principal: z.string(), sessionId: id }).strict();
 export type DeletedSessionFact = z.infer<typeof deletedSessionFactSchema>;
+/** Trusted plugins may schedule work on behalf of an authenticated principal. Session creation
+ * participates in the caller's transaction. Run/Turn acceptance opens a new transaction after
+ * preparation, with a final caller check so a paused or removed job cannot race its commit. */
+export interface SessionAutomation {
+  prepareSession(principal: string, choice: { workspaceId: string; profileId?: string | undefined; providerId?: string | undefined }): Promise<string>;
+  createSession(tx: SyncTransaction, principal: string, spec: { name?: string; workspaceId: string; profileId: string }): Session;
+  hasCurrentProfile(tx: SyncTransaction, session: Session): boolean;
+  /** Always creates a fresh Run. A concurrent interactive start wins or loses admission atomically. */
+  startRun(principal: string, sessionId: string, guard: (tx: SyncTransaction, runId: string) => void): Promise<void>;
+  /** Stops the Run only if that exact Turn was its last and nothing else still needs it.
+   * Without a Turn ID, only a Run that has not accepted an input can be stopped. */
+  stopIfIdle(principal: string, sessionId: string, runId: string, turnId?: string): void;
+  /** The expected predecessor protects an unattended send from intervening user input. Null means an unused chat. */
+  sendText(principal: string, sessionId: string, text: string, guard: (tx: SyncTransaction, turn: Turn) => void, expected: { runId: string; turnId: string | null }): Promise<Turn>;
+  /** Withdraws an accepted input in the caller's cancellation transaction only before dispatch. */
+  removeIfQueued(tx: SyncTransaction, principal: string, sessionId: string, turnId: string): boolean;
+  inspect(principal: string, sessionId: string, tx?: SyncTransaction): {
+    session: Session;
+    runState: SessionEntry['execution']['state'];
+    /** The most recently accepted Turn, excluding removed inputs. */
+    turn?: Turn | undefined;
+    dispatchPaused: boolean;
+  } | undefined;
+  /** Completed replies contain up to 8,000 characters of Agent text. A transcript can opt
+   * into the same public text for a live Turn. Thoughts and tool output are excluded. */
+  readTurn(principal: string, sessionId: string, turnId: string, tx?: SyncTransaction | ReadSnapshot,
+    options?: { includePartial: boolean }): { turn: Turn; reply: string } | undefined;
+  /** A synchronous read at input acceptance and dispatch. Return undefined for unrelated
+   * Sessions or throw to refuse a message. The prefix never becomes a user transcript entry. */
+  registerContextProvider(owner: OwnerDescriptor, provider: (tx: SyncTransaction, principal: string, sessionId: string) => string | undefined): () => void;
+}
 export interface SessionsService {
+  readonly automation?: SessionAutomation;
   /** Only live completion creates this fact; carried history is never a completion. */
   readonly replyFacts: FactSource<CompletedReplyFact>;
   readonly archivedReplyFacts?: FactSource<ArchivedSessionRepliesFact>;

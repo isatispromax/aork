@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ViewProps } from '@aork/sdk/client';
 import type { CommandReceipt } from '@aork/sdk/durable';
 import type { ConfigurationChange, SessionInputContext } from '@aork/contracts/input';
-import { SESSION_INPUT_EXTENSIONS, SESSION_INPUT_OPTIONS } from '@aork/contracts/input';
+import { SESSION_DRAFT_ACTIONS, SESSION_INPUT_EXTENSIONS, SESSION_INPUT_OPTIONS, type SessionDraftContext } from '@aork/contracts/input';
 import { publicRunSchema } from '@aork/contracts/runtime';
 import type { RuntimeRun } from '@aork/contracts/runtime';
 import { compareTurnOrder, sessionsProjectionSchema, sendTextSchema } from '@aork/contracts/session';
@@ -18,7 +18,7 @@ import { isReasoningSelect, permissionModeOption, primaryModel, reasoningOption 
 import { AddContext, AttachmentList } from './attachments.js';
 import { QueuePanel, TaskDock } from './dock.js';
 import { ComposerActivity } from './composer-activity.js';
-import { clearFirstSendState, readAgentConfiguration, readFirstSendState, rememberModelReasoning, updateFirstSendState, writeAgentConfiguration, writeAgentOptions } from './first-send.js';
+import { abortFirstSend, clearFirstSendState, readAgentConfiguration, readFirstSendState, rememberModelReasoning, updateFirstSendState, writeAgentConfiguration, writeAgentOptions } from './first-send.js';
 import type { FirstSend, SavedAgentConfiguration } from './first-send.js';
 import { runStatusText, useSelection, useSessions, useTimeline } from './data.js';
 import { composerState } from './composer-draft.js';
@@ -32,7 +32,7 @@ const queuedTurn = (turn: Turn) => turn.state === 'queued' || turn.state === 'ac
 const failed = (failure: unknown, fallback: string) => failure instanceof Error ? runStatusText(failure.message) : fallback;
 const failureCode = (failure: unknown) => failure instanceof Error && 'code' in failure && typeof failure.code === 'string' ? failure.code : undefined;
 /** Rejections after which the same draft is a new input: nothing was accepted. */
-const rejectedSendCodes = new Set(['SESSION_QUEUE_FULL', 'INVALID_PAYLOAD', 'INVALID_REQUEST', 'REQUEST_TOO_LARGE', 'SESSION_TURN_ACTIVE', 'RUN_NOT_READY', 'SESSION_DISPATCH_PAUSED', 'SESSION_UNAVAILABLE', 'RUNTIME_UNAVAILABLE', 'RUN_INPUT_UNSUPPORTED', 'RUN_INPUT_TOO_LARGE', 'RUN_INPUT_FORMAT_UNSUPPORTED', 'RUN_CONFIGURATION_BUSY', 'RUN_CONFIGURATION_CHANGED', 'WORKSPACE_PATH_INVALID', 'WORKSPACE_FILE_FAILED', 'WORKSPACE_SYMLINK_REJECTED', 'WORKSPACE_FILE_TOO_LARGE', 'WORKSPACE_NOT_FILE', 'WORKSPACE_PATH_OUTSIDE', 'WORKSPACE_DIRECTORY_CHANGED', 'WORKSPACE_FILE_CHANGED']);
+const rejectedSendCodes = new Set(['ATTACHMENT_UNAVAILABLE', 'SESSION_CONTEXT_UNAVAILABLE', 'SESSION_QUEUE_FULL', 'INVALID_PAYLOAD', 'INVALID_REQUEST', 'REQUEST_TOO_LARGE', 'SESSION_TURN_ACTIVE', 'RUN_NOT_READY', 'SESSION_DISPATCH_PAUSED', 'SESSION_UNAVAILABLE', 'RUNTIME_UNAVAILABLE', 'RUN_INPUT_UNSUPPORTED', 'RUN_INPUT_TOO_LARGE', 'RUN_INPUT_FORMAT_UNSUPPORTED', 'RUN_CONFIGURATION_BUSY', 'RUN_CONFIGURATION_CHANGED', 'WORKSPACE_PATH_INVALID', 'WORKSPACE_FILE_FAILED', 'WORKSPACE_SYMLINK_REJECTED', 'WORKSPACE_FILE_TOO_LARGE', 'WORKSPACE_NOT_FILE', 'WORKSPACE_PATH_OUTSIDE', 'WORKSPACE_DIRECTORY_CHANGED', 'WORKSPACE_FILE_CHANGED']);
 const stateLabels: Record<string, string> = { loading: '正在读取运行状态…', 'not-started': '尚未启动', starting: '正在启动 Agent…', ready: 'Agent 已就绪', stopping: '正在结束运行', stopped: '运行已结束', unknown: '运行状态未知' };
 const firstStages: Record<string, string> = { starting: '正在启动 Agent…', configuring: '正在应用所选的模式与选项…', sending: '正在发送…' };
 const shortcut = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? '⌘+Enter' : 'Ctrl+Enter';
@@ -94,6 +94,18 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
   // A message goes out while the Agent is ready, or waits for it while the Session has no Agent
   // yet or its last one ended. An uncertain Run keeps the Workspace protected and takes nothing.
   const waiting = Boolean(pending.first);
+  useEffect(() => {
+    if (!waiting) return;
+    const pauseUnsent = () => {
+      const current = readFirstSendState(identity, sessionId);
+      if (!current.first || current.abort || current.error || current.stage === 'sending') return;
+      abortFirstSend(identity, sessionId);
+      updateFirstSendState(identity, sessionId, { stage: '', error: '网络已断开，恢复连接后请确认发送。' });
+    };
+    if (!navigator.onLine) pauseUnsent();
+    window.addEventListener('offline', pauseUnsent);
+    return () => window.removeEventListener('offline', pauseUnsent);
+  }, [identity, sessionId, waiting]);
   const canSend = Boolean(sessionOpen && !waiting && !awaitingStart && !configurationPending && ['not-started', 'starting', 'ready', 'stopped'].includes(state));
   const canContinue = Boolean(paused && readyRun && canSend && !working && timeline && !timelineError && (!newContext || allowNewContext));
   useEffect(() => { if (receivedTurn && authoritative && ((authoritative.id === receivedTurn.id && turnProgress(authoritative) >= turnProgress(receivedTurn)) || compareTurnOrder(authoritative, receivedTurn) > 0)) setReceivedTurn(undefined); }, [receivedTurn, authoritative]);
@@ -104,7 +116,7 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
   const runReason = execution?.reason && runStatusText(execution.reason);
   useEffect(() => {
     const first = pending.first;
-    if (!first || !entry || pending.error || pending.abort || starting.current) return;
+    if (!first || !entry || pending.error || pending.abort || starting.current || !navigator.onLine) return;
     // A never-started Session starts at once, and so does an ended one for each input once the reader
     // sends or retries it: the Run continues the previous native session when the Agent can load it.
     const never = entry.execution.state === 'not-started';
@@ -149,9 +161,16 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
   }, [identity, providerId, runId, accepted, negotiated?.revision, configurationResult?.sequence, configurationResult?.state]);
   useEffect(() => {
     const first = pending.first; const run = execution;
-    if (!first || !run || run.state !== 'ready' || pending.error || pending.abort || delivering.current) return;
+    if (!first || !run || run.state !== 'ready' || pending.error || pending.abort || delivering.current || pending.stage === 'sending' || !navigator.onLine) return;
     delivering.current = true;
-    void deliver(first, run).catch(failure => { if (mounted.current) updateFirstSendState(identity, sessionId, stopAsked() ? { stage: '' } : { stage: '', error: failed(failure, '发送结果未确认，可重试') }); }).finally(() => { delivering.current = false; });
+    void deliver(first, run).catch(failure => {
+      // The response can arrive while a different page is open. Do not retry an uncertain
+      // request when the user comes back to this Session.
+      const current = readFirstSendState(identity, sessionId);
+      if (current.first && (current.first.sendCommandId === first.sendCommandId || failureCode(failure) === 'RUN_CONFIGURATION_CHANGED')) {
+        updateFirstSendState(identity, sessionId, stopAsked() ? { stage: '' } : { stage: '', error: failed(failure, '发送结果未确认，可重试') });
+      }
+    }).finally(() => { delivering.current = false; });
   }, [pending.first, pending.error, pending.abort, runState, runId, runGeneration, negotiated?.revision]);
   /** Whether the reader asked the waiting input to stop; read fresh, since deliver outlives a render. */
   function stopAsked() { return readFirstSendState(identity, sessionId).abort; }
@@ -258,7 +277,7 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
   // ── Sending into a ready Agent ────────────────────────────────────────────────────────────
   async function submit(delivery: Delivery = 'queue', retry = false) {
     const { draft: current, operation } = store.getSnapshot();
-    if (operation || current.edit || (!retry && (!canSend || current.uncertain))) return;
+    if (!navigator.onLine || operation || current.edit || (!retry && (!canSend || current.uncertain))) return;
     if (!retry && delivery !== 'queue' && (!followupTurn || followupTurn.pendingGuideId)) return;
     const attempt = retry ? current.uncertain : {
       text: current.text, commandId: current.commandId,
@@ -363,6 +382,16 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
   const attachments = draft.attachments ?? [];
   const locked = busy || Boolean(draft.uncertain) || waiting;
   const inputContext: SessionInputContext = { version: 1, sessionId, attachments, disabled: locked || Boolean(edit), onAttachmentsChange(next) { const { draft: current, operation } = store.getSnapshot(); if (!operation && !current.uncertain && !current.edit && !waiting) store.save({ ...current, attachments: next, commandId: crypto.randomUUID() }); } };
+  const actions: SessionDraftContext = {
+    sessionId, ...(entry ? { workspaceId: entry.session.workspaceId } : {}),
+    text: draft.text, disabled: locked, hasAttachments: attachments.length > 0,
+    replaceText(text) {
+      const current = store.getSnapshot();
+      if (locked || current.operation || current.draft !== draft || text.length > 16000) return;
+      store.save({ ...draft, text, commandId: crypto.randomUUID() });
+      document.getElementById('message-' + sessionId)?.focus();
+    },
+  };
   const firstStage = waiting && !pending.error ? firstStages[pending.stage] ?? '' : '';
   const sendingNow = operation === 'send' || Boolean(firstStage) && pending.stage !== 'starting';
   // The waiting first input can be stopped while its Run exists but the message itself has not gone
@@ -405,7 +434,10 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
     accessories={edit ? <div className={chip.editBar}>
       <span>{editLost ? '此消息已解锁，请复制需要保留的修改' : '编辑排队消息'}</span>
       <button type="button" className={chip.link} disabled={busy} onClick={() => void finishEdit(false)}>取消编辑</button>
-    </div> : <AttachmentList attachments={attachments} disabled={locked} onRemove={item => inputContext.onAttachmentsChange(attachments.filter(value => value !== item))} />}
+    </div> : <>
+      {runtime.renderExtensions(SESSION_DRAFT_ACTIONS, actions)}
+      <AttachmentList attachments={attachments} disabled={locked} onRemove={item => inputContext.onAttachmentsChange(attachments.filter(value => value !== item))} />
+    </>}
     leading={<>
       {runtime.renderView(SESSION_INPUT_OPTIONS, inputContext)}
       {negotiated && <PermissionChip negotiated={negotiated} current={currentConfig} pending={configurationPending} disabled={configLocked} onChange={change => void configure(change)} />}
@@ -471,7 +503,7 @@ function SessionAddContext({ runtime, input }: { runtime: ViewProps['runtime']; 
   const entry = overview?.sessions.find(item => item.session.id === input.sessionId);
   const execution = entry && entry.execution.state !== 'not-started' ? entry.execution : undefined;
   const negotiated = execution?.negotiated;
-  return <AddContext runtime={runtime} workspaceId={entry?.session.workspaceId} attachments={input.attachments} capabilities={{ text: !negotiated || negotiated.prompt.embeddedContext, image: negotiated?.prompt.image === true, audio: negotiated?.prompt.audio === true }} disabled={input.disabled} onAttachmentsChange={input.onAttachmentsChange}>
+  return <AddContext runtime={runtime} workspaceId={entry?.session.workspaceId} attachments={input.attachments} capabilities={{ text: !negotiated || negotiated.prompt.embeddedContext, image: negotiated?.prompt.image ?? true, unconfirmed: !negotiated, audio: negotiated?.prompt.audio === true }} disabled={input.disabled} onAttachmentsChange={input.onAttachmentsChange}>
     {runtime.renderExtensions(SESSION_INPUT_EXTENSIONS, input)}
     {entry && <section aria-label="下次运行的工具" className={chip.label}>{runtime.renderView(TOOL_SELECTION)}</section>}
   </AddContext>;

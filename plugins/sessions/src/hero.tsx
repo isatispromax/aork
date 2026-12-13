@@ -9,7 +9,7 @@ import { isAgentProxyProvider } from '@aork/contracts/agent';
 import type { CommandReceipt } from '@aork/sdk/durable';
 import { readWorkbenchSelection, withWorkbenchSelection } from '@aork/contracts/workspace';
 import type { Session } from '@aork/contracts/session';
-import { SESSION_INPUT_EXTENSIONS } from '@aork/contracts/input';
+import { SESSION_DRAFT_ACTIONS, SESSION_INPUT_EXTENSIONS, type SessionDraftContext } from '@aork/contracts/input';
 import type { AttachmentReference, ConfigurationChange, SessionInputContext } from '@aork/contracts/input';
 import { TOOL_SELECTION } from '@aork/contracts/tools';
 import type { ToolRef, ToolSelectionDraftContext } from '@aork/contracts/tools';
@@ -153,7 +153,7 @@ function Hero({ runtime, chosen, close, inline }: ViewProps & { chosen: ReturnTy
     location.hash = withWorkbenchSelection(location.hash, { workspaceId: id });
   }
   async function submit() {
-    if (busy || !draft.text.trim()) return;
+    if (!navigator.onLine || busy || !draft.text.trim()) return;
     if (!workspace) { setWorkspaceOpen(true); return; }
     if (!choice) { setAgentOpen(true); setError('先选择一种 Agent 类型。'); return; }
     setBusy(true); setError('');
@@ -186,6 +186,18 @@ function Hero({ runtime, chosen, close, inline }: ViewProps & { chosen: ReturnTy
   // tool selection view drafts refs that sessions.create submits as the Session's tools.
   const inputContext: SessionInputContext | undefined = workspace ? { version: 1, workspaceId: workspace.id, attachments: draft.attachments, disabled: busy, onAttachmentsChange: attachments => save({ ...draft, attachments }) } : undefined;
   const toolContext: ToolSelectionDraftContext | undefined = workspace ? { version: 1, draft: true, value: draft.tools, disabled: busy, onChange: tools => save({ ...draft, tools }) } : undefined;
+  const currentDraft = useRef(draft);
+  useLayoutEffect(() => { currentDraft.current = draft; }, [draft]);
+  const actions: SessionDraftContext = {
+    ...(workspace ? { workspaceId: workspace.id } : {}),
+    text: draft.text, disabled: busy, hasAttachments: draft.attachments.length > 0,
+    replaceText(text) {
+      if (!busy && mounted.current && currentDraft.current === draft && text.length <= 16000) {
+        save({ ...draft, text });
+        document.getElementById(inputId)?.focus();
+      }
+    },
+  };
   const surface = <section className={css.surface} data-phase="hero" aria-labelledby={headingId} onKeyDown={event => {
     if (inline && !busy && event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && !(event.target instanceof HTMLSelectElement) && !(event.target as HTMLElement).closest('[role="menu"], [role="dialog"]')) { event.preventDefault(); cancel(); }
   }}>
@@ -204,9 +216,12 @@ function Hero({ runtime, chosen, close, inline }: ViewProps & { chosen: ReturnTy
       </div>
       <Composer variant="hero" inputId={inputId} value={draft.text} onChange={text => save({ ...draft, text })} onSubmit={() => void submit()} placeholder={placeholder} inputLabel="消息输入" maxLength={16000} autoFocus
         locked={busy}
-        accessories={<AttachmentList attachments={draft.attachments} disabled={busy || !workspace} onRemove={item => save({ ...draft, attachments: draft.attachments.filter(value => value !== item) })} />}
+        accessories={<>
+          {runtime.renderExtensions(SESSION_DRAFT_ACTIONS, actions)}
+          <AttachmentList attachments={draft.attachments} disabled={busy || !workspace} onRemove={item => save({ ...draft, attachments: draft.attachments.filter(value => value !== item) })} />
+        </>}
         leading={<>
-          {workspace && <AddContext runtime={runtime} workspaceId={workspace.id} attachments={draft.attachments} capabilities={{ text: negotiated?.prompt.embeddedContext ?? true, image: negotiated?.prompt.image ?? false, audio: negotiated?.prompt.audio ?? false }} disabled={busy} onAttachmentsChange={attachments => save({ ...draft, attachments })}>
+          {workspace && <AddContext runtime={runtime} workspaceId={workspace.id} attachments={draft.attachments} capabilities={{ text: negotiated?.prompt.embeddedContext ?? true, image: negotiated?.prompt.image ?? true, unconfirmed: !negotiated, audio: negotiated?.prompt.audio ?? false }} disabled={busy} onAttachmentsChange={attachments => save({ ...draft, attachments })}>
             {inputContext && runtime.renderExtensions(SESSION_INPUT_EXTENSIONS, inputContext)}
             {toolContext && <section aria-label="下次运行的工具">{runtime.renderView(TOOL_SELECTION, toolContext)}</section>}
           </AddContext>}

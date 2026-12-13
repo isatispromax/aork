@@ -1,0 +1,40 @@
+.mention {
+  min-width: 0;
+  margin: 0 8px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: var(--aork-bg-subtle);
+  color: var(--aork-muted);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.line, .choices, .mention button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.choices { flex-wrap: wrap; max-height: 98px; overflow-y: auto; margin-bottom: 5px; }
+.line { flex-wrap: wrap; gap: 4px 10px; }
+.line > span { flex: 1 1 160px; }
+.mention button {
+  box-sizing: border-box;
+  padding: 4px 9px;
+  max-width: 100%;
+  border: none;
+  border-radius: 8px;
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.mention button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mention button small { flex-shrink: 0; }
+.mention button:disabled { opacity: .5; cursor: default; }
+.mention button:focus-visible { outline: 2px solid var(--aork-primary); outline-offset: -2px; }
+.mention button:enabled:hover { background: var(--aork-hover); }
+.mention .send { background: var(--aork-primary-fill); color: var(--aork-on-primary); }
+.mention .send:enabled:hover { background: var(--aork-primary-hover); }
+.error { color: var(--aork-danger-text); margin-top: 5px; }

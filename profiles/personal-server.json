@@ -53,6 +53,11 @@
       "enabled": true
     },
     {
+      "id": "bots",
+      "version": "0.1.0",
+      "enabled": true
+    },
+    {
       "id": "runner-local",
       "version": "0.1.0",
       "enabled": true,
