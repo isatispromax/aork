@@ -22,7 +22,7 @@ export const backgroundTaskIndexSchema = z.object({
     workspaceId: z.uuid(),
     sessionName: z.string().max(120).optional(),
     title: z.string().min(1).max(320),
-    kind: z.enum(['workflow', 'subagent']),
+    kind: z.enum(['workflow', 'subagent', 'bash']),
     status: z.enum(['pending', 'running', 'paused', 'completed', 'failed', 'cancelled', 'unknown']),
     turnId: z.uuid(),
     toolCallId: z.string().max(200),

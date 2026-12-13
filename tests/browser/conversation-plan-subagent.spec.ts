@@ -126,6 +126,8 @@ test('the composer tracks parallel subagents and chat opens their reports inline
     await expect(page.getByRole('region', { name: '子代理进度' })).toHaveCount(0);
     await expect(activity).toHaveAttribute('aria-expanded', 'false');
     const buttonBox = (await activity.boundingBox())!;
+    const composerBox = (await page.locator('[data-composer="docked"]').boundingBox())!;
+    expect(buttonBox.x + buttonBox.width / 2).toBeCloseTo(composerBox.x + composerBox.width / 2, 0);
     expect(buttonBox.y + buttonBox.height).toBeLessThanOrEqual((await input.boundingBox())!.y);
     await activity.press('Enter');
     await expect(progress).toBeVisible();

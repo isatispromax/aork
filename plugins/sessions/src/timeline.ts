@@ -24,6 +24,7 @@ export function boundedTimeline(input:SessionTimeline,reservedBytes=0):SessionTi
   if(size(value)<=budget)return value;
 
   const protectedInputs=new Set(value.turns.filter(actionable).map(turn=>`${turn.id}:user`));
+  for (const message of value.messages) if (message.guide === 'pending') protectedInputs.add(message.id);
   value.turns=value.turns.map(turn=>{
     const{configuration,attachments,...summary}=turn;
     return configuration!==undefined||attachments!==undefined?{...summary,detailsOmitted:true as const,...(configuration?{configurationRevision:configuration.revision}:{}),...(attachments?{attachmentCount:attachments.length}:{})}:summary;

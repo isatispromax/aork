@@ -267,3 +267,12 @@
     font-size: max(16px, 14px);
   }
 }
+
+.card .primary[data-state='stop'] {
+  background: var(--aork-selected);
+  color: var(--aork-text);
+}
+
+.card .primary[data-state='stop']:hover:not(:disabled) {
+  background: var(--aork-hover);
+}

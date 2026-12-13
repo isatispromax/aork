@@ -16,7 +16,7 @@ import { RUNNER_SERVICE, RUNNER_INSPECTION } from '@aork/contracts/runner';
 import type { LocalRunner, ManagedProcess, RecordedProcessInspection } from '@aork/contracts/runner';
 import { WORKSPACE_SERVICE } from '@aork/contracts/workspace';
 import type { WorkspaceService } from '@aork/contracts/workspace';
-import { AGENT_PROFILES_SERVICE, AGENT_PROVIDER_REGISTRY, HOST_LAUNCH_ENVIRONMENT_NAMES, LAUNCH_ENVIRONMENT, LAUNCH_OVERRIDES, mergeLaunchOverrides } from '@aork/contracts/agent';
+import { AGENT_PROFILES_SERVICE, AGENT_PROVIDER_REGISTRY, CC_SWITCH_TOOL_IDS, HOST_LAUNCH_ENVIRONMENT_NAMES, LAUNCH_ENVIRONMENT, LAUNCH_OVERRIDES, ccSwitchProviderId, mergeLaunchOverrides } from '@aork/contracts/agent';
 import type { AgentLaunchDescription, AgentProfilesService, AgentProviderRegistry, LaunchEnvironmentGrant, LaunchEnvironmentOverrides, LaunchEnvironmentService } from '@aork/contracts/agent';
 import { ACP_RUNTIME, runtimeFactSchema, runSchema } from '@aork/contracts/runtime';
 import type { AcpRuntime, RuntimeAgentTranscriptRequest, RuntimeRun } from '@aork/contracts/runtime';
@@ -26,6 +26,7 @@ import { claudeWorkflowConfigDirectory, createClaudeWorkflowReader, readClaudeSu
 import { operationRepository } from './persistence/repository.js';
 import type { Operation } from './persistence/repository.js';
 import { negotiatedInput } from './negotiated.js';
+import { steeringProtocol } from './steering.js';
 import { configurationEngine } from './configuration.js';
 import { applyInitialConfiguration } from './initial-configuration.js';
 import { EXECUTION_WRITERS, executionWriterSnapshotSchema, type ExecutionWriters } from '@aork/contracts/reconciliation';
@@ -209,6 +210,10 @@ export function activate(context:ServerPluginContext){
       // home, proxies and locale, limited to the fixed host allowlist. A Provider plan overrides
       // any of these names; nothing else of the Host environment is inherited.
       const host=pickEnvironment(await resolveLoginShellEnvironment(),HOST_LAUNCH_ENVIRONMENT_NAMES);
+      // These CLIs must resolve XDG locations relative to their isolated HOME.
+      if (op.launch.agent.providerOwner.pluginId === 'cc-switch') {
+        for (const name of Object.keys(host)) if (name.startsWith('XDG_')) delete host[name];
+      }
       let environment:Record<string,string>={PATH:host.PATH??'/usr/bin:/bin:/usr/sbin:/sbin',LANG:host.LANG||host.LC_ALL||'C.UTF-8',...host};
       let environmentNames:string[]|undefined;
       const spawned:{process?:ManagedProcess}={};
@@ -376,10 +381,11 @@ onFailure:()=>{if(!owned.stopping&&!repository.get(op.launch.run.runId)?.stopReq
         if (initial.unavailable) initialConfigurationWarning = `Agent 无法恢复 ${initial.unavailable} 项保存的选项，已使用当前可用的配置。`;
       }
       const workflowReader = workflowCapability ? createClaudeWorkflowReader(environment, op.launch.workspace.directory) : undefined;
-      turns.ready(op,agent,native.sessionId,reason=>stop(op,owned,reason),workflowReader);
+      const steering = steeringProtocol(op.launch.agent.profile.providerId, op.launch.run.detectedVersion, initialized._meta);
+      turns.ready(op,agent,native.sessionId,reason=>stop(op,owned,reason),workflowReader,steering);
       configurations.ready(op,agent,native.sessionId,reason=>stop(op,owned,reason));
       const ready = publish(op, 'ready', {
-        negotiated: negotiatedInput(capabilities?.promptCapabilities, native),
+        negotiated: negotiatedInput({ ...capabilities?.promptCapabilities, steering: !!steering }, native),
         processIdentity: managed.identity,
         protocolVersion: initialized.protocolVersion,
         ...(environmentNames ? { environment: { inherited: false, names: environmentNames } } : {}),
@@ -501,6 +507,10 @@ onFailure:()=>{if(!owned.stopping&&!repository.get(op.launch.run.runId)?.stopReq
       finally { programMaintenance.delete(providerId); }
     },
 acceptStart(tx,launch,resume){runSchema.parse(launch.run);if(launch.run.state!=='starting'||launch.run.hostEpoch!==launch.owner.hostEpoch||launch.run.profileRevision!==launch.agent.profile.revision)throw new AorkError('RUN_CONTEXT_INVALID','Run needs a current starting generation and its captured Profile',409);context.verifyOwner(launch.owner);workspaces.verifyClaim(tx,launch.claim,launch.owner,launch.run.runId,launch.workspace.id);profiles.validateLaunch(launch.agent,tx);const registered=workspaces.requireWorkspace(launch.workspace.id,tx);if(registered.directory!==launch.workspace.directory||launch.run.directory!==registered.directory||launch.run.pluginGraphHash!==context.owner.pluginGraphHash)throw new AorkError('RUN_CONTEXT_INVALID','Run launch no longer matches its current Workspace and Host graph',409);if(launch.owner.serviceOwners['aork.sessions@1']?.pluginId!==launch.owner.pluginId)throw new AorkError('RUN_OWNER_INVALID','Only the selected Session lifecycle owner can admit a Run',409);const admission=admissionScope.getStore();if(closing||admissionClosed||!admission||!admissions.has(admission)||launch.run.hostEpoch!==context.owner.hostEpoch)throw new AorkError('RUN_ADMISSION_CLOSED','Run admission is closed',409);if(launch.toolSnapshot)tools.assertCaptured(tx,launch.toolSnapshot);
+      if (launch.toolSnapshot?.tools.length && launch.agent.providerOwner.pluginId === 'cc-switch'
+        && ['cc-switch.openclaw', 'cc-switch.pi'].includes(launch.agent.profile.providerId)) {
+        throw new AorkError('AGENT_SESSION_TOOLS_UNSUPPORTED', '此 Agent 暂不支持通过 ACP 加载会话工具，请取消选择会话工具后重试。', 409);
+      }
       if ([...admission.invalidatedPaths].some(path => usesProgram(launch.agent.launch, path))) {
         throw new AorkError('AGENT_PROGRAM_MAINTENANCE', 'Agent 程序正在升级或卸载，请稍后启动会话', 409);
       }
@@ -513,6 +523,7 @@ acceptStart(tx,launch,resume){runSchema.parse(launch.run);if(launch.run.state!==
       if(resume&&(!continued||resumeSource!.state!=='stopped'||resumeSource!.launch.run.sessionId!==launch.run.sessionId||resumeSource!.launch.principal!==launch.principal||resumeSource!.launch.workspace.id!==launch.workspace.id))throw new AorkError('RUN_CONTEXT_INVALID','Native resume needs a stopped Run of the same Session with a saved native session',409);
       const {claim:_permit,...snapshot}=launch;const selectedWriter=context.owner.serviceOwners[EXECUTION_WRITERS];const participant=selectedWriter?executionWriterSnapshotSchema.parse(context.service<ExecutionWriters>(EXECUTION_WRITERS).capture(tx,launch.run)):undefined;if(participant&&!launch.run.usedPluginIds.includes(participant.owner.pluginId))throw new AorkError('RUN_WRITER_GRAPH_INVALID','Run must capture its selected writer participant',409);if(participant&&(participant.owner.pluginId!==selectedWriter?.pluginId||participant.owner.version!==selectedWriter.version))throw new AorkError('RUN_WRITER_OWNER_INVALID','Writer coverage must belong to the selected participant',409);const grant=currentLaunchEnvironment().bind(launch.agent,{runId:launch.run.runId,generation:launch.run.generation,hostEpoch:launch.run.hostEpoch});grants.set(launch.run.runId,{grant,generation:launch.run.generation,hostEpoch:launch.run.hostEpoch});repository.insert(tx,{...(continued?{resume:continued}:{}),launch:snapshot,state:'pending',stopRequested:false,writers:{version:1,policy:'posix-group',runner:{...context.owner.serviceOwners[RUNNER_SERVICE]!},registeredWork:'none',participantRequired:Boolean(selectedWriter||context.owner.serviceOwners['aork.tools@1']),...(participant?{participant}:{})}});},
     acceptPrompt:(tx,owner,input)=>turns.accept(tx,owner,input),
+    acceptSteer:(tx,owner,input)=>turns.steer(tx,owner,input),
     acceptCancel:(tx,owner,turnId)=>turns.cancel(tx,owner,turnId),
     acceptConfiguration:(tx,owner,input)=>configurations.accept(tx,owner,input),
     acceptResponse:(tx,owner,principal,interaction,optionId)=>turns.response(tx,owner,principal,interaction,optionId),
@@ -534,13 +545,14 @@ if(!shutdownTask){closing=true;shutdownTask=(async()=>{clearInterval(timer);gran
     withAdmission(ids,operation,providerId){selectedSessions(consumer,consumer);return service.withAdmission(ids,operation,providerId);},
     withProgramMaintenance(providerId, programPaths, operation) {
       context.verifyOwner(consumer);
-      const ccSwitchAgent = consumer.pluginId === 'cc-switch' && ['cc-switch.claude', 'cc-switch.codex', 'cc-switch.gemini'].includes(providerId);
+      const ccSwitchAgent = consumer.pluginId === 'cc-switch' && CC_SWITCH_TOOL_IDS.some(tool => providerId === ccSwitchProviderId(tool));
       if (consumer.pluginId !== 'agent-applications' && !ccSwitchAgent) throw new AorkError('AGENT_PROGRAM_MAINTENANCE_OWNER', 'Only the Agent application manager can maintain programs', 403);
       return service.withProgramMaintenance!(providerId, programPaths, operation);
     },
     acceptStart(tx,launch,resume){selectedSessions(consumer,launch.owner);service.acceptStart(tx,launch,resume);},
     acceptStop(tx,owner,id,generation){selectedSessions(consumer,owner);service.acceptStop(tx,owner,id,generation);},
     acceptPrompt(tx,owner,input){selectedSessions(consumer,owner);service.acceptPrompt(tx,owner,input);},
+    acceptSteer(tx,owner,input){selectedSessions(consumer,owner);service.acceptSteer!(tx,owner,input);},
     acceptCancel(tx,owner,id){selectedSessions(consumer,owner);service.acceptCancel(tx,owner,id);},
     acceptConfiguration(tx,owner,input){selectedSessions(consumer,owner);return service.acceptConfiguration(tx,owner,input);},
     acceptResponse(tx,owner,principal,interaction,option){selectedInteractions(consumer,owner);service.acceptResponse(tx,owner,principal,interaction,option);},

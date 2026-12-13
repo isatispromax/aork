@@ -236,3 +236,173 @@ test('a removed Workspace registration keeps its queued Session paused without s
   const events = (await (await fetch(`${f.host.url}/api/events?after=0&limit=100`, { headers: { Cookie: f.cookie } })).json()).events;
   expect(events).toContainEqual(expect.objectContaining({ owner: 'sessions', type: 'sessions.queueChanged', entityId: session.id, payload: { sessionId: session.id, dispatchPaused: true } }));
 });
+
+async function openRunning(source = peer) {
+  const { f, session, env } = await open(source);
+  const sessionId = session.id;
+  const directory = env.workspace.directory;
+  const read = () => timeline(f, sessionId);
+  const send = async (text: string) => (await (await f.command('sessions.sendText', { sessionId, text })).json()).result.id as string;
+  const turnId = await send('hold');
+  await eventually(read, value => value.turns[0]?.state === 'running');
+  return { f, sessionId, directory, read, send, turnId };
+}
+
+test.each(['draft', 'queued'])('send now from a %s waits for cancellation, keeps the remaining order and rejects stale preemption', async source => {
+  const delayed = peer.replace("text==='hold'", "text.startsWith('hold')").replace(
+    "active=undefined;send({id,result:{stopReason:'cancelled'}});",
+    "const wait=setInterval(()=>{if(!existsSync('release-cancel'))return;clearInterval(wait);active=undefined;send({id,result:{stopReason:'cancelled'}});},20);",
+  );
+  const { f, sessionId, directory, read, send, turnId } = await openRunning(delayed);
+  const next = await send('second');
+  await send('third');
+  const [name, payload] = source === 'draft'
+    ? ['sessions.sendText', { sessionId, text: 'hold now', followup: { delivery: 'startNow', turnId } }] as const
+    : ['sessions.changeQueuedTurn', { action: 'sendNow', turnId: await send('hold now'), activeTurnId: turnId }] as const;
+  const commandId = crypto.randomUUID();
+  const response = await f.command(name, payload, commandId);
+  expect(response.status).toBe(200);
+  const receipt = await response.json();
+  const before = await eventually(() => wire(directory), requests => requests.some(request => request.method === 'session/cancel'));
+  expect(before.filter(request => request.method === 'session/prompt')).toHaveLength(1);
+  await writeFile(join(directory, 'release-cancel'), 'go');
+  const promoted = await eventually(read, value => value.turns[1]?.state === 'running');
+  expect(promoted).toMatchObject({
+    dispatchPaused: false,
+    turns: [{ id: turnId, state: 'cancelled' }, { state: 'running' }, { id: next, state: 'queued' }, { state: 'queued' }],
+  });
+  expect(await (await f.command(name, payload, commandId)).json()).toEqual(receipt);
+  expect((await f.command('sessions.sendText', { sessionId, text: 'stale', followup: { delivery: 'startNow', turnId } })).status).toBe(409);
+  expect((await f.command('sessions.changeQueuedTurn', { action: 'sendNow', turnId: next, activeTurnId: turnId })).status).toBe(409);
+  await writeFile(join(directory, 'release'), 'go');
+  await eventually(read, value => value.turns[3]?.state === 'completed');
+  const requests = await wire(directory);
+  expect(requests.filter(request => request.method === 'session/cancel')).toHaveLength(1);
+  expect(requests.filter(request => request.method === 'session/prompt').map(request => request.params.prompt[0].text))
+    .toEqual(['hold', 'hold now', 'second', 'third']);
+  await expect(readFile(join(directory, 'overlap'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+test('queue edits hold the head, retain captured attachments and keep acceptance identity across moves', async () => {
+  const { f, sessionId, directory, read, send, turnId: activeTurnId } = await openRunning(
+    peer.replace('agentCapabilities:{}', 'agentCapabilities:{promptCapabilities:{embeddedContext:true}}'),
+  );
+  const next = await send('later');
+  await writeFile(join(directory, 'note.txt'), 'original bytes');
+  const original = await (await f.command('sessions.sendText', { sessionId, text: 'before', attachments: [{ kind: 'text', path: 'note.txt' }] })).json();
+  const turnId = original.result.id;
+  const change = (payload: object) => f.command('sessions.changeQueuedTurn', { turnId, ...payload });
+  expect((await change({ action: 'move', beforeTurnId: next })).status).toBe(200);
+  const editId = crypto.randomUUID();
+  expect((await change({ action: 'lock', editId })).status).toBe(200);
+  expect(await read()).toMatchObject({
+    turns: [{ id: activeTurnId }, { id: turnId, acceptanceOrder: 3, queueEditId: editId }, { id: next, acceptanceOrder: 2 }],
+  });
+  expect((await change({ action: 'lock', editId: crypto.randomUUID() })).status).toBe(409);
+  expect((await change({ action: 'move', beforeTurnId: null })).status).toBe(409);
+  expect((await change({ action: 'sendNow', activeTurnId })).status).toBe(409);
+  expect((await f.command('sessions.removeQueuedTurn', { turnId })).status).toBe(409);
+  expect((await change({ action: 'unlock', editId })).status).toBe(200);
+  const currentEdit = crypto.randomUUID();
+  expect((await change({ action: 'lock', editId: currentEdit })).status).toBe(200);
+  expect((await change({ action: 'edit', editId, text: 'stale edit' })).status).toBe(409);
+  await writeFile(join(directory, 'note.txt'), 'new contents');
+  await writeFile(join(directory, 'release'), 'go');
+  const held = await eventually(read, value => value.turns[0]?.state === 'completed');
+  expect(held.turns[1]).toMatchObject({ id: turnId, state: 'queued', queueEditId: currentEdit });
+  expect((await change({ action: 'edit', editId: currentEdit, text: '  after 🌏  ' })).status).toBe(200);
+  const settled = await eventually(read, value => value.turns[2]?.state === 'completed');
+  expect(settled.turns[1]).not.toHaveProperty('queueEditId');
+  expect(settled.messages).toContainEqual(expect.objectContaining({ turnId, role: 'user', text: '  after 🌏  ' }));
+  const prompts = (await wire(directory)).filter(request => request.method === 'session/prompt').map(request => request.params.prompt);
+  expect(prompts.map(content => content[0].text)).toEqual(['hold', '  after 🌏  ', 'later']);
+  expect(prompts[1][1]).toMatchObject({ type: 'resource', resource: { text: 'original bytes' } });
+});
+
+const steeringPeer = peer.replace('agentCapabilities:{}', 'agentCapabilities:{},_meta:{steering:{supported:true}}').replace(
+  "if(r.method==='session/prompt'){",
+  `if(r.method==='_session/steering'){
+    const wait=setInterval(()=>{
+      if(!existsSync('ack-guide'))return;
+      clearInterval(wait);
+      const result=r.params.prompt[0].text==='fallback'?{outcome:'promptRequired',reason:'noRunningTurn'}:{outcome:'injected'};
+      send({id:r.id,result});
+    },20);
+  }
+  if(r.method==='session/prompt'){`,
+);
+
+test('a guide stays in the same Turn, with one ACP injection across retries and no interference with ordinary queued work', async () => {
+  const { f, sessionId, directory, read, send, turnId } = await openRunning(steeringPeer);
+  const next = await send('later');
+  const payload = { sessionId, text: 'change direction', followup: { delivery: 'guide', turnId } };
+  const id = crypto.randomUUID();
+  const response = await f.command('sessions.sendText', payload, id);
+  expect(response.status).toBe(200);
+  const receipt = await response.json();
+  const pending = await read();
+  expect(pending.messages).toContainEqual(expect.objectContaining({ turnId, role: 'user', text: payload.text, guide: 'pending' }));
+  expect((await f.command('sessions.sendText', { ...payload, text: 'concurrent' })).status).toBe(409);
+  expect(await (await f.command('sessions.sendText', payload, id)).json()).toEqual(receipt);
+  await writeFile(join(directory, 'ack-guide'), 'go');
+  const injected = await eventually(read, value => value.messages.some((message: { guide?: string }) => message.guide === 'injected'));
+  expect(injected.turns).toMatchObject([{ id: turnId, state: 'running' }, { id: next, state: 'queued' }]);
+  expect(injected.messages.filter((message: { text: string }) => message.text === payload.text))
+    .toMatchObject([{ turnId, role: 'user', guide: 'injected' }]);
+  await writeFile(join(directory, 'release'), 'go');
+  await eventually(read, value => value.turns[1]?.state === 'completed');
+  expect(await (await f.command('sessions.sendText', payload, id)).json()).toEqual(receipt);
+  const requests = await wire(directory);
+  expect(requests.filter(request => request.method === '_session/steering')).toMatchObject([{
+    params: { sessionId: 'queue-native', prompt: [{ type: 'text', text: payload.text }], _meta: { steering: { idleBehavior: 'promptRequired' } } },
+  }]);
+  expect(requests.filter(request => request.method === 'session/cancel')).toHaveLength(0);
+  expect(requests.filter(request => request.method === 'session/prompt').map(request => request.params.prompt[0].text)).toEqual(['hold', 'later']);
+});
+
+test('an explicit noRunningTurn steering response transfers the message to a regular prompt exactly once', async () => {
+  const { f, sessionId, directory, read, turnId } = await openRunning(steeringPeer);
+  const payload = { sessionId, text: 'fallback', followup: { delivery: 'guide', turnId } };
+  expect((await f.command('sessions.sendText', payload)).status).toBe(200);
+  await eventually(() => wire(directory), requests => requests.some(request => request.method === '_session/steering'));
+  await writeFile(join(directory, 'ack-guide'), 'go');
+  await writeFile(join(directory, 'release'), 'go');
+  const result = await eventually(read, value => value.turns[1]?.state === 'completed');
+  expect(result.turns).toMatchObject([{ id: turnId, state: 'completed' }, { state: 'completed' }]);
+  expect(result.messages.filter((message: { text: string }) => message.text === payload.text))
+    .toMatchObject([{ role: 'user', turnId: result.turns[1].id }]);
+  const requests = await wire(directory);
+  expect(requests.filter(request => request.method === 'session/prompt').map(request => request.params.prompt[0].text)).toEqual(['hold', 'fallback']);
+  expect(requests.filter(request => request.method === 'session/cancel')).toHaveLength(0);
+  await expect(readFile(join(directory, 'overlap'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+test('a Run without steering support rejects a guide without interrupting or silently enqueuing it', async () => {
+  const { f, sessionId, directory, read, turnId } = await openRunning();
+  const response = await f.command('sessions.sendText', { sessionId, text: 'guide', followup: { delivery: 'guide', turnId } });
+  expect(response.status).toBe(409);
+  expect((await read()).turns).toMatchObject([{ id: turnId, state: 'running' }]);
+  await writeFile(join(directory, 'release'), 'go');
+  await eventually(read, value => value.turns[0]?.state === 'completed');
+  expect((await wire(directory)).filter(request => ['session/prompt', '_session/steering', 'session/cancel'].includes(request.method))
+    .map(request => request.method)).toEqual(['session/prompt']);
+});
+
+test('an ambiguous steering response never becomes a second prompt', async () => {
+  const unknown = steeringPeer.replace("send({id:r.id,result});", "send({id:r.id,result:{outcome:'startedNewTurn'}});");
+  const { f, sessionId, directory, read, turnId } = await openRunning(unknown);
+  const payload = { sessionId, text: 'uncertain', followup: { delivery: 'guide', turnId } };
+  const id = crypto.randomUUID();
+  await writeFile(join(directory, 'ack-guide'), 'go');
+  const response = await f.command('sessions.sendText', payload, id);
+  expect(response.status).toBe(200);
+  const receipt = await response.json();
+  await eventually(read, value => value.messages.some((message: { guide?: string }) => message.guide === 'delivery_unknown'));
+  await writeFile(join(directory, 'release'), 'go');
+  const settled = await eventually(read, value => value.turns[0]?.state === 'completed');
+  expect(settled.turns).toHaveLength(1);
+  expect(await (await f.command('sessions.sendText', payload, id)).json()).toEqual(receipt);
+  const requests = await wire(directory);
+  expect(requests.filter(request => request.method === '_session/steering')).toHaveLength(1);
+  expect(requests.filter(request => request.method === 'session/prompt')).toHaveLength(1);
+});

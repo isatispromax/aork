@@ -1,10 +1,6 @@
-/** The docked composer of an existing Session: the composer card at the foot of the conversation
- * (deepseek-harness's InputBar as a sticky footer), with what stands above it — the queue of
- * inputs waiting to go, the Agent's task list and live activity — and the Session's own line
- * under it. The cards that take the composer over (an approval, a question) are the container's
- * to seat above it. Sending is what it was (accepted once, queued
- * behind a running Turn, cancellable); what is new is that a message typed before the Session's
- * Agent is ready waits as the Session's first input and goes out by itself once it is. */
+/** The docked composer owns the draft, pending queue and activity above the input.
+ * The first input waits for a ready Agent. During a Turn the reader can queue a new
+ * message, interrupt and send it first, or guide an Agent that supports steering. */
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ViewProps } from '@aork/sdk/client';
 import type { CommandReceipt } from '@aork/sdk/durable';
@@ -12,8 +8,9 @@ import type { ConfigurationChange, SessionInputContext } from '@aork/contracts/i
 import { SESSION_INPUT_EXTENSIONS, SESSION_INPUT_OPTIONS } from '@aork/contracts/input';
 import { publicRunSchema } from '@aork/contracts/runtime';
 import type { RuntimeRun } from '@aork/contracts/runtime';
-import { sessionsProjectionSchema, sendTextSchema } from '@aork/contracts/session';
-import type { SessionsProjection, Turn } from '@aork/contracts/session';
+import { compareTurnOrder, sessionsProjectionSchema, sendTextSchema } from '@aork/contracts/session';
+import type { QueuedTurnChange, SessionsProjection, Turn } from '@aork/contracts/session';
+import { WORKBENCH_REOPEN_SESSION } from '@aork/contracts/workbench';
 import { TOOL_SELECTION } from '@aork/contracts/tools';
 import { Composer as ComposerCard } from './composer.js';
 import { ConfigChips, PermissionChip } from './config-chips.js';
@@ -25,6 +22,7 @@ import { clearFirstSendState, readAgentConfiguration, readFirstSendState, rememb
 import type { FirstSend, SavedAgentConfiguration } from './first-send.js';
 import { runStatusText, useSelection, useSessions, useTimeline } from './data.js';
 import { composerState } from './composer-draft.js';
+import { deliveryLabels, followupActions, useFollowupMode, type Delivery } from './followup.js';
 import { useRunControl } from './run-control.js';
 import chip from './chips.module.css';
 
@@ -37,6 +35,8 @@ const failureCode = (failure: unknown) => failure instanceof Error && 'code' in 
 const rejectedSendCodes = new Set(['SESSION_QUEUE_FULL', 'INVALID_PAYLOAD', 'INVALID_REQUEST', 'REQUEST_TOO_LARGE', 'SESSION_TURN_ACTIVE', 'RUN_NOT_READY', 'SESSION_DISPATCH_PAUSED', 'SESSION_UNAVAILABLE', 'RUNTIME_UNAVAILABLE', 'RUN_INPUT_UNSUPPORTED', 'RUN_INPUT_TOO_LARGE', 'RUN_INPUT_FORMAT_UNSUPPORTED', 'RUN_CONFIGURATION_BUSY', 'RUN_CONFIGURATION_CHANGED', 'WORKSPACE_PATH_INVALID', 'WORKSPACE_FILE_FAILED', 'WORKSPACE_SYMLINK_REJECTED', 'WORKSPACE_FILE_TOO_LARGE', 'WORKSPACE_NOT_FILE', 'WORKSPACE_PATH_OUTSIDE', 'WORKSPACE_DIRECTORY_CHANGED', 'WORKSPACE_FILE_CHANGED']);
 const stateLabels: Record<string, string> = { loading: '正在读取运行状态…', 'not-started': '尚未启动', starting: '正在启动 Agent…', ready: 'Agent 已就绪', stopping: '正在结束运行', stopped: '运行已结束', unknown: '运行状态未知' };
 const firstStages: Record<string, string> = { starting: '正在启动 Agent…', configuring: '正在应用所选的模式与选项…', sending: '正在发送…' };
+const shortcut = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? '⌘+Enter' : 'Ctrl+Enter';
+const followupErrors = new Set(['FOLLOWUP_TARGET_CHANGED', 'STEER_TURN_ENDED', 'STEER_UNSUPPORTED', 'STEER_BUSY', 'STEER_INVALID', 'TURN_UNAVAILABLE']);
 
 export function Composer(props: ViewProps) {
   const { sessionId } = useSelection();
@@ -45,6 +45,7 @@ export function Composer(props: ViewProps) {
 
 function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string }) {
   const identity = runtime.bootstrap.access.identity ?? '';
+  const { mode } = useFollowupMode(identity);
   const { overview, projection, error: queryError } = useSessions(runtime, sessionId);
   const { timeline, error: timelineError } = useTimeline(runtime, sessionId);
   const [approvedRun, setApprovedRun] = useState<string>();
@@ -66,22 +67,36 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
   const { state, canStart, canStop, sessionOpen, pending, awaitingStart, change, error: controlError } = useRunControl(runtime, sessionId, entry, queryError);
   const readyRun = state === 'ready' && execution?.state === 'ready' ? execution : undefined;
   const latched = accepted !== undefined && execution?.runId === accepted.runId && (execution.configuration?.sequence ?? 0) < accepted.sequence;
-  const queued = timeline?.turns.filter(queuedTurn) ?? [];
-  const paused = Boolean(entry?.dispatchPaused && (!timeline || queued.length > 0));
+  const queued = timeline?.turns.filter(turn => queuedTurn(turn) && (!turn.sendNow || timeline.dispatchPaused)) ?? [];
+  const paused = Boolean((timeline?.dispatchPaused ?? entry?.dispatchPaused) && (!timeline || queued.length > 0));
   const showQueueReconnect = paused && state === 'stopped' && queued.length > 0;
   const newContext = Boolean(readyRun && entry?.queueRequiresNewContext);
   const allowNewContext = Boolean(newContext && readyRun?.runId === approvedRun);
   const authoritative = entry?.currentTurn;
   // The receipt of a command is ahead of the projection until the next snapshot: the further of the two is the truth.
-  const turn = receivedTurn && (!authoritative || (receivedTurn.id === authoritative.id ? turnProgress(receivedTurn) > turnProgress(authoritative) : receivedTurn.acceptanceOrder >= authoritative.acceptanceOrder)) ? receivedTurn : authoritative;
+  const turn = receivedTurn && (!authoritative || (receivedTurn.id === authoritative.id ? turnProgress(receivedTurn) > turnProgress(authoritative) : compareTurnOrder(receivedTurn, authoritative) > 0)) ? receivedTurn : authoritative;
   const working = Boolean(activeTurn(turn));
+  const followupTurn = working && turn?.state !== 'cancelling' && readyRun && !paused ? turn : undefined;
+  const supportsGuide = readyRun?.negotiated?.prompt.steering === true;
+  const { primary: defaultDelivery, modified } = followupActions(mode, supportsGuide);
+  const edit = draft.edit;
+  const inputValue = edit?.text ?? draft.text;
+  const editingItem = edit && queued.find(item => item.id === edit.turnId);
+  // The lock receipt may precede the timeline snapshot. Only a previously observed lock
+  // can disappear. Until then cancellation must still release the lock on the Host.
+  const [observedEdit, setObservedEdit] = useState<string>();
+  const editId = edit?.editId;
+  const lockId = editingItem?.queueEditId;
+  useEffect(() => { if (!editId || lockId === editId) setObservedEdit(editId); }, [editId, lockId]);
+  const editLost = Boolean(edit && timeline && lockId !== editId && (observedEdit === editId || lockId || !editingItem));
+  const jumpToLatest = () => dispatchEvent(new CustomEvent(WORKBENCH_REOPEN_SESSION, { detail: { sessionId } }));
   const configurationPending = execution?.state === 'ready' && (latched || Boolean(execution.configuration && ['accepted', 'dispatching', 'delivery_unknown'].includes(execution.configuration.state)));
   // A message goes out while the Agent is ready, or waits for it while the Session has no Agent
   // yet or its last one ended. An uncertain Run keeps the Workspace protected and takes nothing.
   const waiting = Boolean(pending.first);
   const canSend = Boolean(sessionOpen && !waiting && !awaitingStart && !configurationPending && ['not-started', 'starting', 'ready', 'stopped'].includes(state));
   const canContinue = Boolean(paused && readyRun && canSend && !working && timeline && !timelineError && (!newContext || allowNewContext));
-  useEffect(() => { if (receivedTurn && authoritative && ((authoritative.id === receivedTurn.id && turnProgress(authoritative) >= turnProgress(receivedTurn)) || authoritative.acceptanceOrder > receivedTurn.acceptanceOrder)) setReceivedTurn(undefined); }, [receivedTurn, authoritative]);
+  useEffect(() => { if (receivedTurn && authoritative && ((authoritative.id === receivedTurn.id && turnProgress(authoritative) >= turnProgress(receivedTurn)) || compareTurnOrder(authoritative, receivedTurn) > 0)) setReceivedTurn(undefined); }, [receivedTurn, authoritative]);
 
   // ── The first input: start the Agent, apply what was chosen for it, send it once ────────────
   const starting = useRef(false); const delivering = useRef(false); const attempted = useRef<string>(undefined);
@@ -241,12 +256,18 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
   }
 
   // ── Sending into a ready Agent ────────────────────────────────────────────────────────────
-  async function submit(retry = false) {
+  async function submit(delivery: Delivery = 'queue', retry = false) {
     const { draft: current, operation } = store.getSnapshot();
-    if (operation || (!retry && (!canSend || current.uncertain))) return;
-    const attempt = retry ? current.uncertain : { text: current.text, commandId: current.commandId, ...(current.attachments?.length ? { attachments: current.attachments } : {}) };
+    if (operation || current.edit || (!retry && (!canSend || current.uncertain))) return;
+    if (!retry && delivery !== 'queue' && (!followupTurn || followupTurn.pendingGuideId)) return;
+    const attempt = retry ? current.uncertain : {
+      text: current.text, commandId: current.commandId,
+      ...(delivery !== 'queue' && followupTurn ? { followup: { delivery, turnId: followupTurn.id } } : {}),
+      ...(current.attachments?.length ? { attachments: current.attachments } : {}),
+    };
     if (!attempt?.text.trim()) return;
-    const payload = { sessionId, text: attempt.text, ...(attempt.attachments?.length ? { attachments: attempt.attachments } : {}) };
+    const payload = { sessionId, text: attempt.text, ...(attempt.attachments?.length ? { attachments: attempt.attachments } : {}),
+      ...(attempt.followup ? { followup: attempt.followup } : {}) };
     const checked = sendTextSchema.safeParse(payload);
     if (!checked.success) { setError(checked.error.issues[0]?.message ?? '输入无效'); return; }
     // A retry must reach the receipt lookup with its original command ID even after the Run ends.
@@ -260,11 +281,13 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
     store.save({ ...current, uncertain: attempt });
     try {
       const receipt = await runtime.command<CommandReceipt<Turn>>('sessions.sendText', payload, attempt.commandId, { version: 1 });
-      if (receipt.result.state !== 'queued' && receipt.result.state !== 'accepted') setReceivedTurn(receipt.result);
+      if (attempt.followup) jumpToLatest();
+      else if (!queuedTurn(receipt.result)) setReceivedTurn(receipt.result);
       const latest = store.getSnapshot().draft;
       store.save({ text: latest.commandId === attempt.commandId ? '' : latest.text, attachments: JSON.stringify(latest.attachments ?? []) === JSON.stringify(attempt.attachments ?? []) ? [] : latest.attachments ?? [], commandId: crypto.randomUUID() });
     } catch (failure) {
-      if (rejectedSendCodes.has(String(failureCode(failure)))) { const { text, attachments = [] } = store.getSnapshot().draft; store.save({ text, attachments, commandId: crypto.randomUUID() }); }
+      const code = String(failureCode(failure));
+      if (rejectedSendCodes.has(code) || followupErrors.has(code)) { const { text, attachments = [] } = store.getSnapshot().draft; store.save({ text, attachments, commandId: crypto.randomUUID() }); }
       setError(failed(failure, '发送结果未确认'));
     } finally { store.setOperation(null); }
   }
@@ -275,12 +298,17 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
     catch (failure) { setError(failed(failure, '取消结果未确认，可重试')); }
     finally { store.setOperation(null); }
   }
-  async function queueAction(name: 'removeQueuedTurn' | 'continueQueue', id: string) {
+  async function queueAction(name: 'removeQueuedTurn' | 'continueQueue' | 'changeQueuedTurn', payload: QueuedTurnChange | { turnId: string } | { sessionId: string; runId: string; allowNewContext: boolean }) {
     if (store.getSnapshot().operation) return;
-    const key = name === 'removeQueuedTurn' ? `${name}:${id}` : `${name}:${id}:${allowNewContext}`;
+    const key = `${name}:${JSON.stringify(payload)}`;
     const commandId = queueCommands.current.get(key) ?? crypto.randomUUID(); queueCommands.current.set(key, commandId);
     store.setOperation('turn-control'); setError('');
-    try { await runtime.command(`sessions.${name}`, name === 'removeQueuedTurn' ? { turnId: id } : { sessionId, runId: id, allowNewContext }, commandId, { version: 1 }); queueCommands.current.delete(key); }
+    try {
+      await runtime.command(`sessions.${name}`, payload, commandId, { version: 1 });
+      queueCommands.current.delete(key);
+      if ('action' in payload && payload.action === 'sendNow') jumpToLatest();
+      return true;
+    }
     catch (failure) {
       switch (failureCode(failure)) {
         case 'RUN_NOT_READY':
@@ -289,11 +317,35 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
         case 'QUEUE_NEW_CONTEXT_CONFIRMATION_REQUIRED':
           setError('请确认在本次连接中发送待发消息，再继续队列。');
           break;
+        case 'QUEUE_EDIT_EXPIRED':
+        case 'TURN_ALREADY_DISPATCHED':
+          if ('action' in payload && payload.action === 'unlock') return true;
+          setError(failed(failure, '消息已解锁，请确认队列状态。'));
+          break;
         default:
           setError(failed(failure, '队列操作结果未确认，可重试'));
       }
     }
     finally { store.setOperation(null); }
+  }
+  const changeQueue = (change: QueuedTurnChange) => queueAction('changeQueuedTurn', change);
+  async function beginEdit(turnId: string, text: string) {
+    const editId = crypto.randomUUID();
+    if (!await changeQueue({ action: 'lock', turnId, editId, expectedText: text })) return;
+    store.save({ ...store.getSnapshot().draft, edit: { turnId, editId, text } });
+    requestAnimationFrame(() => document.getElementById(`message-${sessionId}`)?.focus({ preventScroll: true }));
+  }
+  async function finishEdit(save: boolean) {
+    if (!edit || busy) return;
+    const { turnId, editId, text } = edit;
+    if (save && (!text.trim() || editLost)) return;
+    if (save) {
+      const checked = sendTextSchema.shape.text.safeParse(text);
+      if (!checked.success) { setError(checked.error.issues[0]?.message ?? '输入无效'); return; }
+    }
+    if (!editLost && !await changeQueue(save ? { action: 'edit', turnId, editId, text } : { action: 'unlock', turnId, editId })) return;
+    const { edit: _closed, ...original } = store.getSnapshot().draft;
+    store.save(original);
   }
   async function configure(change: ConfigurationChange) {
     if (execution?.state !== 'ready' || !execution.negotiated || configurationPending || turn?.state === 'cancelling' || !sessionOpen || store.getSnapshot().operation) return;
@@ -310,50 +362,77 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
   }
   const attachments = draft.attachments ?? [];
   const locked = busy || Boolean(draft.uncertain) || waiting;
-  const inputContext: SessionInputContext = { version: 1, sessionId, attachments, disabled: locked, onAttachmentsChange(next) { const { draft: current, operation } = store.getSnapshot(); if (!operation && !current.uncertain && !waiting) store.save({ ...current, attachments: next, commandId: crypto.randomUUID() }); } };
+  const inputContext: SessionInputContext = { version: 1, sessionId, attachments, disabled: locked || Boolean(edit), onAttachmentsChange(next) { const { draft: current, operation } = store.getSnapshot(); if (!operation && !current.uncertain && !current.edit && !waiting) store.save({ ...current, attachments: next, commandId: crypto.randomUUID() }); } };
   const firstStage = waiting && !pending.error ? firstStages[pending.stage] ?? '' : '';
   const sendingNow = operation === 'send' || Boolean(firstStage) && pending.stage !== 'starting';
   // The waiting first input can be stopped while its Run exists but the message itself has not gone
   // out: starting once the Run is up (endRun), configuring until the pipeline halts. A startRun
   // still in flight has no Run to end, and a sent message cannot be taken back.
   const firstStoppable = waiting && !pending.error && canStop && (pending.stage === 'starting' || pending.stage === 'configuring');
-  const primary = firstStoppable
+  const delivery = followupTurn ? defaultDelivery : 'queue';
+  const canSubmit = canSend && !locked && Boolean(inputValue.trim());
+  const send = () => edit ? void finishEdit(true) : void submit(delivery);
+  const primary = edit
+    ? { kind: 'send' as const, label: '保存排队消息', disabled: busy || editLost || !edit.text.trim(), onClick: send }
+    : firstStoppable
     ? { kind: 'stop' as const, label: '停止', disabled: busy, onClick: () => void change('stop') }
     : working && !draft.text.trim() && !waiting
       ? { kind: 'stop' as const, label: '取消当前轮次', disabled: busy || turn?.state === 'cancelling', onClick: () => void cancelTurn() }
-      : { kind: sendingNow ? 'sending' as const : 'send' as const, label: working || paused ? '加入队列' : '发送消息', disabled: busy || !canSend || !draft.text.trim() || Boolean(draft.uncertain), onClick: () => void submit() };
+      : { kind: sendingNow ? 'sending' as const : 'send' as const, label: working || paused ? deliveryLabels[delivery] : '发送消息',
+        disabled: !canSubmit || Boolean(delivery === 'guide' && followupTurn?.pendingGuideId), onClick: send };
   const configurationError = execution?.state === 'ready' && configurationResult?.state === 'failed' ? configurationResult.reason : undefined;
   const headerControls = runtime.bootstrap.ui.providers['aork.sessions.header@1'] === 'sessions:header';
   const trouble = error || queryError || timelineError || configurationError || (!headerControls && controlError);
   const startFailure = state === 'stopped' && !execution?.processIdentity && !pending.first ? runReason : undefined;
-  const showRunHint = (!trouble && !pending.error && !firstStage) || ((state === 'stopped' || state === 'not-started') && !waiting);
+  const showRunHint = (!trouble && !pending.error && !firstStage) || ((state === 'stopped' || state === 'not-started') && !waiting)
+    || Boolean(followupTurn && inputValue.trim() && !waiting);
   const directoryLost = entry !== undefined && entry.environment.directory.status !== 'available';
-  const configLocked = !sessionOpen || state !== 'ready' || locked || turn?.state === 'cancelling';
+  const configLocked = !sessionOpen || state !== 'ready' || locked || Boolean(edit) || turn?.state === 'cancelling';
   const currentConfig = {
     modeId: negotiated?.modes?.currentModeId,
     options: Object.fromEntries(negotiated?.configOptions.map(option => [option.id, String(option.currentValue)]) ?? []),
   };
-  return <ComposerCard variant="docked" inputId={`message-${sessionId}`} value={draft.text} onChange={text => store.save({ ...store.getSnapshot().draft, text, commandId: crypto.randomUUID() })} onSubmit={() => void submit()} placeholder={firstStage || (working || paused ? '追加消息（排队到本轮之后）…' : '描述你想完成的工作…')} maxLength={16000} inputLabel="消息输入" locked={locked}
-    accessories={<AttachmentList attachments={attachments} disabled={locked} onRemove={item => inputContext.onAttachmentsChange(attachments.filter(value => value !== item))} />}
+  const placeholder = edit ? '编辑排队消息…' : delivery === 'guide' ? '引导当前任务…'
+    : working || paused ? '追加消息（排队到本轮之后）…' : '描述你想完成的工作…';
+  const alternatives: Delivery[] = delivery === 'guide' ? ['queue', 'startNow'] : supportsGuide ? ['startNow', 'guide'] : ['startNow'];
+  return <ComposerCard variant="docked" inputId={`message-${sessionId}`} value={inputValue}
+    onChange={text => {
+      const { draft: current } = store.getSnapshot();
+      store.save(current.edit ? { ...current, edit: { ...current.edit, text } } : { ...current, text, commandId: crypto.randomUUID() });
+    }} onSubmit={send} modifiedSubmit={followupTurn && !edit && inputValue.trim()
+      ? { label: deliveryLabels[modified], disabled: !canSubmit || Boolean(modified !== 'queue' && followupTurn.pendingGuideId), run: () => void submit(modified) } : undefined}
+    placeholder={firstStage || placeholder} maxLength={16000} inputLabel="消息输入" locked={locked}
+    accessories={edit ? <div className={chip.editBar}>
+      <span>{editLost ? '此消息已解锁，请复制需要保留的修改' : '编辑排队消息'}</span>
+      <button type="button" className={chip.link} disabled={busy} onClick={() => void finishEdit(false)}>取消编辑</button>
+    </div> : <AttachmentList attachments={attachments} disabled={locked} onRemove={item => inputContext.onAttachmentsChange(attachments.filter(value => value !== item))} />}
     leading={<>
       {runtime.renderView(SESSION_INPUT_OPTIONS, inputContext)}
       {negotiated && <PermissionChip negotiated={negotiated} current={currentConfig} pending={configurationPending} disabled={configLocked} onChange={change => void configure(change)} />}
     </>}
     trailing={negotiated && <ConfigChips negotiated={negotiated} current={currentConfig} pending={configurationPending} disabled={configLocked} onChange={change => void configure(change)} />}
     primary={primary}
-    onStop={() => { if (firstStoppable) void change('stop'); else void cancelTurn(); }}
+    onStop={() => { if (edit) void finishEdit(false); else if (firstStoppable) void change('stop'); else void cancelTurn(); }}
     above={<>
-      <QueuePanel queued={queued} timeline={timeline} paused={paused} newContext={newContext} allowNewContext={allowNewContext}
-        onAllowNewContext={value => setApprovedRun(value ? readyRun?.runId : undefined)} busy={busy}
-        onRemove={id => void queueAction('removeQueuedTurn', id)}
-        action={showQueueReconnect ? { label: '重新连接 Agent', disabled: busy || !canStart, run: () => void change('start') }
-          : readyRun ? { label: '继续队列', disabled: busy || !canContinue, run: () => { if (canContinue) void queueAction('continueQueue', readyRun.runId); } } : undefined} />
       <TaskDock plan={timeline?.plan} running={working} />
       <ComposerActivity runtime={runtime} timeline={timeline} execution={taskExecution} />
+      <QueuePanel queued={queued} timeline={timeline} paused={paused} newContext={newContext} allowNewContext={allowNewContext}
+        onAllowNewContext={value => setApprovedRun(value ? readyRun?.runId : undefined)} busy={busy}
+        onRemove={turnId => void queueAction('removeQueuedTurn', { turnId })}
+        onSendNow={followupTurn && !followupTurn.pendingGuideId && canSend
+          ? turnId => void changeQueue({ action: 'sendNow', turnId, activeTurnId: followupTurn.id }) : undefined}
+        onMove={(turnId, beforeTurnId) => void changeQueue({ action: 'move', turnId, beforeTurnId })}
+        onEdit={edit || locked ? undefined : beginEdit} editingTurnId={edit?.turnId}
+        onUnlock={turnId => {
+          const editId = queued.find(item => item.id === turnId)?.queueEditId;
+          if (editId) void changeQueue({ action: 'unlock', turnId, editId });
+        }}
+        action={showQueueReconnect ? { label: '重新连接 Agent', disabled: busy || !canStart, run: () => void change('start') }
+          : readyRun ? { label: '继续队列', disabled: busy || !canContinue, run: () => { if (canContinue) void queueAction('continueQueue', { sessionId, runId: readyRun.runId, allowNewContext }); } } : undefined} />
     </>}
     under={<>
       {operation === 'send' && <p className={chip.status} role="status">正在提交消息…</p>}
-      {draft.uncertain && operation !== 'send' && <p className={chip.status} role="status">发送结果未确认。<button type="button" className={chip.link} disabled={busy} onClick={() => void submit(true)}>重试原输入</button>（重试会查询或受理同一条输入，不会创建另一轮）</p>}
+      {draft.uncertain && operation !== 'send' && <p className={chip.status} role="status">发送结果未确认。<button type="button" className={chip.link} disabled={busy} onClick={() => void submit('queue', true)}>重试原输入</button>（重试会查询或受理同一条输入，不会创建另一轮）</p>}
       {pending.error && <p className={chip.status} role="alert" data-tone="error">{pending.error}</p>}
       {trouble && <p className={chip.status} role="alert" data-tone="error">{trouble}</p>}
       {startFailure && <p className={chip.status} role="alert" data-tone="error">{startFailure}</p>}
@@ -361,7 +440,13 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
       {showRunHint && <p className={chip.status} data-run-state={state}>
         {state === 'not-started' && <>{stateLabels['not-started']} · <button type="button" className={chip.link} disabled={busy || !canStart} onClick={() => void change('start')}>启动运行</button>，或直接发送消息</>}
         {state === 'starting' && stateLabels.starting}
-        {state === 'ready' && (working || paused ? 'Enter 加入队列 · Shift+Enter 换行 · 连按两次 Esc 停止' : 'Enter 发送 · Shift+Enter 换行')}
+        {state === 'ready' && (edit ? 'Enter 保存 · Shift+Enter 换行' : followupTurn && inputValue.trim() ? <span className={chip.followups}>
+          <span>Enter {deliveryLabels[delivery]}</span>
+          {alternatives.map(action => <button key={action} type="button" className={chip.link} aria-label={deliveryLabels[action]}
+            title={action === 'startNow' ? '中断当前响应，优先发送此消息' : action === 'guide' ? '不打断当前任务，补充指令' : '当前任务结束后按顺序发送'}
+            disabled={!canSubmit || Boolean(action !== 'queue' && followupTurn.pendingGuideId)}
+            onClick={() => void submit(action)}>{action === modified && <kbd>{shortcut}</kbd>}{deliveryLabels[action]}</button>)}
+        </span> : working || paused ? `Enter ${deliveryLabels[delivery]} · Shift+Enter 换行 · 连按两次 Esc 停止` : 'Enter 发送 · Shift+Enter 换行')}
         {state === 'stopping' && stateLabels.stopping}
         {state === 'stopped' && headerControls && (showQueueReconnect ? '重新连接后可继续队列' : '发送消息时自动连接 Agent')}
         {state === 'stopped' && !headerControls && <>{stateLabels.stopped}{!showQueueReconnect && <> · <button type="button" className={chip.link} disabled={busy || !canStart} onClick={() => void change('start')}>重新连接 Agent</button></>}</>}

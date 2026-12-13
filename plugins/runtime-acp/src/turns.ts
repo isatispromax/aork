@@ -5,7 +5,7 @@ import type * as acpUnstable from '@agentclientprotocol/sdk/unstable';
 import { AorkError } from '@aork/sdk';
 import { formatPromptAuthenticationError } from '@aork/contracts/agent';
 import type { OwnerDescriptor, ServerPluginContext, SyncTransaction } from '@aork/sdk/server';
-import { runtimeTurnFactSchema, type RuntimeTurnFact } from '@aork/contracts/runtime';
+import { runtimeTurnFactSchema, type RuntimeTurnFact, type SteerInput } from '@aork/contracts/runtime';
 import { permissionFactSchema, permissionSchema, type PermissionInteraction } from '@aork/contracts/interaction';
 import { promptContentSchema } from '@aork/contracts/input';
 import type { PromptContent,NegotiatedInput } from '@aork/contracts/input';
@@ -13,10 +13,12 @@ import { planEntrySchema } from '@aork/contracts/session';
 import type { PlanEntry, ToolDisplay, WorkflowDetail } from '@aork/contracts/session';
 import type { InputContent } from '@aork/contracts/structured-input';
 import { structuredInputSchema, structuredInputFactSchema, inputDiagnosticFactSchema, inputSubmissionSchema, validateInputContent, nativeInputRequestSchema, type StructuredInput, type InputSubmission } from '@aork/contracts/structured-input';
-import { sendTextSchema, type Turn } from '@aork/contracts/session';
+import { sendTextSchema, turnSchema, type Turn } from '@aork/contracts/session';
+import { requestSteer, unconfirmedSteer, type SteeringProtocol, type SteeringResult } from './steering.js';
 import type { Operation, operationRepository, PromptOperation, ResponseOperation } from './persistence/repository.js';
 import { clipToBytes, jsonBytes, toolOutputOf } from './tool-output.js';
 import { workflowTaskDetail, workflowToolDetail } from './workflow.js';
+import { backgroundShellDetail, shellCommand, shellTaskPatch } from './background-shell.js';
 type Repository = ReturnType<typeof operationRepository>;
 
 // RequestError.message and .data may contain credentials, request URLs and private output.
@@ -41,7 +43,7 @@ interface WorkflowRow {
     hasWireSnapshot: boolean;
     journal?: { lastRead: number; finalReads: number };
 }
-interface BackgroundSubagentRow {
+interface BackgroundToolRow {
     fact: ToolFact;
     nativeKey: string;
     ambiguous?: true;
@@ -84,6 +86,9 @@ interface LiveTurn {
     rateLimitedTurn?: string;
     cancelTimer?: ReturnType<typeof setTimeout>;
     prompt?: Promise<void>;
+    steeringProtocol?: SteeringProtocol;
+    steerDelivery?: Promise<void>;
+    settling?: true;
     tools: Map<string, RuntimeTurnFact & {
         kind: 'tool';
     }>;
@@ -92,7 +97,7 @@ interface LiveTurn {
     recentToolIds: Set<string>;
     /** Workflow jobs can keep reporting after their originating prompt has settled. */
     workflows: Map<string, WorkflowRow>;
-    backgroundSubagents: Map<string, BackgroundSubagentRow>;
+    backgroundTools: Map<string, BackgroundToolRow>;
     workflowSnapshotReader?: WorkflowSnapshotReader;
     workflowPoll?: ReturnType<typeof setTimeout>;
     workflowReadPending?: true;
@@ -107,7 +112,7 @@ interface QuestionRow {
 }
 const active = (op: PromptOperation) => op.state !== 'terminal';
 const MAX_WORKFLOWS = 128;
-const MAX_BACKGROUND_SUBAGENTS = 128;
+const MAX_BACKGROUND_TOOLS = 128;
 const MAX_RECENT_TOOL_IDS = 2000;
 const WORKFLOW_REFRESH_MS = 1200;
 
@@ -115,14 +120,25 @@ function displayToolId(id: string): string {
     return id.length <= 200 ? id : `long:${createHash('sha256').update(id).digest('hex')}`;
 }
 
+function toolKey(nativeId: string): string {
+    return nativeId.length > 200 ? `hashed:${displayToolId(nativeId)}` : `native:${nativeId}`;
+}
+
 function settledTool(status: ToolDisplay['status']): boolean {
     return status === 'completed' || status === 'failed';
 }
 
-function markSubagentTrackingUnavailable(fact: ToolFact): ToolFact {
+function settledBackgroundTool(tool: ToolDisplay) {
+    const detail = tool.detail;
+    return detail?.kind === 'bash' ? !['pending', 'in_progress'].includes(detail.status) : settledTool(tool.status);
+}
+
+function markTrackingUnavailable(fact: ToolFact): ToolFact {
     const { tool } = fact;
     const { detail } = tool;
-    if (detail?.kind !== 'subagent' || detail.background !== true || settledTool(tool.status)) return fact;
+    if (settledBackgroundTool(tool)) return fact;
+    if (detail?.kind === 'bash') return boundToolFact({ ...fact, tool: { ...tool, detail: { ...detail, status: 'unknown' } } });
+    if (detail?.kind !== 'subagent' || detail.background !== true) return fact;
     return boundToolFact({ ...fact, tool: { ...tool, detail: { ...detail, trackingUnavailable: true } } });
 }
 
@@ -423,7 +439,7 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
         }
         return undefined;
     }
-    function publishTrackedTool(run: LiveTurn, fact: ToolFact, followUp?: 'workflowUpdate' | 'backgroundSubagentUpdate') {
+    function publishTrackedTool(run: LiveTurn, fact: ToolFact, followUp?: 'workflowUpdate' | 'backgroundSubagentUpdate' | 'backgroundBashUpdate') {
         const reported = followUp ? boundToolFact({ ...fact, [followUp]: true }) : fact;
         void ingest(run, jsonBytes(reported) + 1000, () => context.transactions.run(tx => {
             const origin = repository.prompt(fact.turnId, tx);
@@ -436,16 +452,47 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
             }
         }));
     }
-    function retainBackgroundSubagent(run: LiveTurn, nativeKey: string, fact: ToolFact): boolean {
+    function retainBackgroundTool(run: LiveTurn, nativeKey: string, fact: ToolFact): boolean {
         const { toolCallId, detail } = fact.tool;
-        if (detail?.kind !== 'subagent' || detail.background !== true) return false;
-        const rows = run.backgroundSubagents;
-        if (!rows.has(toolCallId) && rows.size >= MAX_BACKGROUND_SUBAGENTS) {
-            const settled = [...rows].find(([, row]) => settledTool(row.fact.tool.status));
+        if (detail?.kind !== 'bash' && !(detail?.kind === 'subagent' && detail.background === true)) return false;
+        const rows = run.backgroundTools;
+        if (!rows.has(toolCallId) && rows.size >= MAX_BACKGROUND_TOOLS) {
+            const settled = [...rows].find(([, row]) => settledBackgroundTool(row.fact.tool));
             if (!settled) return false;
             rows.delete(settled[0]);
         }
         rows.set(toolCallId, { nativeKey, fact });
+        return true;
+    }
+    function shellTask(run: LiveTurn, update: Record<string, unknown>, taskId: string, nativeToolId: string | undefined) {
+        const spawn = update.sessionUpdate === 'async_task_spawned';
+        const byTask = [...run.backgroundTools.values()].find(({ fact }) =>
+            fact.tool.detail?.kind === 'bash' && fact.tool.detail.taskId === taskId);
+        if (spawn ? update.taskType !== 'shell' : !byTask) return false;
+        const byTool = nativeToolId ? run.backgroundTools.get(nativeToolId) : undefined;
+        const row = byTask ?? byTool;
+        const key = nativeToolId ? toolKey(String(update.toolCallId)) : undefined;
+        if (row?.ambiguous || (row && row.fact.tool.detail?.kind !== 'bash') ||
+            (byTool && row !== byTool) || (row && key && row.nativeKey !== key && row.nativeKey !== 'task:' + taskId)) return true;
+        const live = current(run);
+        const origin = row?.fact ?? (live && base(live));
+        if (!origin) return true;
+        const id = row?.fact.tool.toolCallId ?? nativeToolId ?? `bash:${createHash('sha256').update(taskId).digest('hex')}`;
+        const prior = row?.fact.tool ?? run.tools.get(id)?.tool;
+        const previous = prior?.detail;
+        if ((!prior && run.recentToolIds.has(id)) || (previous && previous.kind !== 'bash')) return true;
+        const patch = shellTaskPatch(update, taskId, previous);
+        if (!patch) return true;
+        const input = prior?.input ?? (origin.turnId === live?.turnId ? shellCommand(run.raw.get(id)?.input) : undefined);
+        const fact = boundToolFact({ runId: origin.runId, generation: origin.generation, hostEpoch: origin.hostEpoch, turnId: origin.turnId, kind: 'tool', tool: {
+            toolCallId: id, turnId: origin.turnId, name: 'Bash', kind: 'execute', title: patch.detail.description ?? 'Bash',
+            status: 'in_progress', ...prior, ...(input ? { input } : {}), ...patch,
+        } });
+        if (row && isDeepStrictEqual(row.fact, fact)) return true;
+        const nativeKey = row?.nativeKey ?? key ?? 'task:' + taskId;
+        if (!retainBackgroundTool(run, nativeKey, fact)) return true;
+        if (origin.turnId === live?.turnId) run.tools.set(id, fact);
+        publishTrackedTool(run, fact, row ? 'backgroundBashUpdate' : undefined);
         return true;
     }
     function storeWorkflow(run: LiveTurn, row: WorkflowRow, previous: WorkflowRow | undefined) {
@@ -592,13 +639,56 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
             void ingest(run, 1000, () => flushInvalidations(run));
         }
     }
+    function reportSteer(tx: SyncTransaction, op: PromptOperation, guideId: string, result: SteeringResult) {
+        // On restart the Session may already have projected 'cancelling' as 'interrupted'.
+        // Preserve the durable cancellation here so an unsent guide cannot re-enter its queue.
+        if (op.cancelRequested && result.outcome === 'promptRequired') {
+            result = { outcome: 'failed', reason: '当前轮次已取消，引导未发送。' };
+        }
+        append(tx, op, { kind: 'steer', guideId, ...result });
+    }
+    function closePrompt(tx: SyncTransaction, op: PromptOperation) {
+        const { steer, settledGuideIds: _ids, ...rest } = op;
+        // A pending guide has never left the Host. An attempted one must not be replayed.
+        if (steer) reportSteer(tx, op, steer.guideId, steer.state === 'pending' ? { outcome: 'promptRequired' } : unconfirmedSteer);
+        repository.updatePrompt(tx, { ...rest, state: 'terminal' });
+    }
+    /** The original prompt can finish before the extension reply. Keep the Turn open
+     * until that reply is committed, without blocking the ordered notification lane. */
+    function settlePrompt(run: LiveTurn, apply: () => void) {
+        run.settling = true;
+        if (run.cancelTimer) clearTimeout(run.cancelTimer);
+        const finish = () => ingest(run, 1000, apply);
+        return run.steerDelivery ? run.steerDelivery.then(finish) : finish();
+    }
+    function dispatchSteer(run: LiveTurn, guideId: string) {
+        if (!run.steeringProtocol || run.steerDelivery || run.settling) return;
+        const guide = context.transactions.run(tx => {
+            const prompt = current(run, tx);
+            if (prompt?.steer?.state !== 'pending' || prompt.steer.guideId !== guideId || prompt.cancelRequested) return;
+            const parent = repository.get(prompt.runId, tx);
+            if (!parent || parent.stopRequested || parent.state !== 'ready' || parent.launch.run.generation !== prompt.generation
+                || parent.launch.run.hostEpoch !== prompt.hostEpoch || prompt.hostEpoch !== context.owner.hostEpoch) return;
+            repository.updatePrompt(tx, { ...prompt, steer: { ...prompt.steer, state: 'attempting' } });
+            return prompt.steer;
+        });
+        if (!guide) return;
+        run.steerDelivery = requestSteer(run.agent, run.steeringProtocol, run.nativeSessionId, guide)
+            .then(result => ingest(run, 1000, () => context.transactions.run(tx => {
+                const prompt = current(run, tx);
+                if (prompt?.steer?.state !== 'attempting' || prompt.steer.guideId !== guideId) return;
+                const { steer: _sent, ...rest } = prompt;
+                repository.updatePrompt(tx, { ...rest, settledGuideIds: [...(rest.settledGuideIds ?? []), guideId] });
+                reportSteer(tx, prompt, guideId, result);
+            }))).catch(() => fatal(run)).finally(() => { delete run.steerDelivery; });
+    }
     function terminal(run: LiveTurn, state: Turn['state'], failure?: string | ReturnType<typeof promptRejection>, stopReason?: string, dispatchPaused?: boolean) { context.transactions.run(tx => { const op = current(run, tx); if (!op)
-        return; repository.updatePrompt(tx, { ...op, state: 'terminal' });
+        return; closePrompt(tx, op);
         // Before the Turn closes, every form still open reads as unanswered.
         for (const row of run.questions.values()) settleQuestion(tx, run, row, 'cancelled');
         const detail = typeof failure === 'string' ? { reason: failure } : failure;
         append(tx, op, { kind: 'state', state, ...detail, ...(stopReason ? { stopReason } : {}), ...(dispatchPaused === undefined ? {} : { dispatchPaused }) }); }); if (run.cancelTimer)
-        clearTimeout(run.cancelTimer); delete run.cancelTimer; delete run.active; delete run.cancelSent; run.tools.clear();
+        clearTimeout(run.cancelTimer); delete run.cancelTimer; delete run.active; delete run.cancelSent; delete run.settling; run.tools.clear();
         for (const id of run.raw.keys()) {
             run.recentToolIds.delete(id);
             run.recentToolIds.add(id);
@@ -610,12 +700,15 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
     context.transactions.run(tx => { for (const op of repository.prompts(tx)) {
         if (!active(op) || op.hostEpoch === context.owner.hostEpoch)
             continue;
-        repository.updatePrompt(tx, { ...op, state: 'terminal' });
+        closePrompt(tx, op);
         append(tx, op, { kind: 'state', dispatchPaused: true, state: op.state === 'pending' ? 'accepted' : op.progress ? 'interrupted' : 'delivery_unknown', reason: 'Host restarted before a definitive prompt result; no input is automatically resent.' });
     } });
     function inputFailure(parent:Operation,input:{content?:PromptContent[];text:string;configurationRevision?:number|undefined;configuration?:NegotiatedInput|undefined}){
         if(parent.launch.run.negotiated?.revision!==input.configurationRevision||!isDeepStrictEqual(parent.launch.run.negotiated,input.configuration)||parent.launch.run.configuration&&['accepted','dispatching','delivery_unknown'].includes(parent.launch.run.configuration.state))return 'Run configuration changed before input dispatch. Submit a new input using the current Run options.';
-        const parsed=promptContentSchema.array().min(1).max(5).safeParse(input.content??[{type:'text',text:input.text}]);if(!parsed.success||Buffer.byteLength(JSON.stringify(parsed.data))>512*1024)return 'Captured input no longer satisfies supported prompt bounds.';
+        return contentFailure(parent, input.content ?? [{ type: 'text', text: input.text }]);
+    }
+    function contentFailure(parent: Operation, content: PromptContent[]) {
+        const parsed=promptContentSchema.array().min(1).max(5).safeParse(content);if(!parsed.success||Buffer.byteLength(JSON.stringify(parsed.data))>512*1024)return 'Captured input no longer satisfies supported prompt bounds.';
         for(const block of parsed.data){const capabilities=parent.launch.run.negotiated?.prompt;if(block.type==='image'?!capabilities?.image:block.type==='audio'?!capabilities?.audio:block.type==='resource'?!capabilities?.embeddedContext:false)return 'Run does not support the captured prompt content.';}
     }
     context.transactions.run(tx=>{for(const response of repository.responses(tx)){if(response.state==='terminal'||response.interaction.hostEpoch===context.owner.hostEpoch)continue;const value={...response.interaction,state:response.state==='attempting'?'delivery_unknown' as const:'expired' as const,...('kind' in response.interaction?{selectedAction:response.submission?.action}:{selectedOptionId:response.optionId}),reason:'Host restarted; interaction responses are never automatically resent.'};repository.putResponse(tx,{...response,state:'terminal',interaction:value});emit(tx,value.id,{principal:repository.get(value.runId,tx)!.launch.principal,interaction:value});}});
@@ -680,7 +773,7 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
             if(!channel.invalidated)finishResponse(run,channel,success?'responded':channel.response?'delivery_unknown':'expired',success?undefined:'Interaction response delivery is uncertain; it will not be resent.');
         },
         facts: facts.source, permissions: permissions.source, inputs:inputs.source, diagnostics:diagnostics.source,
-        ready(op: Operation, agent: acp.ClientContext, nativeSessionId: string, stop: LiveTurn['stop'], workflowSnapshotReader?: WorkflowSnapshotReader) { runs.set(op.launch.run.runId, { op, agent, nativeSessionId, stop, tail: Promise.resolve(), pendingBytes: 0, pendingFrames: 0, sequence: 0, channels: new Map(), outbound:new Map(), closed: false, failed: false, invalidations: [], tools: new Map(), raw: new Map(), recentToolIds: new Set(), workflows: new Map(), backgroundSubagents: new Map(), ...(workflowSnapshotReader ? { workflowSnapshotReader } : {}), questions: new Map() }); },
+        ready(op: Operation, agent: acp.ClientContext, nativeSessionId: string, stop: LiveTurn['stop'], workflowSnapshotReader?: WorkflowSnapshotReader, steeringProtocol?: SteeringProtocol) { runs.set(op.launch.run.runId, { op, agent, nativeSessionId, stop, ...(steeringProtocol ? { steeringProtocol } : {}), tail: Promise.resolve(), pendingBytes: 0, pendingFrames: 0, sequence: 0, channels: new Map(), outbound:new Map(), closed: false, failed: false, invalidations: [], tools: new Map(), raw: new Map(), recentToolIds: new Set(), workflows: new Map(), backgroundTools: new Map(), ...(workflowSnapshotReader ? { workflowSnapshotReader } : {}), questions: new Map() }); },
         accept(tx: SyncTransaction, owner: OwnerDescriptor, input: {
             turnId: string;
             runId: string;
@@ -698,6 +791,33 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
             if(failure){const failed={...input,hostEpoch:context.owner.hostEpoch,state:'terminal' as const,progress:false,cancelRequested:false};repository.insertPrompt(tx,failed);append(tx,failed,{kind:'state',state:'failed',reason:failure});return;}
             repository.insertPrompt(tx, { ...input, hostEpoch: context.owner.hostEpoch, state: 'pending', progress: false, cancelRequested: false });
         },
+        steer(tx: SyncTransaction, owner: OwnerDescriptor, input: SteerInput) {
+            context.verifyOwner(owner);
+            const parent = repository.get(input.runId, tx);
+            const run = runs.get(input.runId);
+            if (!admissionOpen() || !parent || !run || run.closed || parent.stopRequested || parent.state !== 'ready'
+                || parent.launch.owner.pluginId !== owner.pluginId || parent.launch.run.generation !== input.generation
+                || parent.launch.run.hostEpoch !== context.owner.hostEpoch) {
+                throw new AorkError('RUN_NOT_READY', 'Run is unavailable for steering', 409);
+            }
+            if (!run.steeringProtocol || !parent.launch.run.negotiated?.prompt.steering) {
+                throw new AorkError('STEER_UNSUPPORTED', '当前 Agent 不支持运行中引导。', 409);
+            }
+            const prompt = repository.prompt(input.turnId, tx);
+            if (!prompt || !active(prompt) || prompt.cancelRequested || run.settling || prompt.runId !== input.runId
+                || prompt.generation !== input.generation || prompt.hostEpoch !== context.owner.hostEpoch
+                || (prompt.state !== 'pending' && run.active !== prompt.turnId)) {
+                throw new AorkError('STEER_TURN_ENDED', '当前轮次已结束或正在取消。', 409);
+            }
+            if (prompt.steer || prompt.settledGuideIds?.includes(input.guideId)) {
+                throw new AorkError('STEER_BUSY', '引导消息已受理，请等待处理结果。', 409);
+            }
+            if (input.guideId === prompt.turnId || !turnSchema.shape.id.safeParse(input.guideId).success
+                || contentFailure(parent, input.content)) {
+                throw new AorkError('STEER_INVALID', '当前 Agent 无法接收该引导内容。', 409);
+            }
+            repository.updatePrompt(tx, { ...prompt, steer: { guideId: input.guideId, content: input.content, state: 'pending' } });
+        },
         cancel(tx: SyncTransaction, owner: OwnerDescriptor, turnId: string) { context.verifyOwner(owner); const op = repository.prompt(turnId, tx); const run = op && repository.get(op.runId, tx); if (!op || !run || run.launch.owner.pluginId !== owner.pluginId || op.hostEpoch !== context.owner.hostEpoch)
             throw new AorkError('TURN_UNAVAILABLE', 'Turn has no current live response channel', 409); if (active(op))
             repository.updatePrompt(tx, { ...op, cancelRequested: true }); },
@@ -706,8 +826,9 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
             const taskId = update.asyncTaskId;
             if (!run || run.closed || sessionId !== run.nativeSessionId || typeof taskId !== 'string' || !taskId.trim() || taskId.length > 200) return;
             const spawn = update.sessionUpdate === 'async_task_spawned';
-            if (spawn && update.taskType !== 'workflow') return;
             const nativeToolId = typeof update.toolCallId === 'string' && update.toolCallId ? displayToolId(update.toolCallId) : undefined;
+            if (shellTask(run, update, taskId, nativeToolId)) return;
+            if (spawn && update.taskType !== 'workflow') return;
             const byTask = findWorkflow(run, undefined, taskId);
             const byTool = nativeToolId === undefined ? undefined : findWorkflow(run, nativeToolId);
             if ((byTask && byTool && byTask !== byTool) || (!spawn && !byTask)) return;
@@ -745,15 +866,15 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
             if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
                 const id = displayToolId(update.toolCallId);
                 // A short native ID may be identical to the displayed hash of a long ID.
-                const nativeKey = update.toolCallId.length > 200 ? `hashed:${id}` : `native:${id}`;
-                const retained = run.backgroundSubagents.get(id);
+                const nativeKey = toolKey(update.toolCallId);
+                const retained = run.backgroundTools.get(id);
                 if (retained && retained.nativeKey !== nativeKey) return;
                 // A new call reusing an earlier ID can still be displayed on its own Turn,
                 // but a subsequent patch has no way to say which of the two calls it updates.
                 if (retained && !retained.ambiguous && update.sessionUpdate === 'tool_call' && retained.fact.turnId !== live?.turnId) {
                     retained.ambiguous = true;
-                    const untracked = markSubagentTrackingUnavailable(retained.fact);
-                    if (untracked !== retained.fact) publishTrackedTool(run, untracked, 'backgroundSubagentUpdate');
+                    const untracked = markTrackingUnavailable(retained.fact);
+                    if (untracked !== retained.fact) publishTrackedTool(run, untracked, untracked.tool.detail?.kind === 'bash' ? 'backgroundBashUpdate' : 'backgroundSubagentUpdate');
                     retained.fact = untracked;
                 }
                 if (retained?.ambiguous && update.sessionUpdate === 'tool_call_update') return;
@@ -768,7 +889,7 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
                 const origin = background?.fact ?? (live && base(live));
                 if (!origin) return;
                 const inCurrentTurn = origin.turnId === live?.turnId;
-                if (background && settledTool(background.fact.tool.status) && update.status !== undefined && update.status !== background.fact.tool.status) return;
+                if (background && settledBackgroundTool(background.fact.tool) && update.status !== undefined && update.status !== background.fact.tool.status) return;
                 if (inCurrentTurn && run.tools.size >= 2000 && !run.tools.has(id)) {
                     fatal(run);
                     return;
@@ -781,13 +902,16 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
                 const text = output?.text;
                 const name = 'name' in update && typeof update.name === 'string' && update.name ? update.name.slice(0, 100) : undefined;
                 const kind = 'kind' in update && typeof update.kind === 'string' ? update.kind.slice(0, 50) : undefined;
-                const detail = detailOf(name ?? prior?.name, raw, inCurrentTurn || update.content != null ? text : undefined, prior?.detail?.kind === 'question' ? undefined : prior?.detail);
-                const input = !inCurrentTurn && !('rawInput' in update) ? prior?.input : inputOf(raw);
+                const status = update.status ?? prior?.status ?? 'pending';
+                const shell = backgroundShellDetail(name ?? prior?.name, kind ?? prior?.kind, raw.input, raw.output, update._meta, status, prior?.detail);
+                const detail = shell ?? detailOf(name ?? prior?.name, raw, inCurrentTurn || update.content != null ? text : undefined, prior?.detail?.kind === 'question' ? undefined : prior?.detail);
+                const input = shell ? shellCommand(raw.input) ?? prior?.input
+                    : !inCurrentTurn && !('rawInput' in update) ? prior?.input : inputOf(raw);
                 let fact = boundToolFact({ runId: origin.runId, generation: origin.generation, hostEpoch: origin.hostEpoch, turnId: origin.turnId, kind: 'tool', tool: {
                     turnId: origin.turnId,
                     toolCallId: id,
                     title: ('title' in update && typeof update.title === 'string' ? update.title : prior?.title ?? 'Agent tool report').slice(0, 500),
-                    status: update.status ?? prior?.status ?? 'pending',
+                    status,
                     ...(text !== undefined ? { text } : {}),
                     ...(output?.output !== undefined ? { output: output.output } : {}),
                     ...(output?.outputTruncated ? { outputTruncated: true } : {}),
@@ -796,11 +920,11 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
                     ...(kind ?? prior?.kind ? { kind: kind ?? prior?.kind } : {}),
                     ...(detail ? { detail } : {}),
                 } });
-                const tracked = !retained?.ambiguous && retainBackgroundSubagent(run, nativeKey, fact);
-                if (!tracked) fact = markSubagentTrackingUnavailable(fact);
+                const tracked = !retained?.ambiguous && retainBackgroundTool(run, nativeKey, fact);
+                if (!tracked) fact = markTrackingUnavailable(fact);
                 if (inCurrentTurn) run.tools.set(id, fact);
                 if (tracked) {
-                    publishTrackedTool(run, fact, background ? 'backgroundSubagentUpdate' : undefined);
+                    publishTrackedTool(run, fact, background ? shell ? 'backgroundBashUpdate' : 'backgroundSubagentUpdate' : undefined);
                     return;
                 }
                 void ingest(run, jsonBytes(fact) + 1000, () => context.transactions.run(tx => { const prompt = current(run, tx); if (!prompt)
@@ -949,10 +1073,10 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
                     run.raw.clear();
                     try {
                         const initiated = context.transactions.run(tx => { const latest = repository.prompt(prompt.turnId, tx)!; const parent = repository.get(prompt.runId, tx); if (!parent || parent.stopRequested || parent.state !== 'ready'||parent.launch.run.runId!==latest.runId||parent.launch.run.generation!==latest.generation||parent.launch.run.hostEpoch!==latest.hostEpoch||latest.hostEpoch!==context.owner.hostEpoch||parent.launch.owner.pluginId!==run.op.launch.owner.pluginId) {
-                            repository.updatePrompt(tx, { ...latest, state: 'terminal' });
+                            closePrompt(tx, latest);
                             append(tx, latest, { kind: 'state', state: 'cancelled', reason: 'Run ended before prompt delivery.' });
                             return false;
-                        } const failure=inputFailure(parent,latest);if(failure){repository.updatePrompt(tx,{...latest,state:'terminal'});append(tx,latest,{kind:'state',state:'failed',reason:failure});return false;} repository.updatePrompt(tx, { ...latest, state: 'attempting' }); append(tx, latest, { kind: 'state', state: latest.cancelRequested ? 'cancelling' : 'dispatching' }); return true; });
+                        } const failure=inputFailure(parent,latest);if(failure){closePrompt(tx, latest);append(tx,latest,{kind:'state',state:'failed',reason:failure});return false;} repository.updatePrompt(tx, { ...latest, state: 'attempting' }); append(tx, latest, { kind: 'state', state: latest.cancelRequested ? 'cancelling' : 'dispatching' }); return true; });
                         if (!initiated) {
                             delete run.active;
                             continue;
@@ -962,13 +1086,13 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
                             continue;
                         }
                         const response = run.agent.request<acp.PromptResponse, acp.PromptRequest>(acp.methods.agent.session.prompt, { sessionId: run.nativeSessionId, prompt: prompt.content??[{ type: 'text' as const, text: prompt.text }] } satisfies acp.PromptRequest);
-                        run.prompt = response.then(result => ingest(run, 1000, () => {
+                        run.prompt = response.then(result => settlePrompt(run, () => {
                             // Negotiating AIR moves Claude provider errors from a JSON-RPC rejection into an end_turn response.
                             const airError = result.stopReason === 'end_turn' && usesClaudeAir(run.op.launch.agent.profile.providerId)
                                 && claudeFailure(result._meta)?.severity === 'error';
                             if (airError) terminal(run, 'failed', 'Agent 返回了服务请求错误。');
                             else terminal(run, result.stopReason === 'cancelled' ? 'cancelled' : 'completed', undefined, result.stopReason);
-                        }), error => ingest(run, 1000, () => { if (error instanceof acp.RequestError) {
+                        }), error => settlePrompt(run, () => { if (error instanceof acp.RequestError) {
                             terminal(run, 'failed', promptRejection(error.code, run.op.launch.agent.profile));
                             return;
                         } if (run.stopExpected)
@@ -979,7 +1103,11 @@ export function turnEngine(context: ServerPluginContext, repository: Repository,
                         fatal(run);
                     }
                 }
-                if (prompt.cancelRequested && run.active === prompt.turnId && run.cancelSent !== prompt.turnId) {
+                if (run.settling || run.closed || run.active !== prompt.turnId) continue;
+                if (prompt.steer?.state === 'pending' && !prompt.cancelRequested) {
+                    try { dispatchSteer(run, prompt.steer.guideId); } catch { fatal(run); }
+                }
+                if (prompt.cancelRequested && run.cancelSent !== prompt.turnId) {
                     run.cancelSent = prompt.turnId;
                     invalidate(run, 'Turn cancellation closed the response channel.');
                     void run.tail.then(() => {

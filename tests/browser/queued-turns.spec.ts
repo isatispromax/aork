@@ -1,9 +1,77 @@
 import { completedTurn } from '../fixtures/session-ui.js';
+import { openSettings } from '../fixtures/settings.js';
 import { expect, test } from '@playwright/test';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionEnvironment, sessionHost } from '../fixtures/session-host.js';
 const peer=`import{createInterface}from'node:readline';import{appendFileSync}from'node:fs';if(process.argv[2]==='--version'){console.log('1.2.3');process.exit(0);}let active;const send=x=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...x})+'\\n');createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);appendFileSync('browser-queue-wire',line+'\\n');if(r.method==='initialize')send({id:r.id,result:{protocolVersion:1,agentCapabilities:{},authMethods:[]}});if(r.method==='session/new')send({id:r.id,result:{sessionId:'browser-queue'}});if(r.method==='session/cancel'&&active){send({id:active,result:{stopReason:'cancelled'}});active=undefined;}if(r.method==='session/prompt'){active=r.id;send({method:'session/update',params:{sessionId:'browser-queue',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Started '+r.params.prompt[0].text}}}});if(r.params.prompt[0].text!=='hold'){active=undefined;send({id:r.id,result:{stopReason:'end_turn'}});}}});`;
+
+test('guide stays in the running Turn, while a promoted queued message starts a new Turn ahead of the others', async ({ page }) => {
+  const f = await sessionHost();
+  try {
+    const source = peer.replace('agentCapabilities:{}', 'agentCapabilities:{},_meta:{steering:{supported:true}}')
+      .replace("if(r.method==='session/prompt'){", `
+        if (r.method==='_session/steering') {
+          const timer = setInterval(async () => {
+            if (!(await import('node:fs')).existsSync('accept-guide')) return;
+            clearInterval(timer);
+            send({id:r.id,result:{outcome:'injected'}});
+          }, 20);
+        }
+        if(r.method==='session/prompt'){`);
+    await writeFile(join(f.directory, 'controlled-agent.mjs'), source);
+    const env = await sessionEnvironment(f);
+    const sessionId = (await (await f.command('sessions.create', env.input)).json()).result.id;
+    await f.command('sessions.startRun', { sessionId });
+    await expect.poll(async () => (await (await f.query()).json()).sessions[0].execution.state).toBe('ready');
+    await f.command('sessions.sendText', { sessionId, text: 'hold' });
+    await page.goto(f.host.accessUrl);
+    await page.evaluate(params => { location.hash = new URLSearchParams(params).toString(); }, { workspace: env.workspace.id, session: sessionId });
+    const input = page.getByRole('textbox', { name: '消息输入' });
+    const first = page.getByRole('article', { name: '轮次 1', exact: true });
+    const queue = page.getByRole('region', { name: '待发队列' });
+    const messages = page.getByRole('region', { name: '会话消息' });
+    await expect(first).toHaveAttribute('data-state', 'running');
+    await input.fill('检查附件');
+    await page.getByRole('button', { name: '引导当前任务', exact: true }).click();
+    await expect(first.locator('[data-guide-status="pending"]')).toBeVisible();
+    await writeFile(join(env.workspace.directory, 'accept-guide'), '');
+    await expect(first.locator('[data-guide-status="injected"]')).toHaveText('已引导对话');
+    await expect(queue).toHaveCount(0);
+    const settings = await openSettings(page, '会话');
+    await settings.getByRole('combobox', { name: '交互行为' }).selectOption('guide');
+    await page.keyboard.press('Escape');
+    await expect(settings).toBeHidden();
+    await page.reload();
+    await expect(first.getByText('检查附件', { exact: true })).toHaveCount(1);
+    await expect(first).toHaveAttribute('data-state', 'running');
+    await expect(page.getByText(/Enter 引导当前任务/)).toBeVisible();
+    for (const text of ['稍后处理', '优先处理']) {
+      await input.fill(text);
+      await input.press('ControlOrMeta+Enter');
+      await expect(queue.getByText(text, { exact: true })).toBeVisible();
+      await expect(messages.getByText(text, { exact: true })).toHaveCount(0);
+    }
+    await queue.getByRole('button', { name: '拖拽排序 3' }).press('ArrowUp');
+    await expect(queue.getByRole('listitem').first()).toContainText('优先处理');
+    await input.fill('还没提交的草稿');
+    await queue.getByRole('button', { name: '编辑排队输入 2' }).click();
+    await expect(input).toHaveValue('稍后处理');
+    await input.fill('保留的工作');
+    await input.press('Enter');
+    await expect(input).toHaveValue('还没提交的草稿');
+    await expect(queue).toContainText('保留的工作');
+    await queue.getByRole('listitem').first().getByRole('button', { name: '立即发送' }).click();
+    await expect(first).toHaveAttribute('data-state', 'cancelled');
+    await expect(completedTurn(page, 2)).toBeVisible();
+    await expect(queue).toHaveCount(0);
+    await expect(input).toHaveValue('还没提交的草稿');
+    await expect(messages.locator('article[data-turn-id]')).toHaveText([/检查附件/, /优先处理/, /保留的工作/]);
+  } finally {
+    await page.goto('about:blank').catch(() => {});
+    await f.close();
+  }
+});
 
 test('running composer queues IME-safe input, shows ordered removal, and explicit continue preserves workspace selection and draft', async ({page})=>{
  const f=await sessionHost();try{

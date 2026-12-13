@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { isTurnRunning, replyPageSchema } from '@aork/contracts/session';
+import { compareTurnOrder, isTurnRunning, replyPageSchema } from '@aork/contracts/session';
 import type { ReplyPage, SessionTimeline } from '@aork/contracts/session';
 import type { UiRuntime } from '@aork/sdk/client';
 import { useTimeline } from './data.js';
+import { visibleInTranscript } from './timeline-model.js';
 
 type TimelineTurn = SessionTimeline['turns'][number];
 type TimelineMessage = SessionTimeline['messages'][number];
@@ -35,7 +36,7 @@ function restoreTurnDetails(previous: TimelineTurn, next: TimelineTurn): Timelin
 }
 
 function restoreInputPreview(previous: TimelineMessage, next: TimelineMessage): TimelineMessage {
-  // The accepted input is immutable. It can be projected as a shorter prefix under byte pressure.
+  // After dispatch a shorter projection of the same immutable input can reuse the known text.
   return next.role === 'user' && next.truncated && previous.text.startsWith(next.text) &&
     (!previous.truncated || previous.text.length > next.text.length) ? previous : next;
 }
@@ -50,13 +51,17 @@ export function mergeTranscriptWindow(previous: SessionTimeline | undefined, nex
   // so its old status cannot be used to keep showing a running/queued turn.
   const retainedTurns = previous.turns.filter(turn => latestTurnIds.has(turn.id) || terminal(turn));
   const turns = mergeRecords(retainedTurns, next.turns, turn => turn.id, restoreTurnDetails)
-    .sort((left, right) => left.acceptanceOrder - right.acceptanceOrder);
+    .sort(compareTurnOrder);
   const visible = new Set(turns.map(turn => turn.id));
   const completed = new Set(turns.filter(turn => turn.state === 'completed' && !turn.inherited).map(turn => turn.id));
+  // A queued edit can share its old prefix. A pending guide can become a new Turn. Both
+  // inputs are protected by the Host while pending, so never restore their previous values.
+  const queued = new Set(previous.turns.filter(turn => turn.state === 'queued' || turn.state === 'accepted').map(turn => turn.id));
+  const retainedMessages = previous.messages.filter(message => message.guide !== 'pending' && !queued.has(message.turnId));
   return {
     ...next,
     turns,
-    messages: mergeRecords(previous.messages, next.messages, message => message.id, restoreInputPreview)
+    messages: mergeRecords(retainedMessages, next.messages, message => message.id, restoreInputPreview)
       .filter(message => visible.has(message.turnId)),
     tools: mergeRecords(previous.tools, next.tools, tool => `${tool.turnId}:${tool.toolCallId}`)
       .filter(tool => visible.has(tool.turnId)),
@@ -87,7 +92,8 @@ export async function loadCompleteReply(runtime: Pick<UiRuntime, 'snapshot'>, se
 
 export function useTranscriptWindow(runtime: UiRuntime, sessionId: string | null, replyId: string | null, attempt = 0) {
   const { timeline, error } = useTimeline(runtime, sessionId, undefined, mergeTranscriptWindow);
-  const tail = timeline?.truncated && !replyId ? timeline.turns.at(-1) : undefined;
+  const tail = timeline?.truncated && !replyId
+    ? timeline.turns.findLast(turn => visibleInTranscript(turn, timeline.dispatchPaused)) : undefined;
   const missing = tail?.state === 'completed' && !tail.inherited &&
     !timeline?.completedReplies.some(reply => reply.turnId === tail.id) ? tail.id : undefined;
   const [answer, setAnswer] = useState<ReplyPage>();

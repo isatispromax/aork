@@ -55,6 +55,16 @@
 
 .userBody { position: relative; }
 
+.inputStatus {
+  text-align: right;
+  color: var(--aork-text-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.inputStatus [data-guide-status='failed'],
+.inputStatus [data-guide-status='delivery_unknown'] { color: var(--aork-error); }
+
 .userPreview {
   overflow: hidden;
   transition: max-height 240ms ease-out;

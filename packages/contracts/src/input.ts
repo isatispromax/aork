@@ -11,7 +11,7 @@ export const configOptionSchema = z.discriminatedUnion('type', [
 ]);
 export const negotiatedInputSchema = z.object({
   revision:z.number().int().positive(),
-  prompt:z.object({image:z.boolean(),audio:z.boolean(),embeddedContext:z.boolean()}).strict(),
+  prompt:z.object({image:z.boolean(),audio:z.boolean(),embeddedContext:z.boolean(),steering:z.literal(true).optional()}).strict(),
   modes:z.object({currentModeId:identifier,availableModes:z.array(z.object({id:identifier,name:label}).strict()).min(1).max(100)}).strict().optional(),
   configOptions:z.array(configOptionSchema).max(32),
 }).strict();

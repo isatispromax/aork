@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 import type { ToolDisplay, Turn } from '@aork/contracts/session';
 import type { ConversationDisplayMode } from '@aork/contracts/workbench';
 import { AGENT_SETTINGS_SECTIONS, type UiRuntime } from '@aork/sdk/client';
-import { formatPromptAuthenticationError, type AgentProfile } from '@aork/contracts/agent';
+import { formatPromptAuthenticationError, isCodeBuddyProvider, type AgentProfile } from '@aork/contracts/agent';
 import { DisclosureRow, Markdown, TextShimmer } from './kit/index.js';
 import { AgentIcon, CheckIcon, ChecklistIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CopyIcon, EditIcon, GlobeIcon, QuestionIcon, ReadIcon, SearchIcon, SlidersIcon, SparkleIcon, TaijiIcon, TerminalIcon } from './kit/index.js';
 import { AttachmentList } from './attachments.js';
@@ -230,16 +230,25 @@ function UserBubble({ text, messageLabel }: { text: string; messageLabel: string
   </div>;
 }
 
-export function ConversationUserMessage({ text, attachments, truncated, label = '你的消息', copyLabel = '复制你的消息' }: {
+const guideLabels = {
+  pending: '等待引导当前任务…',
+  injected: '已引导对话',
+  failed: '引导失败',
+  delivery_unknown: '引导结果未知，未自动重发',
+};
+
+export function ConversationUserMessage({ text, attachments, truncated, status, label = '你的消息', copyLabel = '复制你的消息' }: {
   text?: string | undefined;
   attachments?: Turn['attachments'];
   truncated?: boolean | undefined;
+  status?: ReactNode;
   label?: string;
   copyLabel?: string;
 }) {
   return <div className={css.userRow}><div className={css.userStack}>
     {attachments?.length ? <AttachmentList attachments={attachments} /> : null}
     {text?.trim() && <UserBubble key={text} text={text} messageLabel={label} />}
+    {status && <div role="status" className={css.inputStatus}>{status}</div>}
     {!truncated && text?.trim() && <div className={css.userActions}><CopyButton label={copyLabel} text={text} /></div>}
   </div></div>;
 }
@@ -504,8 +513,9 @@ export function ConversationBlocks({ blocks, turnId, mode, completed, workLabel,
   const [focusedBlock, setFocusedBlock] = useState<string>();
   const finalReplyIndex = blocks.findLastIndex(block => block.kind === 'assistant' && block.text.trim());
   const finalReply = blocks[finalReplyIndex];
+  // A user instruction is always visible, even when the Agent's completed work is folded.
   const history = blocks.slice(0, finalReply ? finalReplyIndex : undefined)
-    .filter(block => !(savedReply && block.kind === 'assistant'));
+    .filter(block => block.kind !== 'guide' && !(savedReply && block.kind === 'assistant'));
   const historyKeys = new Set(history.map(block => block.key));
   const canFoldWork = completed && !!workLabel && finalReply !== undefined && history.length > 0 && mode !== 'verbose';
   const focusedWork = focusedBlock !== undefined && historyKeys.has(focusedBlock);
@@ -533,6 +543,13 @@ export function ConversationBlocks({ blocks, turnId, mode, completed, workLabel,
       {workLabel}<ChevronRightIcon size={16} className={css.groupChevron} />
     </button> : <p className={css.workDuration}>{workLabel}</p>}</div>}
     {blocks.map(block => {
+      if (block.kind === 'guide') {
+        const { message, status } = block;
+        return <ConversationUserMessage key={block.key} text={message.text} attachments={message.attachments}
+          truncated={message.truncated} status={<span data-guide-status={status}>
+            {guideLabels[status]}{message.truncated && ' · 输入预览已缩略'}
+          </span>} />;
+      }
       const final = block === finalReply;
       if (savedReply && block.kind === 'assistant' && !final) return null;
       const historical = historyKeys.has(block.key);
@@ -550,13 +567,13 @@ export function ConversationBlocks({ blocks, turnId, mode, completed, workLabel,
 
 function TurnFailure({ runtime, turn, recoveryProfile }: Pick<TurnViewProps, 'runtime' | 'recoveryProfile'> & { turn: Turn }) {
   if (!turn.reason || !unsettled.has(turn.state)) return null;
-  const codeBuddy = turn.state === 'failed' && recoveryProfile?.providerId === 'codebuddy';
+  const codeBuddy = turn.state === 'failed' && recoveryProfile !== undefined && isCodeBuddyProvider(recoveryProfile.providerId);
   // Only match the exact message written by older runtimes. Never execute an Agent-provided command.
-  const legacy = codeBuddy && turn.reason === 'Agent returned a definitive prompt error (code -32000).';
-  const offerLogin = codeBuddy && (turn.authenticationRequired || legacy) && recoveryProfile.authentication === 'host-login'
+  const authenticationFailure = codeBuddy && (turn.authenticationRequired || turn.reason === 'Agent returned a definitive prompt error (code -32000).');
+  const offerLogin = authenticationFailure && recoveryProfile.authentication === 'host-login'
     && runtime.listExtensions(AGENT_SETTINGS_SECTIONS).some(extension => extension.id === 'agent-profiles:profiles');
   return <div className={css.turnError}>
-    <span role="status">{legacy ? formatPromptAuthenticationError(recoveryProfile) : turn.reason}</span>
+    <span role="status">{authenticationFailure ? formatPromptAuthenticationError(recoveryProfile) : turn.reason}</span>
     {offerLogin && runtime.renderExtension(AGENT_SETTINGS_SECTIONS, 'agent-profiles:profiles', {
       providerId: recoveryProfile.providerId, reauthenticateOnly: true,
     })}
@@ -573,10 +590,12 @@ export function TurnView({ runtime, turn, recoveryProfile, mode, trackFinalReply
   const showWorkHeader = !turn.running && (state === 'cancelled' || blocks.length > 0 && (state === 'completed' || abnormal));
   const workLabel = abnormal ? turnLabels[state]
     : turn.turn.endedAt ? `已工作 ${formatWorkDuration(Date.parse(turn.turn.endedAt) - Date.parse(turn.turn.createdAt))}` : '工作过程';
-  const tailStatus = state !== 'completed' && !showWorkHeader ? turnLabels[state] : undefined;
+  const sendingNow = turn.turn.sendNow && (state === 'accepted' || state === 'queued');
+  const tailStatus = state !== 'completed' && !showWorkHeader && !sendingNow ? turnLabels[state] : undefined;
   const showTail = !turn.running && Boolean(turn.turn.usage || reply || tailStatus);
   return <article className={css.turn} data-turn-id={turn.turn.id} data-state={turn.turn.state} aria-label={`轮次 ${turn.turn.acceptanceOrder}`}>
-    {turn.user && <ConversationUserMessage text={turn.user.text} attachments={turn.turn.attachments} truncated={turn.user.truncated} />}
+    {turn.user && <ConversationUserMessage text={turn.user.text} attachments={turn.turn.attachments} truncated={turn.user.truncated}
+      status={sendingNow && '等待发送…'} />}
     <div className={css.agentColumn}>
     <ConversationBlocks turnId={turn.turn.id} blocks={blocks} mode={mode} completed={completedNormally}
       workLabel={showWorkHeader ? workLabel : undefined} revealNewBlocks={revealNewBlocks} savedReply={savedReply}

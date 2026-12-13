@@ -13,6 +13,7 @@ export type ProcessItem =
   | { kind: 'tool'; key: string; tool: ToolDisplay; running: boolean; statusUnknown?: boolean };
 export type Block =
   | { kind: 'assistant'; key: string; text: string; streaming: boolean; activityId?: string }
+  | { kind: 'guide'; key: string; status: NonNullable<TimelineMessage['guide']>; message: TimelineMessage }
   | { kind: 'workflow'; key: string; tool: ToolDisplay; turnRunning: boolean }
   | { kind: 'process'; key: string; items: ProcessItem[]; running: boolean; summary: string };
 export interface TurnNode {
@@ -25,7 +26,13 @@ export interface TurnNode {
 }
 
 type TimelineMessage = SessionTimeline['messages'][number];
-type Entry = { order: number; sort: number; value: { kind: 'message'; role: 'agent' | 'thought'; sequence: number; text: string; messageId?: string } | { kind: 'tool'; tool: ToolDisplay } };
+type Entry = {
+  order: number;
+  sort: number;
+  value: Extract<Block, { kind: 'guide' }>
+    | { kind: 'message'; role: 'agent' | 'thought'; sequence: number; text: string }
+    | { kind: 'tool'; tool: ToolDisplay };
+};
 
 /** Only use visible reasoning or the public output of a think tool. A blank marker
  * has no preview. Appending another chunk to the same line keeps its animation key. */
@@ -51,10 +58,16 @@ function indexByTurn<T extends { turnId: string }>(records: readonly T[]): Map<s
 /** Reports and messages interleave by arrival order; records from before that was kept fall back
  * to their own order, reports first. */
 function entriesOf(messages: readonly TimelineMessage[], tools: readonly ToolDisplay[]): Entry[] {
-  const entries = messages.flatMap<Entry>(message => message.role === 'user' ? [] : [{
-    order: message.order ?? message.sequence, sort: message.sequence,
-    value: { kind: 'message', role: message.role, sequence: message.sequence, text: message.text, ...(message.messageId !== undefined ? { messageId: message.messageId } : {}) },
-  }]);
+  const entries: Entry[] = [];
+  for (const message of messages) {
+    const position = { order: message.order ?? message.sequence, sort: message.sequence };
+    if (message.role === 'user') {
+      // Only the original input belongs above the Turn. A guide separates work at its actual arrival.
+      if (message.guide) entries.push({ ...position, value: {
+        kind: 'guide', key: `guide:${message.id}`, status: message.guide, message,
+      } });
+    } else entries.push({ ...position, value: { kind: 'message', role: message.role, sequence: message.sequence, text: message.text } });
+  }
   for (const [index, tool] of tools.entries()) entries.push({
     order: tool.order ?? -1000 + index, sort: -1000 + index, value: { kind: 'tool', tool },
   });
@@ -199,10 +212,17 @@ export function subagentIsActive(tool: ToolDisplay, turn: Pick<Turn, 'state' | '
     && execution?.state === 'ready' && !workflowConnectionLost(turn, execution));
 }
 
+/** Ordinary queued inputs have one home in the composer. An immediate send moves to the
+ * transcript as soon as the Host accepts it, unless a pause returns it to the queue. */
+export function visibleInTranscript(turn: Turn, paused: boolean): boolean {
+  if (turn.state === 'accepted' || turn.state === 'queued') return turn.sendNow === true && !paused;
+  return turn.state !== 'removed';
+}
+
 export function buildTimeline(timeline: SessionTimeline, execution?: SessionEntry['execution']): TurnNode[] {
   const messagesByTurn = indexByTurn(timeline.messages);
   const toolsByTurn = indexByTurn(distinctWorkflowRuns(timeline.tools));
-  return timeline.turns.map(turn => {
+  return timeline.turns.filter(turn => visibleInTranscript(turn, timeline.dispatchPaused)).map(turn => {
     const running = isTurnRunning(turn);
     const messages = messagesByTurn.get(turn.id) ?? [];
     const user = messages.find(message => message.id === `${turn.id}:user`);
@@ -220,6 +240,12 @@ export function buildTimeline(timeline: SessionTimeline, execution?: SessionEntr
     const entries = entriesOf(messages, toolsByTurn.get(turn.id) ?? []);
     const lastEntry = entries.length - 1;
     for (const [index, entry] of entries.entries()) {
+      if (entry.value.kind === 'guide') {
+        blocks.push(entry.value);
+        precedingBoundary = entry.value.key;
+        process = undefined;
+        continue;
+      }
       if (entry.value.kind === 'message' && entry.value.role === 'thought') {
         const group = openProcess();
         const last = group.items.at(-1);

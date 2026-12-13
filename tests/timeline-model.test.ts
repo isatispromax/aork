@@ -405,8 +405,8 @@ test('block and item keys are stable across rebuilds and distinct within a turn'
 test('Agent transcripts group work between replies, preserve unknown tool outcomes and isolate disclosure keys', () => {
   const entries = [
     { kind: 'text', id: 'first', text: 'Started.' },
-    { kind: 'thought', id: 'reason', text: '' },
-    { kind: 'thought', id: 'reason2', text: '' },
+    { kind: 'thought', id: 'reason', text: 'Reading the notes.' },
+    { kind: 'thought', id: 'reason2', text: 'Checking the dates.' },
     { kind: 'tool', id: 'read', text: 'Read' },
     { kind: 'tool', id: 'run', text: 'Bash' },
   ] as const;
@@ -414,7 +414,7 @@ test('Agent transcripts group work between replies, preserve unknown tool outcom
   expect(live).toMatchObject([
     { kind: 'assistant', streaming: false, text: 'Started.' },
     { kind: 'process', running: true, summary: '思考 · 读取 · 运行', items: [
-      { kind: 'thought', text: '', running: false },
+      { kind: 'thought', text: 'Reading the notes.\n\nChecking the dates.', running: false },
       { kind: 'tool', statusUnknown: true, running: false, tool: { name: 'Read', kind: 'read' } },
       { kind: 'tool', statusUnknown: true, running: false, tool: { name: 'Bash', kind: 'execute' } },
     ] },
@@ -426,6 +426,26 @@ test('Agent transcripts group work between replies, preserve unknown tool outcom
   expect(other[1]?.key).not.toBe(settled[1]?.key);
   const thinking = buildAgentTranscript(entries.slice(0, 3), undefined, true, 'parent', 'child-A');
   expect(thinking[1]).toMatchObject({ kind: 'process', items: [{ kind: 'thought', running: true }] });
+  if (thinking[1]?.kind !== 'process') throw new Error('Missing process');
+  expect(streamingThoughtLine(thinking[1].items[0])?.text).toBe('Checking the dates.');
+  expect(buildAgentTranscript([{ kind: 'thought', id: 'legacy', text: '' }], undefined, true, 'parent', 'child-A')).toEqual([]);
+});
+
+test('shell titles preview one nonblank command line and preserve the original input', () => {
+  const input = '\r\n  git status --short\r\ngit diff';
+  const long = 'a'.repeat(159) + '🌏';
+  const entries = [
+    { kind: 'tool', id: 'run', text: 'Bash', tool: { input } },
+    { kind: 'tool', id: 'ps', text: 'PowerShell', tool: { input: long + 'b' } },
+    { kind: 'tool', id: 'old', text: 'Bash' },
+  ] as const;
+  expect(buildAgentTranscript(entries, undefined, true, 'parent', 'child')).toMatchObject([
+    { kind: 'process', items: [
+      { tool: { title: 'Bash · git status --short…', input } },
+      { tool: { title: `PowerShell · ${long}…`, input: long + 'b' } },
+      { tool: { title: 'Bash' } },
+    ] },
+  ]);
 });
 
 test('Agent reports do not echo native text, duplicate final results, or discard distinct output', () => {

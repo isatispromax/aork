@@ -105,6 +105,63 @@ test('an absent protected turn cannot retain a stale active status', () => {
   expect(mergeTranscriptWindow(previous, next)).toEqual(next);
 });
 
+test('only an immediate send waiting for cancellation appears in the transcript before dispatch', () => {
+  const active = turn(1, 'cancelling');
+  const ordinary = { ...turn(2, 'queued'), queueOrder: 3 };
+  const priority = { ...turn(3, 'queued'), queueOrder: 2, sendNow: true as const };
+  const removed = turn(4, 'removed');
+  const previous = snapshot({ turns: [active, ordinary, removed] });
+  const current = mergeTranscriptWindow(previous, snapshot({
+    turns: [active, priority, ordinary, removed], truncated: true,
+  }));
+  expect(current.turns).toEqual([active, priority, ordinary, removed]);
+  expect(buildTimeline(current).map(node => node.turn)).toEqual([active, priority]);
+  expect(buildTimeline({ ...current, dispatchPaused: true }).map(node => node.turn)).toEqual([active]);
+});
+
+test('a queued edit or a guide returned to the queue cannot leave stale text in a compacted window', () => {
+  const active = turn(1, 'running');
+  const queued = turn(2, 'queued');
+  const guide = { ...reply(active, 1, '新的要求'), role: 'user' as const, guide: 'pending' as const };
+  const original = { id: `${queued.id}:user`, turnId: queued.id, role: 'user' as const, sequence: 0, text: '相同开头的旧任务' };
+  const preview = { ...original, text: '相同开头', truncated: true as const };
+  const previous = snapshot({ turns: [active, queued], messages: [original, guide] });
+  const next = snapshot({ turns: [active, queued], messages: [preview], truncated: true });
+  expect(mergeTranscriptWindow(previous, next).messages).toEqual([preview]);
+});
+
+test('guide bubbles separate replies and work groups at their arrival order and change state in place', () => {
+  const active = turn(1, 'running');
+  const initial = { id: `${active.id}:user`, turnId: active.id, role: 'user' as const, sequence: 0, text: '原任务' };
+  const guide = { ...initial, id: randomUUID(), text: '更新要求', guide: 'pending' as const, order: 2 };
+  const pending = snapshot({ turns: [active], messages: [initial, guide, reply(active, 1, '一')] });
+  const first = buildTimeline(pending)[0]!;
+  expect(first.user?.text).toBe('原任务');
+  expect(first.blocks).toMatchObject([{ kind: 'assistant', streaming: false }, { kind: 'guide', status: 'pending' }]);
+  const settled = mergeTranscriptWindow(pending, snapshot({
+    turns: [active], truncated: true,
+    messages: [
+      { ...guide, guide: 'injected' },
+      { ...guide, id: randomUUID(), order: 5, guide: 'failed' },
+      { ...reply(active, 6, '考虑中'), role: 'thought' },
+      reply(active, 3, '二'),
+      reply(active, 7, '三'),
+    ],
+    tools: [{ ...tool(active, 'completed'), order: 4 }],
+  }));
+  const result = buildTimeline(settled)[0]!;
+  expect(result.blocks).toMatchObject([
+    { kind: 'assistant', text: '一' },
+    { kind: 'guide', key: first.blocks[1]!.key, status: 'injected' },
+    { kind: 'assistant', text: '二' },
+    { kind: 'process', items: [{ kind: 'tool' }] },
+    { kind: 'guide', status: 'failed' },
+    { kind: 'process', items: [{ kind: 'thought' }] },
+    { kind: 'assistant', text: '三', streaming: true },
+  ]);
+  expect(new Set(result.blocks.map(block => block.key)).size).toBe(result.blocks.length);
+});
+
 test('recovering omitted turn details keeps known attachments and respects the latest configuration revision', () => {
   const active = turn(1, 'running');
   const attachments = [{ path: 'example.md', kind: 'text' as const, size: 12, sha256: 'a'.repeat(64) }];

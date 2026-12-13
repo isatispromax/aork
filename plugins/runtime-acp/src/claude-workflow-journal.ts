@@ -209,7 +209,7 @@ async function readClaudeAgentTranscript(file: string, sessionId: string, native
   const pending = new Map<string, Entry>();
   const { entries: entryLimit, text: textLimit, bytes: bytesLimit } = WORKFLOW_AGENT_DETAIL_LIMITS;
   const add = (kind: Entry['kind'], id: string, value: string) => {
-    if (kind !== 'thought' && !value.trim()) return;
+    if (!value.trim()) return;
     const text = clipToBytes(value, bytesLimit / 4, textLimit);
     if (text !== value) truncated = true;
     const entry: Entry = { id, kind, text };
@@ -246,13 +246,15 @@ async function readClaudeAgentTranscript(file: string, sessionId: string, native
       } else if (block?.type === 'tool_use' && typeof block.name === 'string' && /^[\w.-]{1,100}$/u.test(block.name)) {
         kind = 'tool';
         value = block.name;
-      } else if (block?.type === 'thinking' || block?.type === 'redacted_thinking') {
-        // A single marker preserves the process boundary without reading or hashing private content.
-        if (entries.at(-1)?.kind === 'thought') continue;
+      } else if (block?.type === 'thinking' && typeof block.thinking === 'string'
+        && (block.display === undefined || block.display === 'summarized')) {
+        // Match Claude ACP's agent_thought_chunk. Ignore redacted blocks, signatures and empty summaries.
         kind = 'thought';
-        value = '';
+        value = block.thinking;
       } else continue;
-      const key = createHash('sha256').update(typeof entry.uuid === 'string' ? entry.uuid : '').update('\0').update(value).digest('hex');
+      // Keep the disclosure key stable as the summary grows.
+      const key = createHash('sha256').update(typeof entry.uuid === 'string' ? entry.uuid : '')
+        .update('\0').update(kind === 'thought' ? '' : value).digest('hex');
       const instance = (sequence.get(key) ?? 0) + 1;
       sequence.set(key, instance);
       const call = add(kind, `${kind}:${key}:${instance}`, value);

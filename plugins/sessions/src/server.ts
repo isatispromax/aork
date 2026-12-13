@@ -23,6 +23,8 @@ import type { BackgroundTasks } from '@aork/contracts/session';
 import { sessionRepository } from './persistence/repository.js';
 import { autoArchiveCandidates, archivePolicyKey, keptArchivePolicy } from './archive-policy.js';
 import { boundedTimeline } from './timeline.js';
+import { changeQueuedTurnSchema, compareTurnOrder } from '@aork/contracts/session';
+import { editQueuedTurn, followupTarget, moveQueuedTurn, queuedTurn, requireEditable, turnChanged } from './queue.js';
 import { captureInput } from './input.js';
 import { configureRunSchema } from '@aork/contracts/input';
 import { clearConfiguration, exactNativeForkSource, keepNegotiatedConfiguration, portableTranscript, registerFork, savedConfiguration, withForkTranscript } from './fork.js';
@@ -113,21 +115,52 @@ export async function activate(context: ServerPluginContext) {
     if (backfillArchivedReplies) context.state.set('archiveNotificationsBackfilled', true);
   });
   const activeTurn=(turn:Turn)=>['dispatching','running','cancelling'].includes(turn.state);
-  const queuedTurn=(turn:Turn)=>turn.state==='queued'||turn.state==='accepted';
-  const nextAcceptanceOrder = (turns: Turn[]) => turns.reduce((latest, turn) => Math.max(latest, turn.acceptanceOrder), 0) + 1;
+  const nextAcceptanceOrder = (turns: Turn[]) => turns.reduce((latest, turn) => Math.max(latest, turn.acceptanceOrder, turn.queueOrder ?? 0), 0) + 1;
   const sessionEvents={'sessions.sessionChanged':{version:1,payload:sessionSchema}};
   const replyCompletedSchema = completedReplyFactSchema.pick({ activityId: true, sessionId: true, turnId: true });
-  const turnEvents={'sessions.queueChanged':{version:1,payload:queueStateSchema},'sessions.turnChanged':{version:1,payload:turnSchema},'sessions.replyCompleted':{version:1,payload:replyCompletedSchema},'sessions.messageAdded':{version:1,payload:timelineMessageSchema},'sessions.toolChanged':{version:1,payload:toolDisplaySchema},...sessionEvents};
+  const turnEvents={'sessions.queueChanged':{version:1,payload:queueStateSchema},'sessions.turnChanged':{version:1,payload:turnSchema},'sessions.replyCompleted':{version:1,payload:replyCompletedSchema},'sessions.messageAdded':{version:1,payload:timelineMessageSchema},'sessions.messageChanged':{version:1,payload:timelineMessageSchema},'sessions.toolChanged':{version:1,payload:toolDisplaySchema},...sessionEvents};
   const handoffEvents={...turnEvents,'sessions.handoffChanged':{version:1,payload:handoffRecordSchema}};
   /** Session browser recency: presentation-only, tolerant of old records without it. */
   const touchSession=(tx:SyncTransaction,sessionId:string)=>{const row=repository.get(sessionId,tx);if(!row)return;const updated=sessionSchema.parse({...row.session,updatedAt:new Date().toISOString()});repository.update(tx,updated);};
+  function settleGuide(tx: SyncTransaction, turn: Turn, outcome: 'injected' | 'promptRequired' | 'failed' | 'delivery_unknown') {
+    const { pendingGuideId: id, ...parent } = turn;
+    const events: BrowserEventDraft[] = [];
+    if (!id) return events;
+    repository.updateTurn(tx, parent);
+    events.push(turnChanged(parent));
+    const message = repository.message(`${turn.id}:guide:${id}`, tx);
+    if (!message) return events;
+    if (outcome === 'promptRequired' && turn.state !== 'cancelling') {
+      // Only a definitive "not injected" can become a regular prompt. Reuse its captured bytes.
+      const { sessionId, runId, generation } = parent;
+      const followup = turnSchema.parse({ id, sessionId, runId, generation, state: 'queued',
+        acceptanceOrder: nextAcceptanceOrder(repository.turns(tx)), createdAt: new Date().toISOString(),
+        ...(turn.configuration ? { configuration: turn.configuration, configurationRun: { runId, generation } } : {}),
+        ...(message.attachments ? { attachments: message.attachments } : {}) });
+      repository.insertTurn(tx, followup);
+      const input = { id: `${id}:user`, turnId: id, role: 'user' as const, sequence: 0, text: message.text, order: message.order };
+      repository.updateMessage(tx, message.id, input);
+      events.push(turnChanged(followup), { type: 'sessions.messageAdded', version: 1, entityId: id, payload: input });
+    } else {
+      repository.deleteGuideInput(tx, id);
+      const updated = { ...message, guide: outcome === 'promptRequired' ? 'failed' as const : outcome };
+      repository.updateMessage(tx, message.id, updated);
+      events.push({ type: 'sessions.messageChanged', version: 1, entityId: turn.id, payload: updated });
+    }
+    return events;
+  }
   if(runtime)context.consumeFacts(runtime.turnFacts,{id:'turnProjection',events:turnEvents,apply(fact,tx){
     const value=fact.payload;
     const turn=repository.turn(value.turnId,tx);if(!turn)return{principal:'',events:[]};const row=repository.get(turn.sessionId,tx);const run=repository.run(turn.runId,tx);
     if(!row||!run||run.runId!==value.runId||run.generation!==value.generation||run.hostEpoch!==value.hostEpoch)return{principal:row?.principal??'',events:[]};
+    if (value.kind === 'steer') {
+      return { principal: row.principal, events: value.guideId === turn.pendingGuideId
+        ? settleGuide(tx, turn, value.outcome) : [] };
+    }
     const workflowUpdate = value.kind === 'tool' && value.workflowUpdate === true;
     const backgroundSubagentUpdate = value.kind === 'tool' && value.backgroundSubagentUpdate === true;
-    if(!activeTurn(turn)&&!workflowUpdate&&!backgroundSubagentUpdate)return{principal:row.principal,events:[]};
+    const backgroundBashUpdate = value.kind === 'tool' && value.backgroundBashUpdate === true;
+    if(!activeTurn(turn)&&!workflowUpdate&&!backgroundSubagentUpdate&&!backgroundBashUpdate)return{principal:row.principal,events:[]};
     if (value.kind === 'state') {
       // The stop command already paused any retained queue. A cooperative cancel or an input
       // cancelled before writing may release the current Turn without blocking a later message.
@@ -156,6 +189,11 @@ export async function activate(context: ServerPluginContext) {
       if (backgroundSubagentUpdate && (detail?.kind !== 'subagent' || detail.background !== true ||
         prior?.detail?.kind !== 'subagent' || prior.detail.background !== true ||
         ((prior.status === 'completed' || prior.status === 'failed') && prior.status !== value.tool.status))) {
+        return { principal: row.principal, events: [] };
+      }
+      if (backgroundBashUpdate && (detail?.kind !== 'bash' || prior?.detail?.kind !== 'bash' ||
+        (prior.detail.taskId !== undefined && prior.detail.taskId !== detail.taskId) ||
+        (['completed', 'failed'].includes(prior.detail.status) && prior.detail.status !== detail.status))) {
         return { principal: row.principal, events: [] };
       }
       const tool={...value.tool,order:prior?.order??repository.nextOrder(turn.sessionId,tx)};repository.putTool(tx,turn.sessionId,tool);if(detail?.kind==='plan')repository.putPlan(tx,turn.sessionId,detail.entries);
@@ -373,6 +411,19 @@ export async function activate(context: ServerPluginContext) {
     if (!history.length) throw new AorkError('SESSION_FORK_CONTEXT_UNAVAILABLE', '分叉会话的来源对话内容不可用。', 409);
     return portableTranscript(history).transcript;
   }
+  // Promoting a queued message and cancelling its predecessor share a transaction. The normal
+  // dispatcher waits for the terminal fact, so even a slow ACP cancel cannot overlap prompts.
+  function sendNow(tx: SyncTransaction, target: Turn, item: Turn, queue: Turn[], events: BrowserEventDraft[]) {
+    if (repository.paused(item.sessionId, tx)) throw new AorkError('SESSION_DISPATCH_PAUSED', '请先继续队列。', 409);
+    if (target.generation !== item.generation || target.runId !== item.runId) throw new AorkError('RUN_NOT_READY', '连接已变化，请先继续队列。', 409);
+    if (queue.some(turn => turn.sendNow)) throw new AorkError('SESSION_TURN_ACTIVE', '有消息正在发送。', 409);
+    requireRuntime().acceptCancel(tx, context.owner, target.id);
+    const cancelling = { ...target, state: 'cancelling' as const };
+    repository.updateTurn(tx, cancelling);
+    events.push(turnChanged(cancelling));
+    const promoted = { ...item, sendNow: true as const };
+    return moveQueuedTurn(repository, tx, queue, promoted, queue.find(turn => turn.id !== item.id)?.id ?? null, events);
+  }
   context.durableCommand('sessions.sendText',{
     version:1,payload:sendTextSchema,result:turnSchema,events:turnEvents,
     async prepare(payload, request) {
@@ -391,13 +442,29 @@ export async function activate(context: ServerPluginContext) {
     execute(payload,prepared,tx,request){
       const session=requireOwnedSession(payload.sessionId,request.identity,tx);service.requireOpenSession(session.id,tx);
       const turns = repository.turns(tx);
-      const sessionTurns = turns.filter(turn => turn.sessionId === session.id);
+      const sessionTurns = turns.filter(turn => turn.sessionId === session.id).sort(compareTurnOrder);
       const queued = sessionTurns.filter(queuedTurn);
-      if (queued.length >= 100) throw new AorkError('SESSION_QUEUE_FULL','Remove queued inputs or wait before adding more',409);
+      if (queued.length + Number(sessionTurns.some(turn => turn.pendingGuideId)) >= 100) throw new AorkError('SESSION_QUEUE_FULL','Remove queued inputs or wait before adding more',409);
       const run=repository.runs(tx).filter(run=>run.sessionId===session.id).at(-1);if(!run||run.state!=='ready')throw new AorkError('RUN_NOT_READY','Prepare a ready Run before sending text',409);
       if(run.runId!==prepared.runId||run.generation!==prepared.generation||run.negotiated?.revision!==prepared.revision)throw new AorkError('RUN_CONFIGURATION_CHANGED','Run configuration changed while preparing input; retry with current options',409);
       if(run.configuration&&['accepted','dispatching','delivery_unknown'].includes(run.configuration.state))throw new AorkError('RUN_CONFIGURATION_BUSY','Wait for a confirmed Run configuration',409);
       const events: BrowserEventDraft[] = [];
+      const target = payload.followup && followupTarget(sessionTurns, payload.followup.turnId, run.runId);
+      if (target && payload.followup?.delivery === 'guide') {
+        const runtime = requireRuntime();
+        if (!runtime.acceptSteer || !run.negotiated?.prompt.steering) throw new AorkError('STEER_UNSUPPORTED', '当前 Agent 不支持运行中引导。', 409);
+        const guideId = randomUUID();
+        runtime.acceptSteer(tx, context.owner, { turnId: target.id, guideId, runId: run.runId, generation: run.generation, content: prepared.content });
+        const updated = { ...target, pendingGuideId: guideId };
+        const message = timelineMessageSchema.parse({ id: `${target.id}:guide:${guideId}`, turnId: target.id, role: 'user' as const, sequence: 0,
+          text: payload.text, order: repository.nextOrder(session.id, tx), guide: 'pending' as const,
+          ...(prepared.attachments.length ? { attachments: prepared.attachments } : {}) });
+        repository.insertInput(tx, guideId, prepared.content);
+        repository.updateTurn(tx, updated);
+        repository.insertMessage(tx, session.id, message);
+        touchSession(tx, session.id);
+        return { result: updated, events: [turnChanged(updated), { type: 'sessions.messageAdded', version: 1, entityId: target.id, payload: message }] };
+      }
       // An explicit new send is sufficient to move on from an empty, idle pause.
       if (!queued.length && !sessionTurns.some(activeTurn) && repository.paused(session.id, tx)) {
         repository.resume(tx, session.id);
@@ -405,6 +472,11 @@ export async function activate(context: ServerPluginContext) {
       }
       const turn=turnSchema.parse({id:randomUUID(),sessionId:session.id,runId:run.runId,generation:run.generation,configuration:run.negotiated,configurationRun:{runId:run.runId,generation:run.generation},...(prepared.attachments.length?{attachments:prepared.attachments}:{}),state:'queued',acceptanceOrder:nextAcceptanceOrder(turns),createdAt:new Date().toISOString()});
       repository.insertTurn(tx,turn);repository.insertInput(tx,turn.id,prepared.content);touchSession(tx,session.id);const message={id:`${turn.id}:user`,turnId:turn.id,role:'user' as const,sequence:0,text:payload.text,order:repository.nextOrder(session.id,tx)};repository.insertMessage(tx,session.id,message);
+      if (target) {
+        const result = sendNow(tx, target, turn, [...queued, turn], events);
+        events.push({ type: 'sessions.messageAdded', version: 1, entityId: turn.id, payload: message });
+        return { result, events };
+      }
       events.push({type:'sessions.turnChanged',version:1,entityId:turn.id,payload:turn},{type:'sessions.messageAdded',version:1,entityId:turn.id,payload:message});
       // An untitled Session takes its name from the next accepted input that yields one.
       const title=session.autoTitle&&session.name===undefined?titleOf(payload.text):undefined;
@@ -424,16 +496,17 @@ export async function activate(context: ServerPluginContext) {
     let sessionIds:Set<string>;try{sessionIds=new Set(repository.turns().filter(queuedTurn).map(turn=>turn.sessionId));}catch{scheduling=false;return;}
     for(const sessionId of sessionIds){
       try{context.transactions.run(tx=>{
-        const turns=repository.turns(tx).filter(turn=>turn.sessionId===sessionId);
+        const turns=repository.turnsOf(sessionId,tx);
         if(turns.some(activeTurn)||repository.paused(sessionId,tx))return;
-        const turn=turns.find(queuedTurn);if(!turn)return;
+        const turn=turns.find(queuedTurn);if(!turn || turn.queueEditId)return;
         const row=repository.get(sessionId,tx);if(!row||row.session.status!=='open')return;
         service.requireOpenSession(sessionId,tx);
         const run=repository.runs(tx).filter(run=>run.sessionId===sessionId).at(-1);
         if(!run||run.runId!==turn.runId||run.generation!==turn.generation||run.hostEpoch!==context.owner.hostEpoch||run.state!=='ready')return;
         if (run.configuration && ['accepted', 'dispatching', 'delivery_unknown'].includes(run.configuration.state)) return;
         const text=repository.message(`${turn.id}:user`,tx)?.text;if(text===undefined)throw new AorkError('TURN_INPUT_MISSING','Accepted input is unavailable',500);
-        const updated={...turn,state:'dispatching' as const};if(!repository.dispatchTurn(tx,updated))return;
+        const { sendNow: _reserved, ...accepted } = turn;
+        const updated={...accepted,state:'dispatching' as const};if(!repository.dispatchTurn(tx,updated))return;
         const content=withForkTranscript(repository.input(turn.id,tx)??[{type:'text',text}],carriedTranscriptForRun(row.session,run,tx));
         // Revisions are local to each Run. Use the replacement Run's revision for dispatch while
         // retaining the captured settings for Runtime's equality check and the original Turn record.
@@ -452,9 +525,52 @@ export async function activate(context: ServerPluginContext) {
     }
   },20);
   context.effect(()=>()=>{scheduling=false;clearInterval(dispatchTimer);});
+  context.durableCommand('sessions.changeQueuedTurn', {
+    version: 1, payload: changeQueuedTurnSchema, result: turnSchema, events: turnEvents,
+    execute(change, _prepared, tx, request) {
+      const turn = repository.turn(change.turnId, tx);
+      if (!turn) throw new AorkError('TURN_UNAVAILABLE', '找不到排队消息。', 404);
+      requireOwnedSession(turn.sessionId, request.identity, tx);
+      if (!queuedTurn(turn)) throw new AorkError('TURN_ALREADY_DISPATCHED', '消息已离开队列。', 409);
+      const paused = repository.paused(turn.sessionId, tx);
+      if (change.action !== 'edit' && change.action !== 'unlock') requireEditable(turn, paused);
+      const events: BrowserEventDraft[] = [];
+      if (change.action === 'move' || change.action === 'sendNow') {
+        const turns = repository.turnsOf(turn.sessionId, tx);
+        const queue = turns.filter(queuedTurn);
+        if (change.action === 'move') {
+          if (!paused && queue.some(item => item.sendNow && item.id === change.beforeTurnId))
+            throw new AorkError('QUEUE_CHANGED', '请等待正在发送的消息。', 409);
+          return { result: moveQueuedTurn(repository, tx, queue, turn, change.beforeTurnId, events), events };
+        }
+        service.requireOpenSession(turn.sessionId, tx);
+        const target = followupTarget(turns, change.activeTurnId, turn.runId);
+        const current = repository.run(turn.runId, tx);
+        if (!current || current.generation !== turn.generation || current.state !== 'ready' || current.hostEpoch !== context.owner.hostEpoch)
+          throw new AorkError('RUN_NOT_READY', '当前连接已变化。', 409);
+        if (current.configuration && ['accepted', 'dispatching', 'delivery_unknown'].includes(current.configuration.state))
+          throw new AorkError('RUN_CONFIGURATION_BUSY', '请等待 Agent 选项生效。', 409);
+        if (turn.configurationRun?.runId === current.runId && turn.configuration?.revision !== current.negotiated?.revision)
+          throw new AorkError('RUN_CONFIGURATION_CHANGED', '排队时的 Agent 选项已变化，请使用当前选项重新发送。', 409);
+        return { result: sendNow(tx, target, turn, queue, events), events };
+      }
+      const result = editQueuedTurn(repository, tx, turn, change, events);
+      repository.updateTurn(tx, result);
+      events.push(turnChanged(result));
+      return { result, events };
+    },
+  });
   context.durableCommand('sessions.removeQueuedTurn',{
     version:1,payload:removeQueuedTurnSchema,result:turnSchema,events:turnEvents,
-    execute(payload,_prepared,tx,request){const turn=repository.turn(payload.turnId,tx);if(!turn)throw new AorkError('TURN_UNAVAILABLE','Turn is unavailable',404);requireOwnedSession(turn.sessionId,request.identity,tx);if(!queuedTurn(turn))throw new AorkError('TURN_ALREADY_DISPATCHED','Only queued input can be removed; it may already have been dispatched',409);const updated={...turn,state:'removed' as const,reason:'User removed input before dispatch. Original input is retained in history.'};repository.updateTurn(tx,updated);return{result:updated,events:[{type:'sessions.turnChanged',version:1,entityId:turn.id,payload:updated}]};},
+    execute(payload,_prepared,tx,request){
+      const turn=repository.turn(payload.turnId,tx);
+      if(!turn)throw new AorkError('TURN_UNAVAILABLE','Turn is unavailable',404);
+      requireOwnedSession(turn.sessionId,request.identity,tx);
+      requireEditable(turn, repository.paused(turn.sessionId, tx));
+      const updated={...turn,state:'removed' as const,reason:'User removed input before dispatch. Original input is retained in history.'};
+      repository.updateTurn(tx,updated);
+      return{result:updated,events:[turnChanged(updated)]};
+    },
   });
   context.durableCommand('sessions.continueQueue',{
     version:1,payload:continueQueueSchema,result:queueStateSchema,events:turnEvents,
@@ -466,9 +582,10 @@ export async function activate(context: ServerPluginContext) {
       if (!payload.allowNewContext && queueRequiresNewContext(run, runs, queued)) throw new AorkError('QUEUE_NEW_CONTEXT_CONFIRMATION_REQUIRED','Queued inputs belong to a previous Run. Explicitly choose the new native context before continuing.',409);
       const events: BrowserEventDraft[] = [];
       for (const turn of queued) {
-        if (turn.runId === run.runId && turn.generation === run.generation) continue;
+        if (!turn.sendNow && turn.runId === run.runId && turn.generation === run.generation) continue;
         const configurationRun = turn.configurationRun ?? { runId: turn.runId, generation: turn.generation };
-        const updated = { ...turn, runId: run.runId, generation: run.generation, ...(turn.configuration ? { configurationRun } : {}) };
+        const { sendNow: _reserved, ...retained } = turn;
+        const updated = { ...retained, runId: run.runId, generation: run.generation, ...(turn.configuration ? { configurationRun } : {}) };
         repository.updateTurn(tx, updated);
         events.push({ type: 'sessions.turnChanged', version: 1, entityId: turn.id, payload: updated });
       }
@@ -482,6 +599,7 @@ export async function activate(context: ServerPluginContext) {
       requireOwnedSession(turn.sessionId, request.identity, tx);
       if (turn.state === 'cancelling') return { result: turn, events: [] };
       if (!activeTurn(turn) && !queuedTurn(turn)) return { result: turn, events: [] };
+      if (queuedTurn(turn)) requireEditable(turn, repository.paused(turn.sessionId, tx));
       if (activeTurn(turn)) requireRuntime().acceptCancel(tx, context.owner, turn.id);
       const updated = { ...turn, state: queuedTurn(turn) ? 'cancelled' as const : 'cancelling' as const };
       repository.updateTurn(tx, updated);
@@ -522,10 +640,17 @@ export async function activate(context: ServerPluginContext) {
   }});
   function readTimeline(parameters:Readonly<Record<string,string>>,request:RequestContext,tx?:ReadSnapshot|SyncTransaction){
     const id=z.uuid().safeParse(parameters.sessionId);if(!id.success)throw new AorkError('SESSION_QUERY_INVALID','Choose a Session');const row=repository.get(id.data,tx);if(!row||row.principal!==request.identity)throw new AorkError('SESSION_UNAVAILABLE','Session is unavailable',404);
-    const turns=repository.turns(tx).filter(turn=>turn.sessionId===id.data);const recent=repository.messages(id.data,tx);const tools=repository.tools(id.data,tx);const loaded=new Set(recent.map(message=>message.id));
+    const turns=repository.turnsOf(id.data,tx);const recent=repository.messages(id.data,tx);const tools=repository.tools(id.data,tx);const loaded=new Set(recent.map(message=>message.id));
     // A long active stream can push accepted user messages outside the recent
     // chunk window. Keep a preview of every actionable input discoverable.
-    const retained=turns.filter(turn=>activeTurn(turn)||queuedTurn(turn)).flatMap(turn=>{const key=`${turn.id}:user`;if(loaded.has(key))return[];const message=repository.message(key,tx);return message?[message]:[];});
+    const retained = turns.filter(turn => activeTurn(turn) || queuedTurn(turn)).flatMap(turn => {
+      const keys = [`${turn.id}:user`];
+      if (turn.pendingGuideId) keys.push(`${turn.id}:guide:${turn.pendingGuideId}`);
+      return keys.flatMap(key => {
+        const message = !loaded.has(key) && repository.message(key, tx);
+        return message ? [message] : [];
+      });
+    });
     const replies=repository.replies(id.data,tx);
     // At most150 final Turn IDs; reserve their fixed UUID-summary charge while
     // preserving the accepted900k bound for the entire composed public DTO.

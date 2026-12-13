@@ -1,7 +1,7 @@
 /** The shared composer card for a new or existing Session, with a growing text surface and a
  * split toolbar.
  * Originally ported from deepseek-harness's InputBar (MIT, Copyright (c) 2026 DeepSeek). */
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { ArrowUpIcon, StopIcon } from './kit/index.js';
 import css from './composer.module.css';
@@ -21,6 +21,7 @@ export interface ComposerProps {
   onChange(text: string): void;
   /** Enter without Shift, or the Send control. */
   onSubmit(): void;
+  modifiedSubmit?: { label: string; disabled: boolean; run(): void } | undefined;
   placeholder: string;
   /** The text surface's accessible name; the placeholder otherwise. */
   inputLabel?: string | undefined;
@@ -47,11 +48,27 @@ export interface ComposerProps {
 }
 
 const MAX_DRAFT = 336;
-export function Composer({ variant, inputId, value, onChange, onSubmit, placeholder, inputLabel, locked = false, maxLength, accessories, leading, trailing, primary, above, under, trigger, onStop, autoFocus }: ComposerProps) {
+export function Composer({ variant, inputId, value, onChange, onSubmit, modifiedSubmit, placeholder, inputLabel, locked = false, maxLength, accessories, leading, trailing, primary, above, under, trigger, onStop, autoFocus }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
   const composingRecently = useRef(0);
   const escapeArmed = useRef(0);
+  const [modifier, setModifier] = useState(false);
+  const hasAlternative = Boolean(modifiedSubmit);
+  useEffect(() => {
+    if (!hasAlternative) return;
+    const update = (event: KeyboardEvent) => setModifier(event.ctrlKey || event.metaKey);
+    const clear = () => setModifier(false);
+    window.addEventListener('keydown', update);
+    window.addEventListener('keyup', update);
+    window.addEventListener('blur', clear);
+    return () => {
+      window.removeEventListener('keydown', update);
+      window.removeEventListener('keyup', update);
+      window.removeEventListener('blur', clear);
+      clear();
+    };
+  }, [hasAlternative]);
   // A lock that lands under a focused caret blurs the textarea (a disabled element cannot hold
   // focus) — and Chromium fires no blur for a disable, so the caret's home is also tracked
   // across renders. When the lock ends the caret goes back to where the reader had it.
@@ -68,10 +85,13 @@ export function Composer({ variant, inputId, value, onChange, onSubmit, placehol
   function press(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
     // IME 229 covers engines without isComposing; Safari can report a late closing keydown.
     const isComposing = composing.current || event.nativeEvent.isComposing || event.keyCode === 229 || Date.now() - composingRecently.current < 10;
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey || !event.shiftKey)) {
+    if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       if (isComposing || event.repeat) return;
-      onSubmit();
+      if (modifiedSubmit && (event.ctrlKey || event.metaKey)) {
+        if (!modifiedSubmit.disabled) modifiedSubmit.run();
+      }
+      else onSubmit();
       return;
     }
     if (event.key === 'Escape' && onStop && !isComposing) {
@@ -90,6 +110,7 @@ export function Composer({ variant, inputId, value, onChange, onSubmit, placehol
     focus();
   }
   const sending = primary.kind === 'sending';
+  const action = modifier && modifiedSubmit ? modifiedSubmit : primary;
   return <div className={`${css.root} ${variant === 'hero' ? css.hero : css.docked}`} data-composer={variant} data-composer-card>
     {above && <div className={css.above}>{above}</div>}
     <div className={`${css.card}${trigger ? ` ${css.trigger}` : ''}`} tabIndex={trigger ? 0 : -1} role={trigger ? 'button' : undefined}
@@ -104,7 +125,12 @@ export function Composer({ variant, inputId, value, onChange, onSubmit, placehol
       <div className={css.row}>
         <div className={css.tools}>{leading}</div>
         <div className={css.trailing}>{trailing}
-          <button type="button" className={css.primary} aria-label={primary.label} title={primary.label} data-sending={sending ? '' : undefined} disabled={primary.disabled} onClick={primary.onClick}>
+          <button type="button" className={css.primary} aria-label={action.label} title={action.label} data-state={primary.kind} data-sending={sending ? '' : undefined} disabled={action.disabled}
+            onClick={event => {
+              if (modifiedSubmit && (event.metaKey || event.ctrlKey)) {
+                if (!modifiedSubmit.disabled) modifiedSubmit.run();
+              } else if (!primary.disabled) primary.onClick();
+            }}>
             {primary.kind === 'stop' ? <StopIcon size={16} /> : sending
               ? <svg className={css.spinner} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeOpacity="0.35" strokeWidth="2" /><path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
               : <ArrowUpIcon size={16} />}

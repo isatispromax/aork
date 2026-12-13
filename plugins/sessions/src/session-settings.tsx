@@ -5,6 +5,7 @@ import { useArchivePolicy, sessionTitle } from './data.js';
 import { useBrowserData } from './browser-data.js';
 import { selectSession, useSessionManagement } from './session-management.js';
 import { relativeTime } from './session-rows.js';
+import { useFollowupMode } from './followup.js';
 import styles from './session-settings.module.css';
 
 /** The Sessions section of the settings layer, as other parts of this Plugin name its entry. */
@@ -30,6 +31,7 @@ function ago(iso: string | undefined, now: number): string | undefined {
 export function SessionSettings({ runtime }: ViewProps) {
   const { projection } = useBrowserData(runtime);
   const rule = useArchivePolicy(runtime);
+  const followup = useFollowupMode(runtime.bootstrap.access.identity ?? '');
   const management = useSessionManagement(runtime);
   const [choice, setChoice] = useState<string>();
   // What the reader typed under 自定义; undefined until then, so a saved custom count shows as it is.
@@ -59,6 +61,19 @@ export function SessionSettings({ runtime }: ViewProps) {
   }
 
   return <div className={styles.root}>
+    <section className={styles.card} aria-label="交互行为">
+      <div className={styles.row}>
+        <div className={styles.text}>
+          <strong>交互行为</strong>
+          <span>Agent 工作时，按 Enter 将消息加入队列，或直接引导当前任务。不支持引导的 Agent 会使用队列。</span>
+        </div>
+        <select className={styles.select} aria-label="交互行为" value={followup.mode}
+          onChange={event => followup.save(event.target.value === 'guide' ? 'guide' : 'queue')}>
+          <option value="queue">队列</option>
+          <option value="guide">引导</option>
+        </select>
+      </div>
+    </section>
     <section className={styles.card} aria-label="自动归档规则">
       <div className={styles.row}>
         <div className={styles.text}>

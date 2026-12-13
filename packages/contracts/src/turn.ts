@@ -3,6 +3,11 @@ import { negotiatedInputSchema, attachmentSnapshotSchema, attachmentReferenceSch
 import { inputContentSchema, requestedInputSchema } from './structured-input.js';
 export const turnStateSchema = z.enum(['accepted', 'queued', 'removed', 'dispatching', 'running', 'cancelling', 'completed', 'cancelled', 'failed', 'delivery_unknown', 'interrupted']);
 export const turnSchema = z.object({ id: z.uuid(), sessionId: z.uuid(), runId: z.uuid(), generation: z.number().int().positive(), state: turnStateSchema, configuration:negotiatedInputSchema.optional(),configurationRun:z.object({runId:z.uuid(),generation:z.number().int().positive()}).strict().optional(),attachments:z.array(attachmentSnapshotSchema).max(INPUT_LIMITS.attachments).optional(), hasAgentProgress:z.boolean().optional(), /** Settled history copied from the source of a fork. */ inherited: z.literal(true).optional(), acceptanceOrder: z.number().int().positive(), createdAt: z.iso.datetime(),
+  /** Queue moves exchange dispatch positions without changing acceptance receipts. */
+  queueOrder: z.number().int().positive().optional(),
+  queueEditId: z.uuid().optional(),
+  sendNow: z.literal(true).optional(),
+  pendingGuideId: z.uuid().optional(),
   /** The Host finished writing the prompt to the Agent connection. */
   promptSentAt: z.iso.datetime().optional(),
   /** The Agent refused the submitted prompt and requested authentication. */
@@ -14,14 +19,31 @@ export const turnSchema = z.object({ id: z.uuid(), sessionId: z.uuid(), runId: z
 export type Turn = z.infer<typeof turnSchema>;
 export const isTurnRunning = (turn: Pick<Turn, 'state'>) =>
   turn.state === 'dispatching' || turn.state === 'running' || turn.state === 'cancelling';
+export const compareTurnOrder = (left: Turn, right: Turn) =>
+  (left.queueOrder ?? left.acceptanceOrder) - (right.queueOrder ?? right.acceptanceOrder);
+/** Pin a follow-up to the Turn the user saw. A stale browser must never interrupt a newer Turn. */
+export const followupSchema = z.object({ delivery: z.enum(['startNow', 'guide']), turnId: z.uuid() }).strict();
+export type Followup = z.infer<typeof followupSchema>;
 /** Whitespace is user content; trim is used only to reject an empty input. */
 export const sendTextSchema = z.object({ sessionId: z.uuid(), text: z.string().max(16000).refine(value => value.trim().length > 0, 'Enter text').refine(value => new TextEncoder().encode(value).byteLength <= 16000, 'Input exceeds 16000 UTF-8 bytes').refine(value => new TextEncoder().encode(JSON.stringify(value)).byteLength <= 24000, 'Escaped input exceeds the durable message limit'),attachments:z.array(attachmentReferenceSchema).max(INPUT_LIMITS.attachments).optional(),
   expectedConfiguration: z.object({ runId: z.uuid(), revision: z.number().int().positive() }).strict().optional(),
+  followup: followupSchema.optional(),
 }).strict();
+export const changeQueuedTurnSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('sendNow'), turnId: z.uuid(), activeTurnId: z.uuid() }).strict(),
+  z.object({ action: z.literal('move'), turnId: z.uuid(), beforeTurnId: z.uuid().nullable() }).strict(),
+  z.object({ action: z.literal('lock'), turnId: z.uuid(), editId: z.uuid(), expectedText: sendTextSchema.shape.text.optional() }).strict(),
+  z.object({ action: z.literal('unlock'), turnId: z.uuid(), editId: z.uuid() }).strict(),
+  z.object({ action: z.literal('edit'), turnId: z.uuid(), editId: z.uuid(), text: sendTextSchema.shape.text }).strict(),
+]);
+export type QueuedTurnChange = z.infer<typeof changeQueuedTurnSchema>;
 export const cancelTurnSchema = z.object({ turnId: z.uuid() }).strict();
 /** `thought` is the Agent's visible reasoning, kept apart from its reply. `order` places the
  * message among the Turn's tool reports by arrival; records without it keep their turn order. */
-export const timelineMessageSchema = z.object({ id: z.string().max(200), turnId: z.uuid(), role: z.enum(['user', 'agent', 'thought']), sequence: z.number().int().nonnegative(), text: z.string().max(16000), messageId: z.string().max(200).optional(), order: z.number().int().nonnegative().optional() }).strict();
+export const timelineMessageSchema = z.object({ id: z.string().max(200), turnId: z.uuid(), role: z.enum(['user', 'agent', 'thought']), sequence: z.number().int().nonnegative(), text: z.string().max(16000), messageId: z.string().max(200).optional(), order: z.number().int().nonnegative().optional(),
+  guide: z.enum(['pending', 'injected', 'failed', 'delivery_unknown']).optional(),
+  attachments: turnSchema.shape.attachments,
+}).strict();
 /** One task of the Agent's plan, as the Agent last reported it. */
 export const planEntrySchema = z.object({ content: z.string().max(2000), priority: z.enum(['high', 'medium', 'low']), status: z.enum(['pending', 'in_progress', 'completed']) }).strict();
 export type PlanEntry = z.infer<typeof planEntrySchema>;
@@ -41,12 +63,11 @@ export const workflowAgentDetailSchema = z.object({
   label: z.string().max(200).optional(),
   entries: z.array(z.object({
     id: z.string().max(200),
-    // Native thought events carry only a marker. Their contents stay in the native log.
+    // A thought carries the same visible summary as an ACP agent_thought_chunk.
     kind: z.enum(['text', 'tool', 'thought', 'result']),
     text: z.string().max(WORKFLOW_AGENT_DETAIL_LIMITS.text),
     tool: transcriptToolSchema.optional(),
-  }).strict().refine(entry => entry.kind !== 'thought' || entry.text === '')
-    .refine(entry => entry.kind === 'tool' || entry.tool === undefined)).max(WORKFLOW_AGENT_DETAIL_LIMITS.entries),
+  }).strict().refine(entry => entry.kind === 'tool' || entry.tool === undefined)).max(WORKFLOW_AGENT_DETAIL_LIMITS.entries),
   truncated: z.literal(true).optional(),
   /** The Host has a native log entry for this workflow Agent. */
   available: z.literal(true).optional(),
@@ -85,6 +106,12 @@ export const toolDetailSchema = z.discriminatedUnion('kind', [
   /** A form the Agent put to the user, with the answers it finally took (absent while unanswered). */
   z.object({ kind: z.literal('question'), message: z.string().max(500), schema: requestedInputSchema, answers: inputContentSchema.optional(), outcome: z.enum(['answered', 'declined', 'cancelled']).optional() }).strict(),
   z.object({ kind: z.literal('subagent'), name: z.string().max(200), description: z.string().max(500).optional(), prompt: z.string().max(4000).optional(), background: z.boolean().optional(), trackingUnavailable: z.literal(true).optional(), result: z.string().max(4000).optional() }).strict(),
+  // A detached command may still be running after the tool that launched it completed.
+  z.object({
+    kind: z.literal('bash'), background: z.literal(true), taskId: z.string().min(1).max(200).optional(),
+    status: z.enum(['pending', 'in_progress', 'completed', 'failed', 'cancelled', 'unknown']),
+    description: z.string().max(500).optional(), startedAt: z.iso.datetime().optional(),
+  }).strict(),
   workflowDetailSchema,
   /** A link the reader has to open to let the Agent continue (an authorization page). */
   z.object({ kind: z.literal('link'), label: z.string().max(200), url: z.string().max(2000) }).strict(),

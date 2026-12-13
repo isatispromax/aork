@@ -83,7 +83,10 @@ export async function sessionHost(replacement: boolean | 'turns' | 'artifacts' =
     await writeFile(join(options.dataDir, 'initial-profile.json'), JSON.stringify(profile));
   }
   async function launch(port = 0) {
-    const child = spawn(process.execPath, [...hostArguments,'dist/server/main.mjs', '--data-dir', options.dataDir, '--distribution-dir', distributionDir, '--port', String(port), '--insecure-loopback', ...serverArguments]);
+    // Keep the settings extension, but do not register the machine's native OpenClaw and Pi.
+    const child = spawn(process.execPath, [...hostArguments,'dist/server/main.mjs', '--data-dir', options.dataDir, '--distribution-dir', distributionDir, '--port', String(port), '--insecure-loopback', ...serverArguments], {
+      env: { ...process.env, AORK_CC_SWITCH_DEPENDENCY: join(directory, 'no-native-dependency') },
+    });
     const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
     const stdout: string[] = [];
     // The Host may exit before a request reaches its standard input; the broken pipe is not the test's failure.

@@ -1,13 +1,16 @@
 import { attachmentReferenceSchema, INPUT_LIMITS } from '@aork/contracts/input';
 import type { AttachmentReference } from '@aork/contracts/input';
+import { followupSchema, type Followup } from '@aork/contracts/session';
 
 interface DraftInput {
   text: string;
   attachments?: AttachmentReference[];
   commandId: string;
+  followup?: Followup;
 }
 interface Draft extends DraftInput {
   uncertain?: DraftInput;
+  edit?: { turnId: string; editId: string; text: string };
 }
 type Operation = 'send' | 'turn-control' | null;
 /** A manual Run command can outlive its initiating header, menu or composer. */
@@ -28,13 +31,18 @@ function isDraftInput(data: unknown): data is DraftInput {
   if (!data || typeof data !== 'object') return false;
   const input = data as Partial<DraftInput>;
   return typeof input.text === 'string' && typeof input.commandId === 'string' &&
-    attachmentList.safeParse(input.attachments ?? []).success;
+    attachmentList.safeParse(input.attachments ?? []).success &&
+    (input.followup === undefined || followupSchema.safeParse(input.followup).success);
 }
 
 function readDraft(key: string): Draft {
   try {
     const saved: unknown = JSON.parse(sessionStorage.getItem(key) ?? 'null');
-    if (isDraftInput(saved) && (!('uncertain' in saved) || isDraftInput(saved.uncertain))) return saved;
+    if (isDraftInput(saved) && (!('uncertain' in saved) || isDraftInput(saved.uncertain))) {
+      const { edit, ...draft } = saved as Draft;
+      return edit && typeof edit.editId === 'string' && typeof edit.turnId === 'string' && typeof edit.text === 'string'
+        ? { ...draft, edit } : draft;
+    }
   } catch { /* The draft remains available in memory when browser storage is disabled. */ }
   return { text: '', commandId: crypto.randomUUID() };
 }

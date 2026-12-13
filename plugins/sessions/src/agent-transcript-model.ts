@@ -10,6 +10,16 @@ const toolKinds = new Map([
   ['notebookedit', 'edit'], ['write', 'edit'], ['webfetch', 'fetch'], ['websearch', 'search'],
 ]);
 
+/** Use the command in both the tool row and the single-call group header.
+ * The expanded input keeps the original formatting for copying. */
+function commandTitle(name: string, input: string | undefined) {
+  const command = input?.trim();
+  if (!command) return name;
+  const line = command.split(/\r|\n/u, 1)[0]!;
+  const preview = Array.from(line).slice(0, 160).join('').trimEnd();
+  return `${name} · ${preview}${preview === command ? '' : '…'}`;
+}
+
 /** The public preview can repeat the whole transcript or just the final assistant paragraph.
  * Prefer the native result, and keep a distinct final answer separate from earlier commentary. */
 function withReport(entries: readonly Entry[], report: string | undefined, running: boolean, reportTruncated: boolean): readonly Entry[] {
@@ -30,6 +40,7 @@ export function buildAgentTranscript(entries: readonly Entry[], report: string |
   const blocks: AgentBlock[] = [];
   const source = withReport(entries, report, running, reportTruncated);
   for (const [index, entry] of source.entries()) {
+    if (entry.kind === 'thought' && !entry.text.trim()) continue;
     const key = `${recordKey}:${entry.id}`;
     const previous = blocks.at(-1);
     if (entry.kind === 'thought' || entry.kind === 'tool') {
@@ -38,11 +49,14 @@ export function buildAgentTranscript(entries: readonly Entry[], report: string |
       };
       if (group !== previous) blocks.push(group);
       if (entry.kind === 'thought') {
-        if (group.items.at(-1)?.kind !== 'thought') group.items.push({ kind: 'thought', key, text: '', running: false });
+        const last = group.items.at(-1);
+        if (last?.kind === 'thought') last.text += `\n\n${entry.text}`;
+        else group.items.push({ kind: 'thought', key, text: entry.text, running: false });
       } else {
+        const kind = toolKinds.get(entry.text.toLowerCase()) ?? 'other';
+        const title = kind === 'execute' ? commandTitle(entry.text, entry.tool?.input) : entry.text;
         group.items.push({ kind: 'tool', key, running: false, statusUnknown: !entry.tool?.status, tool: {
-          turnId, toolCallId: entry.id, title: entry.text, name: entry.text,
-          kind: toolKinds.get(entry.text.toLowerCase()) ?? 'other',
+          turnId, toolCallId: entry.id, title, name: entry.text, kind,
           ...entry.tool, status: entry.tool?.status ?? 'pending',
         } });
       }

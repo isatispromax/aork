@@ -1,9 +1,6 @@
-/* Above the composer card: the Agent's task list and the queue of waiting inputs, after
-   deepseek-harness's TodoPanel.module.css and QueueDock (MIT). Both share the card's width and
-   the menu surface material, so they read as part of the composer rather than of the transcript. */
+/* Above the composer: the Agent's task list (deepseek-harness's TodoPanel, MIT) and waiting inputs. */
 
-.dock,
-.queue {
+.dock {
   box-sizing: border-box;
   width: calc(100% - 32px);
   min-width: 0;
@@ -140,61 +137,120 @@
 
 /* ── Queue ─────────────────────────────────────────────────────────────────────────────── */
 
-.queue { padding: 10px 12px; font-size: 13px; line-height: 20px; }
+.queue {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 4px;
+  border: 1px solid var(--aork-border);
+  border-radius: var(--aork-radius-xl);
+  background: color-mix(in srgb, var(--aork-surface) 92%, transparent);
+  backdrop-filter: blur(12px);
+  color: var(--aork-text);
+  font-size: 13px;
+  line-height: 20px;
+}
 
-.queueHeader { display: flex; justify-content: space-between; gap: 12px; color: var(--aork-text-secondary); }
-.queueHeader strong { font-weight: 550; color: var(--aork-text); }
-.queueHeader span { color: var(--aork-text-tertiary); font-size: 12px; }
+/* Extend the queue behind the curved top edge of the composer. */
+.queue:last-child { padding-bottom: 28px; margin-bottom: -28px; border-bottom: none; }
 
-.queueList { margin: 8px 0 0; padding: 0; list-style: none; }
+.queueBanner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--aork-border);
+  border-radius: 12px;
+  background: var(--aork-composer);
+}
+
+.queueNotice { flex: 1; min-width: 0; }
+.queueNotice p { margin: 0; }
+.queueNote { color: var(--aork-text-tertiary); font-size: 12px; line-height: 18px; }
+.queueChoice { display: flex; align-items: flex-start; gap: 6px; margin-top: 6px; cursor: pointer; }
+.queueChoice input { margin: 3px 0 0; }
+
+.queueList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: min(224px, 24dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
 
 .queueItem {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
-  padding: 4px 0;
-}
-
-.queueItem + .queueItem { border-top: 0.5px solid var(--aork-border); }
-
-.queueText { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.queueText small { color: var(--aork-text-caption); font-size: 11px; }
-
-.queueRemove,
-.queueContinue {
-  flex: none;
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--aork-border-strong);
-  border-radius: var(--aork-radius-sm);
-  background: var(--aork-surface);
-  color: var(--aork-text);
-  font: 12px/18px var(--aork-font);
-  cursor: pointer;
+  padding: 4px 4px 4px 6px;
+  border-radius: 12px;
   transition: background-color 100ms ease;
 }
 
-@media (hover: hover) {
-  .queueRemove:hover:not(:disabled), .queueContinue:hover:not(:disabled) { background: var(--aork-hover); }
+.queueItem[data-dragging] { opacity: 0.5; }
+.queueItem[data-drop]::after {
+  content: '';
+  position: absolute;
+  inset-inline: 8px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--aork-accent);
+  pointer-events: none;
 }
 
-.queueRemove:focus-visible, .queueContinue:focus-visible { outline: 2px solid var(--aork-accent); outline-offset: 2px; }
-.queueRemove:disabled, .queueContinue:disabled { opacity: 0.5; cursor: default; }
+.queueItem[data-drop="before"]::after { top: 0; }
+.queueItem[data-drop="after"]::after { bottom: 0; }
 
-.queueNote { margin: 8px 0 0; color: var(--aork-text-tertiary); font-size: 12px; line-height: 18px; }
+.queueText { flex: 1; min-width: 0; }
+.queueText > * { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.queueText small, .queueLock { color: var(--aork-text-tertiary); font-size: 12px; }
+.queueLock { flex: none; padding-inline: 4px; }
 
-.queueChoice { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0 0; font-size: 12px; line-height: 18px; cursor: pointer; }
-.queueChoice input { margin: 2px 0 0; }
+.queue button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex: none;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--aork-radius-sm);
+  background: transparent;
+  color: var(--aork-text-secondary);
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
 
-.queueContinue { margin-top: 8px; }
+.queue .queueGrip { color: var(--aork-text-caption); touch-action: none; cursor: grab; }
+.queue .queueGrip:active { cursor: grabbing; }
+.queue .queueSend, .queue .queueContinue { padding: 0 10px; font-size: 12px; font-weight: 500; }
+.queue .queueSend { background: var(--aork-hover); color: var(--aork-text); }
+
+@media (hover: hover) {
+  .queueItem:hover { background: color-mix(in srgb, var(--aork-hover) 40%, transparent); }
+  .queue button:hover:not(:disabled) { background: var(--aork-hover); color: var(--aork-text); }
+  .queue .queueSend:hover:not(:disabled) { background: var(--aork-border); }
+  .queue .queueRemove:hover:not(:disabled) { color: var(--aork-error); }
+}
+
+.queue button:focus-visible { outline: 2px solid var(--aork-accent); outline-offset: -2px; }
+.queue button:disabled { opacity: 0.5; cursor: default; }
 
 @media (max-width: 640px) {
-  .dock, .queue { width: calc(100% - 16px); }
-  .queueItem { flex-wrap: wrap; }
+  .dock { width: calc(100% - 16px); }
+  .queueItem { gap: 4px; padding-inline: 2px; }
+  .queue button { min-width: 32px; height: 32px; }
+  .queue .queueSend, .queue .queueContinue { padding-inline: 6px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .dockHeader, .dockChevron, .dockBody, .dockItem, .dockBody[data-open] > .dockItem,
-  .queueRemove, .queueContinue { transition: none; }
+  .queueItem, .queue button { transition: none; }
 }

@@ -45,10 +45,29 @@ test.each(['workflow', 'subagent'])('%s tool rows show commands, paths and their
     expect(JSON.stringify(detail)).not.toContain('private');
     const blocks = buildAgentTranscript(detail.entries, undefined, false, 'parent', 'helper');
     expect(blocks).toMatchObject([{ kind: 'process', items: [
-      { statusUnknown: false, tool: { name: 'Bash', input: 'git status --short', text: 'fatal: not a git repository', status: 'failed' } },
+      { statusUnknown: false, tool: { name: 'Bash', title: 'Bash · git status --short', input: 'git status --short', text: 'fatal: not a git repository', status: 'failed' } },
       { statusUnknown: false, tool: { name: 'Read', input: 'file_path: /work/research/notes.md\noffset: 2\nlimit: 3', text: 'Notes', status: 'completed' } },
       { statusUnknown: true, tool: { name: 'Edit', input: 'file_path: report.md' } },
     ] }]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('a growing thought keeps its disclosure key and stays within the transcript limits', async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'aork-thought-'));
+  try {
+    const files = join(root, 'projects', '-work-research', sessionId, 'subagents');
+    await mkdir(files, { recursive: true });
+    const snapshot = async (thinking: string) => {
+      const content = [{ type: 'thinking', display: 'summarized', thinking }];
+      const record = { type: 'assistant', uuid: 'first', sessionId, agentId: 'helper', message: { content } };
+      await writeFile(join(files, 'agent-helper.jsonl'), JSON.stringify(record) + '\n');
+      return workflowAgentDetailSchema.parse(await readClaudeSubagentDetail(root, '/work/research', sessionId, 'helper'));
+    };
+    const start = await snapshot('Checking');
+    const end = await snapshot('Checking ' + 'x'.repeat(WORKFLOW_AGENT_DETAIL_LIMITS.text));
+    expect(end.truncated).toBe(true);
+    expect(end.entries[0]?.id).toBe(start.entries[0]?.id);
+    expect(end.entries[0]?.text).toHaveLength(WORKFLOW_AGENT_DETAIL_LIMITS.text);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -109,19 +128,22 @@ test('reads phase and step states only from the launching Claude session journal
     const assistant = { type: 'assistant', sessionId, agentId: 'first', message: { content: [
       { type: 'text', text: 'Comparing the records.' },
       { type: 'tool_use', name: 'Read', input: { file_path: 'notes.md', content: 'private content' } },
-      { type: 'thinking', thinking: 'private reasoning' },
+      { type: 'thinking', thinking: 'Checking record counts.', signature: 'private signature' },
+      { type: 'thinking', thinking: 'private reasoning', display: 'omitted' },
+      { type: 'thinking', thinking: '', signature: 'private signature' },
+      { type: 'thinking', text: 'private fallback' },
       { type: 'redacted_thinking', data: 'private bytes' },
     ] } };
     await writeFile(transcript, `${JSON.stringify(assistant)}\n${JSON.stringify({ ...assistant, agentId: 'second' })}\n`);
     const details = await readClaudeWorkflowAgentDetail(config, workspace, sessionId, workflowId, publicId);
     expect(details?.entries.map(({ kind, text }) => [kind, text])).toEqual([
-      ['text', 'Comparing the records.'], ['tool', 'Read'], ['thought', ''], ['result', JSON.stringify({ findings: ['2 matching records'] })],
+      ['text', 'Comparing the records.'], ['tool', 'Read'], ['thought', 'Checking record counts.'], ['result', JSON.stringify({ findings: ['2 matching records'] })],
     ]);
     // Older records without a call ID can still show their input, but cannot claim a result.
     expect(details?.entries[1]?.tool).toEqual({ input: 'file_path: notes.md' });
     expect(workflowAgentDetailSchema.safeParse(details).success).toBe(true);
     expect(JSON.stringify(details)).not.toContain('private');
-    expect(workflowAgentDetailSchema.safeParse({ entries: [{ id: 'hidden', kind: 'thought', text: 'private' }] }).success).toBe(false);
+    expect(workflowAgentDetailSchema.safeParse({ entries: [{ id: 'hidden', kind: 'thought', text: '', signature: 'private' }] }).success).toBe(false);
     expect(workflowAgentDetailSchema.safeParse({ entries: [{ id: 'hidden', kind: 'thought', text: '', tool: { text: 'private' } }] }).success).toBe(false);
     expect(await readClaudeWorkflowAgentDetail(config, workspace, sessionId, workflowId, 'a'.repeat(24))).toBeUndefined();
 
@@ -142,6 +164,7 @@ test('reads an ordinary child with the same visible transcript projection', asyn
     const helper = { type: 'assistant', sessionId, agentId: 'native-helper' };
     const line = JSON.stringify({ ...helper, message: { content: [
       { type: 'text', text: 'Visible progress.' },
+      { type: 'thinking', thinking: 'Compare the files.', signature: 'Private signature' },
       { type: 'redacted_thinking', data: 'Private reasoning.' },
       { type: 'tool_use', name: 'Search', input: { query: 'Private query' } },
     ] } });
@@ -149,7 +172,7 @@ test('reads an ordinary child with the same visible transcript projection', asyn
     await writeFile(join(files, 'agent-native-helper.jsonl'), `${line}\n${other}\n`);
 
     const detail = await readClaudeSubagentDetail(root, workspace, sessionId, 'native-helper');
-    expect(detail?.entries.map(({ kind, text }) => [kind, text])).toEqual([['text', 'Visible progress.'], ['thought', ''], ['tool', 'Search']]);
+    expect(detail?.entries.map(({ kind, text }) => [kind, text])).toEqual([['text', 'Visible progress.'], ['thought', 'Compare the files.'], ['tool', 'Search']]);
     expect(JSON.stringify(detail)).not.toContain('Private');
     expect(await readClaudeSubagentDetail(root, workspace, sessionId, '../native-helper')).toBeUndefined();
   } finally { await rm(root, { recursive: true, force: true }); }

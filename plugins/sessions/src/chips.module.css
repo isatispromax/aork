@@ -114,3 +114,27 @@
   outline: 2px solid var(--aork-accent);
   outline-offset: 2px;
 }
+
+.followups,
+.editBar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  color: var(--aork-text-tertiary);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.followups .link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--aork-text-secondary);
+}
+
+.followups .link:not(:disabled):hover { color: var(--aork-primary); }
+.followups .link:disabled { opacity: 0.6; cursor: default; }
+.followups kbd { color: var(--aork-text-tertiary); font: inherit; }
+.editBar { padding: 0 14px; justify-content: space-between; }

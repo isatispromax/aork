@@ -5,7 +5,7 @@ import type { OwnerRepository, RepositoryDeclaration, SyncTransaction, ReadSnaps
 import type { PlanEntry } from '@aork/contracts/session';
 import type { Reconciliation } from '@aork/contracts/reconciliation';
 import type { PromptContent } from '@aork/contracts/input';
-import { BACKGROUND_TASKS_LIMIT, sessionSchema, handoffRecordSchema } from '@aork/contracts/session';
+import { BACKGROUND_TASKS_LIMIT, sessionSchema, handoffRecordSchema, compareTurnOrder } from '@aork/contracts/session';
 import type { RuntimeRun } from '@aork/contracts/runtime';
 import type { BackgroundTaskIndex, BackgroundTasks, Session, SessionHandoff, Turn, SessionTimeline } from '@aork/contracts/session';
 const namespace = repositoryNamespace('sessions');
@@ -14,10 +14,10 @@ const dialect = new SQLiteSyncDialect(); const p = (key: string) => sql.placehol
 const statement = (query: SQL, mode: 'read' | 'write') => ({ sql: dialect.sqlToQuery(query).sql, mode });
 const reportKind = `json_extract(report.record,'$.detail.kind')`;
 const toolStatus = `json_extract(report.record,'$.status')`;
-const workflowStatus = `json_extract(report.record,'$.detail.status')`;
+const taskStatus = `json_extract(report.record,'$.detail.status')`;
 const legacyWorkflowLaunch = `json_extract(report.record,'$.text') GLOB 'Workflow launched in background. Task ID: ?*'`;
 const backgroundReport = `(
-  (${reportKind}='subagent' AND json_type(report.record,'$.detail.background')='true')
+  (${reportKind} IN ('subagent','bash') AND json_type(report.record,'$.detail.background')='true')
   OR (${reportKind}='workflow' AND json_extract(report.record,'$.detail.taskId')<>'')
   OR (${legacyWorkflowLaunch} AND (
     ${reportKind}='workflow' OR (${reportKind} IS NULL
@@ -68,6 +68,7 @@ export const persistence: RepositoryDeclaration = {
       WHERE message.session_id=? AND EXISTS (
         SELECT id FROM ${namespace}turns WHERE id=json_extract(message.record,'$.turnId') AND json_extract(record,'$.state')='completed')
         AND json_extract(message.record,'$.role') IN ('user','agent')
+        AND coalesce(json_extract(message.record,'$.guide'),'injected')='injected'
       ORDER BY message.rowid DESC LIMIT 301`, mode: 'read' },
     nextOrder:{sql:`SELECT coalesce(max(json_extract(record,'$.order')),-1) AS ordinal FROM (SELECT record FROM ${namespace}messages WHERE session_id=? UNION ALL SELECT record FROM ${namespace}tools WHERE session_id=?)`,mode:'read'},
     plan:{sql:`SELECT record FROM ${namespace}plan WHERE session_id=?`,mode:'read'},
@@ -83,6 +84,12 @@ export const persistence: RepositoryDeclaration = {
 
     input:{sql:`SELECT record FROM ${namespace}inputs WHERE id=?`,mode:'read'},
     insertInput:{sql:`INSERT INTO ${namespace}inputs (id,record) VALUES (?,?)`,mode:'write'},
+    updateInput: { sql: `UPDATE ${namespace}inputs SET record=? WHERE id=?`, mode: 'write' },
+    deleteGuideInput: { sql: `DELETE FROM ${namespace}inputs WHERE id=?`, mode: 'write' },
+    updateMessage: { sql: `UPDATE ${namespace}messages SET id=?, record=? WHERE id=?`, mode: 'write' },
+    // Queued inputs can change position. Carried History must reflect delivery order.
+    dispatchMessage: { sql: `INSERT OR REPLACE INTO ${namespace}messages (id,session_id,record)
+      SELECT id,session_id,record FROM ${namespace}messages WHERE id=?`, mode: 'write' },
 
     turns:{sql:`SELECT rowid AS ordinal,record FROM ${namespace}turns ORDER BY rowid`,mode:'read'},
     turn:{sql:`SELECT rowid AS ordinal,record FROM ${namespace}turns WHERE id=?`,mode:'read'},
@@ -99,7 +106,7 @@ export const persistence: RepositoryDeclaration = {
       ORDER BY CASE WHEN json_extract(turn.record,'$.inherited') IS NOT 1
         AND ${matchingRun} AND ${runState} IN ('ready','stopping')
         AND (${trackingAvailable} OR ${liveTurn})
-        AND coalesce(${workflowStatus},${toolStatus}) IN ('pending','in_progress','running','paused')
+        AND coalesce(${taskStatus},${toolStatus}) IN ('pending','in_progress','running','paused')
         THEN 0 ELSE 1 END,
         turn.rowid DESC, json_extract(report.record,'$.order') DESC, report.rowid DESC
       LIMIT ${BACKGROUND_TASKS_LIMIT + 1}`, mode: 'read' },
@@ -109,10 +116,13 @@ export const persistence: RepositoryDeclaration = {
       json_extract(session.record,'$.name') AS sessionName,
       turn.id AS turnId,
       json_extract(report.record,'$.toolCallId') AS toolCallId,
-      CASE WHEN ${reportKind}='subagent' THEN 'subagent' ELSE 'workflow' END AS kind,
+      CASE WHEN ${reportKind} IN ('subagent','bash') THEN ${reportKind} ELSE 'workflow' END AS kind,
       substr(CASE WHEN ${reportKind}='subagent' THEN coalesce(
         nullif(trim(json_extract(report.record,'$.detail.description')),''),
         nullif(trim(json_extract(report.record,'$.detail.name')),''), '子代理')
+        WHEN ${reportKind}='bash' THEN coalesce(
+          nullif(trim(json_extract(report.record,'$.detail.description')),''),
+          nullif(trim(json_extract(report.record,'$.title')),''), '后台终端')
         ELSE coalesce(nullif(trim(json_extract(report.record,'$.detail.name')),''),
           CASE WHEN lower(trim(json_extract(report.record,'$.title'))) <> 'workflow'
             THEN nullif(trim(json_extract(report.record,'$.title')),'') END,
@@ -123,10 +133,15 @@ export const persistence: RepositoryDeclaration = {
         WHEN ${liveTurn} OR (${matchingRun} AND ${runState}='ready' AND ${trackingAvailable})
           THEN CASE WHEN ${toolStatus}='pending' THEN 'pending' ELSE 'running' END
         ELSE 'unknown' END
+      WHEN ${reportKind}='bash' THEN CASE
+        WHEN ${taskStatus} IN ('completed','failed','cancelled') THEN ${taskStatus}
+        WHEN ${matchingRun} AND ${runState} IN ('ready','stopping') AND ${taskStatus} IN ('pending','in_progress')
+          THEN CASE WHEN ${taskStatus}='pending' THEN 'pending' ELSE 'running' END
+        ELSE 'unknown' END
       ELSE CASE
-        WHEN ${workflowStatus} IN ('completed','failed','cancelled') THEN ${workflowStatus}
-        WHEN ${matchingRun} AND ${runState} IN ('ready','stopping') AND ${workflowStatus} IN ('running','paused') THEN ${workflowStatus}
-        WHEN ${workflowStatus} IN ('running','paused') THEN 'unknown'
+        WHEN ${taskStatus} IN ('completed','failed','cancelled') THEN ${taskStatus}
+        WHEN ${matchingRun} AND ${runState} IN ('ready','stopping') AND ${taskStatus} IN ('running','paused') THEN ${taskStatus}
+        WHEN ${taskStatus} IN ('running','paused') THEN 'unknown'
         WHEN ${toolStatus}='failed' THEN 'failed'
         WHEN ${legacyWorkflowLaunch} THEN 'unknown'
         WHEN ${toolStatus}='completed' THEN 'completed'
@@ -175,7 +190,7 @@ export const persistence: RepositoryDeclaration = {
 function readTurn(row:{ordinal:number;record:string}):Turn { const value=JSON.parse(row.record);return {...value,state:value.state==='accepted'?'queued':value.state,acceptanceOrder:value.acceptanceOrder??row.ordinal}; }
 export function sessionRepository(binding: OwnerRepository) {
   return {
-    turnsOf: (id: string, tx?: SyncTransaction | ReadSnapshot) => binding.all<{ ordinal: number; record: string }>('turnsOf', [id], tx).map(readTurn),
+    turnsOf: (id: string, tx?: SyncTransaction | ReadSnapshot) => binding.all<{ ordinal: number; record: string }>('turnsOf', [id], tx).map(readTurn).sort(compareTurnOrder),
     copyForkHistory(tx: SyncTransaction, sourceSessionId: string, sessionId: string, turns: { sourceId: string; child: Turn }[]) {
       for (const { child } of turns) this.insertTurn(tx, child);
       const turnIds = JSON.stringify(Object.fromEntries(turns.map(({ sourceId, child }) => [sourceId, child.id])));
@@ -207,8 +222,17 @@ export function sessionRepository(binding: OwnerRepository) {
     updateHandoff(tx:SyncTransaction,value:SessionHandoff){binding.run(tx,'updateHandoff',[JSON.stringify(value),value.sessionId]);},
     input:(id:string,tx?:SyncTransaction|ReadSnapshot)=>{const row=binding.all<{record:string}>('input',[id],tx)[0];return row?JSON.parse(row.record) as PromptContent[]:undefined;},
     insertInput(tx:SyncTransaction,id:string,content:PromptContent[]){binding.run(tx,'insertInput',[id,JSON.stringify(content)]);},
+    updateInput(tx: SyncTransaction, id: string, content: PromptContent[]) { binding.run(tx, 'updateInput', [JSON.stringify(content), id]); },
+    deleteGuideInput(tx: SyncTransaction, id: string) { binding.run(tx, 'deleteGuideInput', [id]); },
+    updateMessage(tx: SyncTransaction, id: string, message: SessionTimeline['messages'][number]) {
+      binding.run(tx, 'updateMessage', [message.id, JSON.stringify(message), id]);
+    },
 
-    dispatchTurn(tx:SyncTransaction,turn:Turn){return binding.run(tx,'dispatchTurn',[JSON.stringify(turn),turn.id]).changes===1;},
+    dispatchTurn(tx:SyncTransaction,turn:Turn){
+      if (binding.run(tx,'dispatchTurn',[JSON.stringify(turn),turn.id]).changes !== 1) return false;
+      binding.run(tx, 'dispatchMessage', [`${turn.id}:user`]);
+      return true;
+    },
     message(id:string,tx?:SyncTransaction|ReadSnapshot){const row=binding.all<{record:string}>('message',[id],tx)[0];return row?JSON.parse(row.record) as SessionTimeline['messages'][number]:undefined;},
     resume(tx:SyncTransaction,id:string){binding.run(tx,'resume',[id]);},
     turns:(tx?:SyncTransaction|ReadSnapshot)=>binding.all<{ordinal:number;record:string}>('turns',[],tx).map(readTurn),

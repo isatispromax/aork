@@ -43,11 +43,14 @@ export const runtimeTurnFactSchema=z.discriminatedUnion('kind',[
   turnFactBase.extend({kind:z.literal('state'),state:turnStateSchema,dispatchPaused:z.boolean().optional(),authenticationRequired:turnSchema.shape.authenticationRequired,stopReason:z.string().max(100).optional(),reason:z.string().max(500).optional()}).strict(),
   turnFactBase.extend({kind:z.literal('promptSent'),sentAt:z.iso.datetime()}).strict(),
   turnFactBase.extend({kind:z.literal('promptRateLimited')}).strict(),
+  // The original Turn still owns all output. Only an explicit promptRequired permits a new prompt.
+  turnFactBase.extend({kind:z.literal('steer'),guideId:z.uuid(),outcome:z.enum(['injected','promptRequired','failed','delivery_unknown']),reason:z.string().max(500).optional()}).strict(),
   turnFactBase.extend({kind:z.literal('text'),sequence:z.number().int().positive(),text:z.string().max(4000),messageId:z.string().max(200).optional(),/** `thought` is the Agent's reasoning stream rather than its reply. */channel:z.enum(['thought']).optional()}).strict(),
-  turnFactBase.extend({kind:z.literal('tool'),tool:toolDisplaySchema, workflowUpdate:z.literal(true).optional(), backgroundSubagentUpdate:z.literal(true).optional()}).strict(),
+  turnFactBase.extend({kind:z.literal('tool'),tool:toolDisplaySchema, workflowUpdate:z.literal(true).optional(), backgroundSubagentUpdate:z.literal(true).optional(), backgroundBashUpdate:z.literal(true).optional()}).strict(),
   turnFactBase.extend({kind:z.literal('usage'),usage:turnSchema.shape.usage.unwrap()}).strict(),
 ]);
 export type RuntimeTurnFact=z.infer<typeof runtimeTurnFactSchema>;
+export interface SteerInput { turnId:string; guideId:string; runId:string; generation:number; content:PromptContent[] }
 export interface RunLaunch {
   run:RuntimeRun; toolSnapshot?:RunToolSnapshot; principal:string; claim:WorkspaceClaimPermit; owner:OwnerDescriptor; workspace:Workspace; agent:AgentLaunchSnapshot;
   initialConfiguration?: ConfigurationChange[];
@@ -82,6 +85,8 @@ export interface AcpRuntime {
   acceptStart(transaction:SyncTransaction,launch:RunLaunch,resume?:{sourceRunId:string}):void;
   acceptStop(transaction:SyncTransaction,owner:OwnerDescriptor,runId:string,generation:number):void;
   acceptPrompt(transaction:SyncTransaction,owner:OwnerDescriptor,input:{turnId:string;runId:string;generation:number;text:string;content:PromptContent[];configurationRevision?:number|undefined;configuration?:NegotiatedInput|undefined}):void;
+  /** Adds input to the live Turn without opening a second session/prompt. */
+  acceptSteer?(transaction:SyncTransaction,owner:OwnerDescriptor,input:SteerInput):void;
   acceptCancel(transaction:SyncTransaction,owner:OwnerDescriptor,turnId:string):void;
   acceptConfiguration(transaction:SyncTransaction,owner:OwnerDescriptor,input:ConfigureRunInput & {id:string}):z.infer<typeof configurationOperationSchema>;
   /** Commits only a durable intent; live-channel validation and ACP I/O follow outside the transaction. */

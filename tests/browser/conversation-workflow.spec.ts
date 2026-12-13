@@ -48,6 +48,7 @@ async function checkToolDetails(panel: Locator, appendResults?: () => Promise<vo
   await read.locator('[data-disclosure-row]').click();
   await expect(read.getByText(`file_path: ${filePath}`, { exact: true })).toBeVisible();
   await expect(read).not.toContainText('不可显示的工具参数');
+  await expect(bash.locator('[data-disclosure-row]')).toHaveText(`Bash · ${command}`);
   await bash.locator('[data-disclosure-row]').click();
   await expect(bash.getByText(command, { exact: true })).toBeVisible();
   // Live tool results should appear without reopening the two expanded rows.
@@ -213,6 +214,7 @@ test('the phase graph opens a live Agent transcript in the inspector and retains
     const firstEntry = { ...nativeReader, type: 'assistant', uuid: 'first', message: { content: [
       textBlock('text', journalLiveOutput),
       ...tools,
+      { type: 'thinking', thinking: '核对文件。\n检查行数。' },
       textBlock('thinking', '不可显示的内部内容'),
     ] } };
     await writeFile(transcript, `${JSON.stringify(firstEntry)}\n`);
@@ -230,7 +232,9 @@ test('the phase graph opens a live Agent transcript in the inspector and retains
     const subagentsDirectory = join(journalDirectory, '..', '..');
     const subagentEntries = [
       { type: 'assistant', uuid: 'subagent-first', message: { content: [
-        textBlock('text', '开始核对记录。'), { type: 'thinking', thinking: '子代理私有内容' }, ...tools,
+        textBlock('text', '开始核对记录。'),
+        { type: 'thinking', thinking: '先检查记录时间。', signature: '子代理私有内容' },
+        { type: 'redacted_thinking', data: '隐藏的思考' }, ...tools,
       ] } },
       results,
       { type: 'assistant', uuid: 'subagent-final', message: { content: [textBlock('text', nativeSubagentOutput)] } },
@@ -250,8 +254,11 @@ test('the phase graph opens a live Agent transcript in the inspector and retains
     await expect(child.getByText('开始核对记录。')).toBeHidden();
     await childWork.click();
     await expect(child.getByText('开始核对记录。')).toBeVisible();
-    await expect(child.locator('[data-thought]')).toBeVisible();
-    await expect(child.getByText('子代理私有内容')).toHaveCount(0);
+    const childThought = child.locator('[data-thought]');
+    await childThought.getByRole('button', { name: '思考' }).click();
+    await expect(childThought.getByText('先检查记录时间。', { exact: true })).toBeVisible();
+    await expect(child).not.toContainText(/子代理私有内容|隐藏的思考/);
+    await expect(child.locator('[data-final-reply]')).not.toContainText('先检查记录时间。');
     await child.locator('[data-chat-group] > button').click();
     await checkToolDetails(child);
     await childWork.click();
@@ -265,9 +272,10 @@ test('the phase graph opens a live Agent transcript in the inspector and retains
     await expect(agentReply).toHaveClass((await conversationReply.getAttribute('class'))!);
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     await expect(output.locator('[data-chat-running]')).toBeVisible();
+    await expect(output.locator('[data-chat-group] > button [data-reasoning-streaming-line]')).toHaveText('检查行数。');
     await output.locator('[data-chat-group] > button').click();
     await checkToolDetails(output, () => appendFile(transcript, `${JSON.stringify({ ...nativeReader, ...results })}\n`));
-    await expect(output.locator('[data-thought]')).toBeVisible();
+    await expect(output.locator('[data-thought] [data-reasoning-streaming-line]')).toHaveText('检查行数。');
     await output.getByRole('heading', { name: journalAgent }).click();
     await expect(output.getByText('不可显示的内部内容', { exact: true })).toHaveCount(0);
     await appendFile(transcript, `${JSON.stringify({ ...nativeReader, type: 'assistant', uuid: 'second', message: { content: [textBlock('text', `${'a'.repeat(2600)}\n进一步核对了记录。`)] } })}\n`);
