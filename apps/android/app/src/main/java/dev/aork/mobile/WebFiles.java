@@ -51,18 +51,23 @@ final class WebFiles extends WebChromeClient implements DownloadListener {
         return !closed && view.getUrl() != null && view.getUrl().startsWith(origin + "/");
     }
 
+    // Hidden workbenches stay alive. Only the visible one may open system UI.
+    private boolean canLaunch() {
+        return trusted() && owner.isForeground(view);
+    }
+
     @Override public void onProgressChanged(WebView view, int value) {
         if (progress != null) progress.accept(value);
     }
 
     @Override public boolean onCreateWindow(WebView v, boolean dialog, boolean gesture, Message result) {
-        if (!gesture || !trusted()) return false;
+        if (v != view || !gesture || !canLaunch()) return false;
         WebView popup = new WebView(owner);
         popup.getSettings().setAllowFileAccess(false);
         popup.getSettings().setAllowContentAccess(false);
         popup.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView w, WebResourceRequest request) {
-                if (trusted()) owner.external(request.getUrl());
+                if (canLaunch()) owner.external(request.getUrl());
                 w.post(w::destroy);
                 return true;
             }
@@ -73,12 +78,15 @@ final class WebFiles extends WebChromeClient implements DownloadListener {
     }
 
     @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> callback, FileChooserParams params) {
-        if (!trusted() || pending != null) return false;
+        if (v != view || !canLaunch() || pending != null) return false;
         pending = callback;
         if (params.isCaptureEnabled()) {
             if (owner.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
                 camera(true);
-            else owner.requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA);
+            else {
+                try { owner.requestCamera(this); }
+                catch (SecurityException denied) { camera(false); }
+            }
         } else {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
             String[] types = params.getAcceptTypes();
@@ -86,21 +94,21 @@ final class WebFiles extends WebChromeClient implements DownloadListener {
             for (String type : types) if (!type.startsWith("image/")) images = false;
             intent.setType(images ? "image/*" : "*/*");
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
-            try { owner.startActivityForResult(intent, PICK); }
-            catch (ActivityNotFoundException ex) { complete(null); owner.toast("没有可用的文件选择器。"); }
+            try { owner.launchPicker(this, intent, PICK); }
+            catch (ActivityNotFoundException | SecurityException ex) { complete(null); owner.toast("没有可用的文件选择器。"); }
         }
         return true;
     }
 
     void camera(boolean allowed) {
-        if (!allowed || !trusted() || pending == null) { complete(null); return; }
+        if (!allowed || !canLaunch() || pending == null) { complete(null); return; }
         try {
             picture = CaptureProvider.create(owner);
             Intent capture = new Intent(MediaStore.ACTION_IMAGE_CAPTURE)
                     .putExtra(MediaStore.EXTRA_OUTPUT, picture)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             capture.setClipData(ClipData.newRawUri("Aork", picture));
-            owner.startActivityForResult(capture, TAKE);
+            owner.launchPicker(this, capture, TAKE);
         } catch (IOException | ActivityNotFoundException | SecurityException error) {
             complete(null);
             owner.toast("无法拍照，请从相册选择图片。");
@@ -123,6 +131,8 @@ final class WebFiles extends WebChromeClient implements DownloadListener {
     }
 
     void result(int code, int result, Intent data) {
+        // A notification may have selected a different tab while the picker was open.
+        // Deliver only to the original, still-trusted WebView, even if it is now hidden.
         boolean ok = result == Activity.RESULT_OK && trusted();
         if (code == PICK || code == TAKE) {
             ArrayList<Uri> selected = new ArrayList<>();
@@ -161,7 +171,7 @@ final class WebFiles extends WebChromeClient implements DownloadListener {
     }
 
     @Override public void onDownloadStart(String url, String agent, String disposition, String type, long length) {
-        if (!trusted() || download != null || reading) return;
+        if (!canLaunch() || download != null || reading) return;
         // Aork downloads authenticated resources into object URLs. Resolve in the owning
         // document immediately, before the plugin revokes the URL, then move bounded chunks.
         if (!url.startsWith("blob:" + origin + "/")) {
@@ -179,12 +189,17 @@ final class WebFiles extends WebChromeClient implements DownloadListener {
         view.evaluateJavascript(script, ignored -> readBlob(source, name, new ByteArrayOutputStream(), 0, 0));
     }
 
+    private void finishRead(String source) {
+        reading = false;
+        if (trusted()) view.evaluateJavascript("delete " + source, null);
+    }
+
     private void readBlob(String source, String name, ByteArrayOutputStream data, int offset, int waits) {
-        if (!trusted()) { reading = false; return; }
+        if (!canLaunch()) { finishRead(source); return; }
         String script = "(()=>{const t=" + source + ";return !t||t.error?'!':t.b64===undefined?'?':"
                 + "t.b64.slice(" + offset + "," + (offset + 131072) + ")})()";
         view.evaluateJavascript(script, result -> {
-            if (!trusted()) { reading = false; return; }
+            if (!canLaunch()) { finishRead(source); return; }
             if ("\"?\"".equals(result) && waits < 100) {
                 view.postDelayed(() -> readBlob(source, name, data, offset, waits + 1), 60);
                 return;
@@ -201,15 +216,14 @@ final class WebFiles extends WebChromeClient implements DownloadListener {
                     return;
                 }
                 download = data.toByteArray();
-                owner.startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                owner.launchPicker(this, new Intent(Intent.ACTION_CREATE_DOCUMENT)
                         .addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
                         .putExtra(Intent.EXTRA_TITLE, name), SAVE);
-            } catch (IllegalArgumentException | ActivityNotFoundException error) {
+            } catch (IllegalArgumentException | ActivityNotFoundException | SecurityException error) {
                 download = null;
                 owner.toast("无法读取下载文件，请重试。");
             }
-            reading = false;
-            view.evaluateJavascript("delete " + source, null);
+            finishRead(source);
         });
     }
 }

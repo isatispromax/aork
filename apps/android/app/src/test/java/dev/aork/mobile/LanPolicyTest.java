@@ -5,8 +5,10 @@ import static org.junit.Assert.*;
 import java.io.IOException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import okhttp3.Cookie;
 import okhttp3.CookieJar;
 import okhttp3.Headers;
+import okhttp3.HttpUrl;
 import okhttp3.Request;
 import okio.Buffer;
 import org.junit.Test;
@@ -42,6 +44,49 @@ public class LanPolicyTest extends LanCertificate {
         assertFalse(view.authorized("GET", local.newBuilder().set("Host", "127.0.0.1:50111").build()));
         assertFalse(view.authorized("POST", local.newBuilder().set("Origin", "http://127.0.0.1:50111").build()));
         assertFalse(view.authorized("GET", local.newBuilder().set("Sec-Fetch-Site", "cross-site").build()));
+    }
+
+    @Test public void sharedCookieStoreKeepsEachTabBoundToItsOwnOrigin() throws Exception {
+        LanRequest first = new LanRequest(50001);
+        LanRequest second = new LanRequest(50002);
+        String a = first.browserCookie().split(";")[0];
+        String b = second.browserCookie().split(";")[0];
+        assertNotEquals(a.split("=")[0], b.split("=")[0]);
+        Headers firstTab = new Headers.Builder().add("Host", "127.0.0.1:50001")
+                .add("Cookie", b + "; " + a).add("Origin", first.origin()).build();
+        Headers secondTab = firstTab.newBuilder().set("Host", "127.0.0.1:50002").set("Origin", second.origin()).build();
+        assertTrue(first.authorized("POST", firstTab));
+        assertTrue(second.authorized("POST", secondTab));
+        assertFalse(first.authorized("GET", firstTab.newBuilder().set("Cookie", b).build()));
+        assertFalse(second.authorized("GET", secondTab.newBuilder().set("Cookie", a).build()));
+        Headers cross = firstTab.newBuilder().set("Host", "127.0.0.1:50002").build();
+        assertFalse(first.authorized("GET", cross));
+        assertFalse(second.authorized("POST", cross));
+        assertFalse(second.authorized("GET", cross.newBuilder().add("Upgrade", "websocket").build()));
+        assertFalse(second.authorized("GET", cross.newBuilder().removeAll("Origin")
+                .add("Referer", first.origin() + "/").build()));
+        assertTrue(second.authorized("GET", secondTab.newBuilder().add("Referer", second.origin() + "/").build()));
+        Request forwarded = LanRequest.toUpstream("GET", new Request.Builder().url(ORIGIN), firstTab, new Buffer());
+        assertNull(forwarded.header("Cookie"));
+    }
+
+    @Test public void delayedRemovalTargetsOnlyTheClosedTabEvenAfterPortReuse() {
+        LanRequest previous = new LanRequest(50001);
+        LanRequest next = new LanRequest(50001);
+        HttpUrl url = HttpUrl.get(previous.origin());
+        Cookie original = Cookie.parse(url, previous.browserCookie());
+        Cookie removal = Cookie.parse(url, previous.expiredCookie());
+        Cookie replacement = Cookie.parse(url, next.browserCookie());
+        assertEquals(original.name(), removal.name());
+        assertEquals(original.path(), removal.path());
+        assertEquals(original.domain(), removal.domain());
+        assertEquals("", removal.value());
+        assertTrue(removal.expiresAt() <= 0);
+        assertNotEquals(replacement.name(), removal.name());
+        Headers after = new Headers.Builder().add("Host", "127.0.0.1:50001")
+                .add("Cookie", next.browserCookie().split(";")[0]).build();
+        assertFalse(previous.authorized("GET", after));
+        assertTrue(next.authorized("GET", after));
     }
 
     @Test public void onlyAllowsWorkbenchResourcesAndUnambiguousHeaders() {

@@ -67,11 +67,17 @@ final class LanGateway implements Closeable {
 
     String browserCookie() { return localRequests.browserCookie(); }
 
-    // Only the foreground WebView gets this local, app-private cookie. Replacing
-    // it on each switch prevents a previous page from retaining a usable grant.
     void authorize(ValueCallback<Boolean> onReady) {
         CookieManager.getInstance().setCookie(origin() + "/", browserCookie(),
-                ok -> { if (!listener.isClosed()) onReady.onReceiveValue(Boolean.TRUE.equals(ok)); });
+                ok -> {
+                    if (listener.isClosed()) clearAuthorization();
+                    else onReady.onReceiveValue(Boolean.TRUE.equals(ok));
+                });
+    }
+
+    // The Activity owns WebView cleanup. close() also runs on non-UI threads.
+    void clearAuthorization() {
+        CookieManager.getInstance().setCookie(origin() + "/", localRequests.expiredCookie(), null);
     }
 
     Request.Builder newRequest(String path) {

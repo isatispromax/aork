@@ -1,23 +1,25 @@
 package dev.aork.mobile;
 
-import android.app.AlertDialog;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.text.TextUtils;
+import android.text.format.DateUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import java.text.DateFormat;
-import java.util.Date;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -58,6 +60,7 @@ final class ShellUi {
     ImageButton icon(int drawable, String title, View.OnClickListener action) {
         ImageButton button = new ImageButton(owner);
         button.setImageResource(drawable);
+        button.setPadding(0, 0, 0, 0);
         button.setContentDescription(title);
         button.setTooltipText(title);
         button.setBackground(surface(Color.TRANSPARENT, 18));
@@ -70,7 +73,7 @@ final class ShellUi {
         Button button = new Button(owner);
         button.setAllCaps(false);
         button.setText(title);
-        button.setTextSize(16);
+        button.setTextSize(15);
         button.setTextColor(primary ? Color.WHITE : TEAL);
         button.setBackground(surface(primary ? TEAL : 0xffe6eef1, 15));
         button.setOnClickListener(action);
@@ -78,41 +81,9 @@ final class ShellUi {
         return button;
     }
 
-    View home() {
-        ScrollView scroll = new ScrollView(owner);
-        LinearLayout content = layout(LinearLayout.VERTICAL);
-        content.setPadding(dp(24), dp(36), dp(24), dp(24));
-        scroll.addView(content, -1, -2);
-        LinearLayout brand = layout(LinearLayout.HORIZONTAL);
-        brand.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView logo = new ImageView(owner);
-        logo.setImageResource(R.drawable.aork);
-        brand.addView(logo, dp(36), dp(36));
-        TextView name = text("Aork", 22, INK, true);
-        name.setPadding(dp(10), 0, 0, 0);
-        brand.addView(name);
-        content.addView(brand);
-        Map<String, Long> history = Host.history(owner);
-        List<Host> hosts = Host.recent(history);
-        if (!hosts.isEmpty()) {
-            section(content, "已连接的工作台", 22);
-            connections(content, hosts, history, null, null);
-        }
-        section(content, hosts.isEmpty() ? "连接工作台" : "添加工作台", hosts.isEmpty() ? 28 : 19);
-        TextView help = text("在电脑上开启手机接入，扫描配对二维码，然后在电脑上确认。", 15, MUTED, false);
-        help.setPadding(0, 0, 0, dp(18));
-        content.addView(help);
-        Button scan = action("扫描二维码", true, v -> owner.scan());
-        scan.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.scan, 0, 0, 0);
-        scan.setPaddingRelative(dp(17), 0, dp(39), 0);
-        content.addView(scan, -1, -2);
-        content.addView(action("粘贴配对链接", false, v -> owner.paste()), spaced(10));
-        if (hosts.isEmpty()) {
-            section(content, "已连接的工作台", 18);
-            content.addView(text("暂时没有记录。配对成功后，可在这里一键重连。", 14, MUTED, false));
-        }
-        return scroll;
-    }
+    private static final int MINT = 0xffd9f3f0;
+    private static final int[] ACCENTS = { TEAL, 0xff4659ab, 0xff9a5634, 0xff735197, 0xff336f9b };
+    private static final int[] SOFT = { MINT, 0xffe6ebff, 0xffffeadc, 0xfff0e5fc, 0xffe1f1ff };
 
     LinearLayout.LayoutParams spaced(int top) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
@@ -120,87 +91,296 @@ final class ShellUi {
         return params;
     }
 
-    private void section(LinearLayout content, String label, int size) {
-        TextView heading = text(label, size, INK, true);
-        heading.setPadding(0, dp(25), 0, dp(9));
-        heading.setAccessibilityHeading(true);
-        content.addView(heading);
+    private LinearLayout row() {
+        LinearLayout result = layout(LinearLayout.HORIZONTAL);
+        result.setGravity(Gravity.CENTER_VERTICAL);
+        return result;
     }
 
-    // Use the existing successful-connection timestamps. Rendering the list
-    // must not contact a Host, load a credential or spend an invitation.
-    private void connections(LinearLayout content, List<Host> hosts, Map<String, Long> history,
-                             Host current, AlertDialog picker) {
-        DateFormat time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT);
-        for (Host host : hosts) {
-            boolean selected = current != null && current.key().equals(host.key());
-            LinearLayout card = layout(LinearLayout.VERTICAL);
-            card.setBackground(surface(selected ? 0xffe6f4f3 : Color.WHITE, 16));
-            card.setPadding(dp(13), dp(6), dp(10), dp(12));
-            LinearLayout top = layout(LinearLayout.HORIZONTAL);
-            top.setGravity(Gravity.CENTER_VERTICAL);
-            ImageView computer = new ImageView(owner);
-            computer.setImageResource(R.drawable.switch_host);
-            top.addView(computer, dp(21), dp(21));
-            String recordTitle = host.recordTitle(hosts);
-            TextView address = text(recordTitle, 16, INK, true);
-            address.setPadding(dp(8), dp(8), 0, dp(8));
-            address.setMinHeight(dp(48));
-            address.setGravity(Gravity.CENTER_VERTICAL);
-            top.addView(address, new LinearLayout.LayoutParams(0, -2, 1));
-            if (picker == null) top.addView(icon(R.drawable.more, "移除 " + recordTitle, v -> owner.forget(host)));
-            card.addView(top, -1, -2);
-            String kind = host.pin == null ? "HTTPS" : "局域网";
-            long last = history.get(host.key());
-            String detail = last == Host.UNKNOWN_TIME ? "已保存" : "上次连接 " + time.format(new Date(last));
-            card.addView(text(kind + "  ·  " + (selected ? "当前使用" : detail),
-                    12, selected ? TEAL : MUTED, false));
-            View.OnClickListener choose = v -> {
-                if (picker != null) picker.dismiss();
-                if (current == null) owner.open(host, "");
-                else owner.switchHost(host);
-            };
-            Button reconnect = action("重新连接", !selected, choose);
-            reconnect.setMinHeight(dp(48));
-            reconnect.setContentDescription("重新连接 " + recordTitle);
-            card.addView(reconnect, spaced(10));
-            card.setOnClickListener(choose);
-            content.addView(card, spaced(8));
-        }
+    private LinearLayout.LayoutParams flex() {
+        return new LinearLayout.LayoutParams(0, -2, 1);
     }
 
-    private void showConnections(Host current) {
-        Map<String, Long> history = Host.history(owner);
-        List<Host> hosts = Host.recent(history);
+    private ImageView image(int drawable, int tint) {
+        ImageView view = new ImageView(owner);
+        view.setImageResource(drawable);
+        if (tint != 0) view.setColorFilter(tint);
+        view.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return view;
+    }
+
+    private ScrollView sheet(LinearLayout content) {
         ScrollView scroll = new ScrollView(owner);
-        LinearLayout content = layout(LinearLayout.VERTICAL);
-        content.setPadding(dp(12), dp(6), dp(12), dp(12));
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        content.setPadding(dp(16), dp(14), dp(16), dp(24));
         scroll.addView(content, -1, -2);
-        AlertDialog picker = new AlertDialog.Builder(owner)
-                .setTitle("已连接的工作台").setView(scroll)
-                .setNegativeButton("关闭", null)
-                .setPositiveButton("管理工作台", (d, i) -> owner.returnToHosts()).create();
-        if (hosts.isEmpty()) content.addView(text("配对成功后会在这里显示工作台。", 14, MUTED, false));
-        connections(content, hosts, history, current, picker);
-        picker.show();
+        return scroll;
     }
 
-    LinearLayout bar(Host host, ImageButton notice) {
-        LinearLayout bar = layout(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setBackgroundColor(PAPER);
-        bar.addView(icon(R.drawable.back, "切换工作台", v -> owner.returnToHosts()));
-        TextView title = text(host.title(), 14, INK, true);
-        title.setSingleLine(true);
-        title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+    private TextView heading(String label) {
+        TextView title = text(label, 22, INK, true);
+        title.setAccessibilityHeading(true);
+        return title;
+    }
+
+    private void section(LinearLayout parent, String label) {
+        TextView title = text(label, 14, MUTED, true);
+        title.setPadding(dp(3), dp(20), 0, dp(1));
+        title.setAccessibilityHeading(true);
+        parent.addView(title);
+    }
+
+    private void pairingActions(LinearLayout row) {
+        ImageButton scan = icon(R.drawable.scan, "扫描二维码", v -> owner.scan());
+        scan.setBackground(surface(TEAL, 16));
+        ImageButton paste = icon(R.drawable.nav_link, "粘贴配对链接", v -> owner.paste());
+        paste.setColorFilter(TEAL);
+        paste.setBackground(surface(MINT, 16));
+        row.addView(scan);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(48), dp(48));
+        params.leftMargin = dp(10);
+        row.addView(paste, params);
+    }
+
+    ScrollView home() {
+        LinearLayout content = layout(LinearLayout.VERTICAL);
+        ScrollView scroll = sheet(content);
+        Map<String, Long> history = Host.history(owner);
+        List<Host> records = Host.recent(history);
+        List<WorkbenchTab> opened = owner.tabs.all();
+        for (WorkbenchTab tab : opened) {
+            if (!history.containsKey(tab.host.key())) records.add(tab.host);
+        }
+
+        LinearLayout header = row();
+        header.addView(image(R.drawable.aork, 0), dp(32), dp(32));
+        TextView title = heading("Aork");
+        title.setPadding(dp(9), 0, 0, 0);
+        header.addView(title, flex());
+        header.setMinimumHeight(dp(48));
+        content.addView(header, -1, -2);
+        if (records.isEmpty()) {
+            LinearLayout empty = layout(LinearLayout.VERTICAL);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(8), dp(26), dp(8), dp(52));
+            empty.addView(image(R.drawable.connect_illustration, 0), dp(200), dp(126));
+            TextView lead = heading("连接工作台");
+            lead.setPadding(0, dp(18), 0, dp(8));
+            empty.addView(lead);
+            TextView caption = text("在电脑上打开「手机接入」\n扫码或粘贴链接，完成配对", 14, MUTED, false);
+            caption.setGravity(Gravity.CENTER);
+            empty.addView(caption);
+            LinearLayout actions = row();
+            actions.setGravity(Gravity.CENTER);
+            pairingActions(actions);
+            empty.addView(actions, spaced(22));
+            content.addView(empty, new LinearLayout.LayoutParams(-1, -2, 1));
+            return scroll;
+        }
+        pairingActions(header);
+        if (!opened.isEmpty()) {
+            section(content, "已打开");
+            for (WorkbenchTab tab : opened)
+                content.addView(hostCard(tab.host, records, tab, null), spaced(9));
+        }
+        boolean headingAdded = false;
+        for (Host host : records) {
+            if (owner.tabs.get(host) != null) continue;
+            if (!headingAdded) section(content, "已连接的工作台");
+            headingAdded = true;
+            content.addView(hostCard(host, records, null, history.get(host.key())), spaced(9));
+        }
+        return scroll;
+    }
+
+    private LinearLayout card() {
+        LinearLayout card = row();
+        card.setBackground(surface(Color.WHITE, 18));
+        card.setPadding(dp(12), dp(10), dp(4), dp(10));
+        card.setMinimumHeight(dp(76));
+        return card;
+    }
+
+    private View hostCard(Host host, List<Host> records, WorkbenchTab tab, Long last) {
+        String title = host.recordTitle(records);
+        LinearLayout card = card();
+        int number = owner.tabs.number(host);
+        card.addView(glyph(number == 0 ? R.drawable.nav_hosts : R.drawable.nav_workbench,
+                number, true), dp(40), dp(40));
+        String type = host.pin == null ? "HTTPS" : "局域网";
+        String status;
+        if (tab != null) {
+            status = tab.failed ? "需处理" : tab.authenticated ? "已打开" : tab.pairing ? "配对中" : "连接中";
+        } else {
+            status = last == null || last == Host.UNKNOWN_TIME ? "已保存" :
+                    DateUtils.getRelativeTimeSpanString(last, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString();
+        }
+        card.addView(description(title, type + " · " + status, tab != null && tab.failed ? 0xffb53828 : MUTED), flex());
+        card.setTooltipText(title);
+        card.setOnClickListener(v -> owner.open(host));
+        if (tab == null) {
+            ImageButton connect = icon(R.drawable.nav_reconnect, "重新连接 " + title, v -> owner.open(host));
+            connect.setColorFilter(TEAL);
+            card.addView(connect);
+        }
+        card.addView(icon(R.drawable.more, "管理 " + title, v -> menu(v, host, tab)));
+        return card;
+    }
+
+    private LinearLayout description(String title, String detail, int color) {
+        LinearLayout body = layout(LinearLayout.VERTICAL);
+        body.setPadding(dp(10), 0, 0, 0);
+        TextView name = text(title, 15, INK, true);
+        name.setMaxLines(2);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setTooltipText(title);
+        body.addView(name);
+        TextView note = text(detail, 12, color, false);
+        note.setPadding(0, dp(3), 0, 0);
+        body.addView(note);
+        return body;
+    }
+
+    private void menu(View anchor, Host host, WorkbenchTab tab) {
+        PopupMenu popup = new PopupMenu(owner, anchor);
+        popup.getMenu().add(host.title()).setEnabled(false);
+        if (tab != null) {
+            if (!tab.failed)
+                popup.getMenu().add("全屏显示").setOnMenuItemClickListener(i -> { owner.expand(tab); return true; });
+            if (tab.authenticated || NoticeService.active(host))
+                popup.getMenu().add(NoticeService.active(host) ? "关闭提醒" : "开启提醒")
+                        .setOnMenuItemClickListener(i -> { owner.notifications(host); return true; });
+            if (Host.find(owner, host.key()) != null)
+                popup.getMenu().add("重新连接").setOnMenuItemClickListener(i -> { owner.confirmClose(tab, true); return true; });
+            popup.getMenu().add("关闭工作台").setOnMenuItemClickListener(i -> { owner.confirmClose(tab, false); return true; });
+        } else {
+            popup.getMenu().add("重新连接").setOnMenuItemClickListener(i -> { owner.open(host); return true; });
+        }
+        if (Host.find(owner, host.key()) != null)
+            popup.getMenu().add("从手机移除").setOnMenuItemClickListener(i -> { owner.forget(host); return true; });
+        popup.show();
+    }
+
+    ScrollView options() {
+        LinearLayout content = layout(LinearLayout.VERTICAL);
+        ScrollView scroll = sheet(content);
+        TextView title = heading("应用选项");
         title.setMinHeight(dp(48));
         title.setGravity(Gravity.CENTER_VERTICAL);
-        title.setContentDescription("已连接的工作台，当前地址 " + host.title());
-        title.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.host_list, 0);
-        title.setCompoundDrawablePadding(dp(5));
-        title.setOnClickListener(v -> showConnections(host));
-        bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        bar.addView(notice);
-        return bar;
+        content.addView(title, -1, -2);
+        List<Host> hosts = new ArrayList<>();
+        for (WorkbenchTab tab : owner.tabs.all()) hosts.add(tab.host);
+        for (Host host : Host.recent(Host.history(owner))) {
+            if (NoticeService.active(host) && owner.tabs.get(host) == null) hosts.add(host);
+        }
+        if (!hosts.isEmpty()) {
+            section(content, "工作台");
+            for (Host host : hosts) {
+                WorkbenchTab tab = owner.tabs.get(host);
+                boolean enabled = NoticeService.active(host);
+                LinearLayout item = card();
+                item.addView(description(host.recordTitle(hosts), enabled ? "后台提醒已开启" : "后台提醒未开启",
+                        enabled ? TEAL : MUTED), flex());
+                if (tab != null && !tab.failed)
+                    item.addView(icon(R.drawable.nav_expand, "全屏显示 " + host.title(), v -> owner.expand(tab)));
+                ImageButton bell = icon(R.drawable.nav_alerts, (enabled ? "关闭提醒 " : "开启提醒 ") + host.title(),
+                        v -> owner.notifications(host));
+                bell.setSelected(enabled);
+                bell.setColorFilter(enabled ? TEAL : MUTED);
+                if (enabled) bell.setBackground(surface(MINT, 18));
+                item.addView(bell);
+                content.addView(item, spaced(9));
+            }
+        }
+        section(content, "系统设置");
+        LinearLayout actions = card();
+        actions.setGravity(Gravity.CENTER);
+        actions.addView(icon(R.drawable.nav_alerts, "系统通知设置", v -> owner.systemSettings(true)), new LinearLayout.LayoutParams(0, dp(48), 1));
+        View divider = new View(owner);
+        divider.setBackgroundColor(0xffe2e8ee);
+        actions.addView(divider, dp(1), dp(24));
+        actions.addView(icon(R.drawable.nav_settings, "应用信息与权限", v -> owner.systemSettings(false)), new LinearLayout.LayoutParams(0, dp(48), 1));
+        content.addView(actions, spaced(9));
+        TextView help = text("长按图标查看说明。再次点按当前工作台图标，可重连或关闭该页面。", 13, MUTED, false);
+        help.setPadding(dp(4), dp(18), dp(4), 0);
+        content.addView(help, -1, -2);
+        return scroll;
+    }
+
+    private View glyph(int drawable, int number, boolean selected) {
+        FrameLayout symbol = new FrameLayout(owner);
+        int color = number == 0 ? 0 : (number - 1) % ACCENTS.length;
+        if (selected) symbol.setBackground(surface(SOFT[color], 15));
+        ImageView graphic = image(drawable, selected ? ACCENTS[color] : MUTED);
+        symbol.addView(graphic, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+        if (number > 0) {
+            TextView badge = text(String.valueOf(number), 10, Color.WHITE, true);
+            badge.setIncludeFontPadding(false);
+            badge.setGravity(Gravity.CENTER);
+            badge.setMinWidth(dp(16));
+            badge.setMinHeight(dp(16));
+            badge.setPadding(dp(3), 0, dp(3), 0);
+            badge.setBackground(surface(ACCENTS[color], 9));
+            badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            symbol.addView(badge, new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.TOP));
+        }
+        return symbol;
+    }
+
+    private View tabButton(int icon, int number, String title, boolean selected, View.OnClickListener click) {
+        FrameLayout button = new FrameLayout(owner);
+        button.setMinimumWidth(dp(52));
+        button.setMinimumHeight(dp(54));
+        button.setBackground(surface(Color.TRANSPARENT, 18));
+        button.setContentDescription(title);
+        button.setTooltipText(title);
+        button.setSelected(selected);
+        button.setFocusable(true);
+        button.setOnClickListener(click);
+        button.addView(glyph(icon, number, selected), new FrameLayout.LayoutParams(dp(46), dp(38), Gravity.CENTER));
+        return button;
+    }
+
+    /** The ends stay reachable as sessions overflow the middle strip. */
+    View navigation() {
+        LinearLayout outer = layout(LinearLayout.VERTICAL);
+        outer.setBackgroundColor(Color.WHITE);
+        View divider = new View(owner);
+        divider.setBackgroundColor(0xffe3e8ee);
+        outer.addView(divider, -1, dp(1));
+        LinearLayout strip = row();
+        strip.setPadding(dp(4), 0, dp(4), 0);
+        outer.addView(strip, -1, -2);
+        List<WorkbenchTab> tabs = owner.tabs.all();
+        WorkbenchTab visible = owner.tabs.visible();
+        boolean options = owner.tabs.options();
+        View home = tabButton(R.drawable.nav_hosts, 0, "工作台列表", !options && visible == null, v -> owner.home());
+        View settings = tabButton(R.drawable.nav_settings, 0, "应用选项", options, v -> owner.options());
+        strip.addView(home, tabs.isEmpty() ? flex() : new LinearLayout.LayoutParams(dp(56), -2));
+        if (!tabs.isEmpty()) {
+            HorizontalScrollView scroll = new HorizontalScrollView(owner);
+            scroll.setHorizontalScrollBarEnabled(false);
+            scroll.setFillViewport(true);
+            LinearLayout items = row();
+            items.setGravity(Gravity.CENTER);
+            scroll.addView(items, -2, -2);
+            strip.addView(scroll, flex());
+            for (WorkbenchTab tab : tabs) {
+                boolean selected = visible == tab;
+                int number = owner.tabs.number(tab.host);
+                String label = "工作台 " + number + "，" + tab.host.title();
+                View button = tabButton(R.drawable.nav_workbench, number, label, selected, v -> {
+                    if (selected) menu(v, tab.host, tab);
+                    else owner.open(tab.host);
+                });
+                items.addView(button, new LinearLayout.LayoutParams(dp(54), -2, 1));
+                if (selected) button.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) ->
+                        scroll.post(() -> scroll.scrollTo((l + r - scroll.getWidth()) / 2, 0)));
+            }
+        }
+        strip.addView(settings, tabs.isEmpty() ? flex() : new LinearLayout.LayoutParams(dp(56), -2));
+        return outer;
     }
 }
