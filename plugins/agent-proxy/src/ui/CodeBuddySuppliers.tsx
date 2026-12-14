@@ -210,7 +210,7 @@ export function CodeBuddySuppliers({
             : <ApiKeyInput id={`${formId}-key`} label="新 API Key" value={draft.secret} required maxLength={16000}
               disabled={busy} onChange={secret => setDraft({ ...draft, secret })}
               hint={overview.credentialStorage.status !== 'ready'
-                ? '执行主机需要配置凭据主密钥后才能保存 API Key。'
+                ? overview.credentialStorage.message
                 : '此凭据会交给此网关。'} />}
           {error && <p role="alert" className={styles.fieldErrorText}>{error}</p>}
         </form>

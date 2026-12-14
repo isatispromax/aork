@@ -59,7 +59,11 @@ Agent 在 `session/new` 与原生续接的 `session/load` 走同一条打开路�
 
 ## 手动 API 凭据
 
-先准备一个独立保存的 **32 字节二进制主密钥文件**，只能由运行 Host 的系统用户读取；不能是符号链接，权限不得向 group/other 开放。文件应在数据/备份目录之外独立管理。下面的示例使用 `wx`，拒绝覆盖已有密钥：
+「Aork 连接与代理」中的供应商、CodeBuddy 网关和 Agent 登录配置共用同一凭据库。未配置 `masterKeyFile` 且凭据库为空时，第一次保存 API Key 会在运行 Host 的系统账号下创建独立的 32 字节随机主密钥。密钥目录是 `~/.aork-keys/`（权限 `0700`），文件为 `<SHA-256 指纹>.key`（权限 `0600`）。每个 Host 独立生成，数据库只记录用于找回密钥的指纹。只打开设置或使用账号登录不会创建文件。
+
+**迁移与备份时请单独保管密钥。** 默认密钥随宿主账号保存。迁移数据时需要将对应密钥文件原名放到新账号的密钥目录，并核对所有者和权限。保留宿主数据目录而丢失密钥会导致旧凭据无法解密。Host 已经记录了密钥指纹或存有凭据时，即使找不到原文件也不会自动生成替代密钥。
+
+如需自行管理，可在首次保存前准备一个独立的 **32 字节二进制主密钥文件**。已显式指定 `masterKeyFile` 时只读取该文件。将自动生成的主密钥迁移到显式路径时，文件必须与原指纹相符，否则 Host 会拒绝读写凭据。文件只能由运行 Host 的系统用户读取，不能是符号链接，权限不得向 group/other 开放。文件应在数据和备份目录之外独立管理。下面的示例使用 `wx`，拒绝覆盖已有密钥。
 
 ```sh
 node -e "require('node:fs').writeFileSync('/absolute/private/aork-master.key',require('node:crypto').randomBytes(32),{mode:0o600,flag:'wx'})"
@@ -71,13 +75,13 @@ node -e "require('node:fs').writeFileSync('/absolute/private/aork-master.key',re
 {"id":"agent-profiles","version":"0.1.0","enabled":true,"config":{"masterKeyFile":"/absolute/private/aork-master.key"}}
 ```
 
-`ready` 仅表示服务器可在本地解密该引用；Settings 将其显示为“凭据可用”，含义仍只是可在本地解密，不证明远端接受；Profile 的“配置检查通过”也不表示已完成远端认证。
+凭据库的 `ready` 表示已加载主密钥或可尝试首次初始化。已保存的凭据标为 `ready` 表示宿主能在本地解密它，远端授权仍需实际使用时验证。
 
 此配置仅在服务器激活时读取，不从 bootstrap、普通查询或 doctor/profile show 返回。新 API 凭据从 Settings 的密码输入框提交，成功后清空。已有秘密没有读取或预填接口。不要把秘密放进 Provider 参数或名称等公开元数据。
 
 `agents.storeCredential` 在事务前以 AES-256-GCM 加密，使用独立随机 nonce，并认证凭据引用、Provider ID 与封装版本。数据库只保存密文和非秘密元数据。主密钥只留在服务器插件内存并在关闭时清零。`aork.agent.credentials@1.resolveApiKey()` 只给声明依赖的可信服务器消费者返回必要明文，禁止将其写入任何浏览器投影、日志或事件；同进程可信插件不是恶意代码沙箱。
 
-缺失、错误长度、过宽权限或无法打开的主密钥文件使手动存储/解析以 `CREDENTIAL_KEY_UNAVAILABLE` 拒绝，Settings 显示缺钥；不丢弃秘密后假装成功。更换成不同的有效主密钥不会解密旧数据，旧引用显示 `unreadable`；恢复原密钥并重启可恢复读取。本票没有主密钥轮换或丢失恢复功能，不能用重新生成密钥代替恢复。
+缺失、错误长度、过宽权限或无法打开的主密钥文件使手动存储/解析以 `CREDENTIAL_KEY_UNAVAILABLE` 拒绝，Settings 显示缺钥；不丢弃秘密后假装成功。从一开始就使用显式文件的凭据库没有自动密钥指纹。将其更换成不同的有效主密钥不会解密旧数据，旧引用显示 `unreadable`；恢复原密钥并重启可恢复读取。本票没有主密钥轮换或丢失恢复功能，不能用重新生成密钥代替恢复。
 
 原生 OAuth 文件只承诺服务器生成目录的 owner-only 保护（0700），不声称 Aork 加密了 Agent 自己写入的文件。目录失去保护或被重定向后报告不可用。
 

@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { AGENT_PROVIDER_REGISTRY, AGENT_PROFILES_SERVICE, CREDENTIAL_BROKER, LAUNCH_ENVIRONMENT, LAUNCH_OVERRIDES, HOST_LAUNCH_ENVIRONMENT_NAMES, NATIVE_EXECUTABLE_ENVIRONMENT_NAMES, PROVIDER_LAUNCH_ENVIRONMENT_NAMES, agentSelectionOptionsSchema, credentialSchema, detectionSchema, editProfileSchema, formatAgentLoginCommand, isAgentProxyProvider, overviewSchema, profileInputSchema, profileSchema, providerLaunchEnvironmentPlanSchema, providerLoginSchema, providerMetadataSchema, setAgentSelectionOptionSchema, storeCredentialSchema } from '@aork/contracts/agent';
 import type { AgentLaunchDescription, AgentLaunchSnapshot, AgentProfile, AgentProfileInput, AgentProfileSnapshot, AgentProvider, AgentProviderRegistry, AgentProfilesService, AuthenticationMethod, CredentialBroker, AgentsOverview, LaunchEnvironmentGrant, LaunchEnvironmentService, ProviderLaunchEnvironmentPlan } from '@aork/contracts/agent';
 import { agentRepository } from './persistence/repository.js';
-import { credentialCipher, loadMasterKey } from './credentials.js';
+import { credentialCipher } from './credentials.js';
 export { persistence } from './persistence/repository.js';
 export const installAdapterSchema = z.object({ providerId: z.string().regex(/^[a-z][a-z0-9.-]*$/).max(100) }).strict();
 const installTimeoutMilliseconds = 10 * 60 * 1000;
@@ -54,8 +54,8 @@ function implicitAuthentication(provider: AgentProvider): AuthenticationMethod {
 }
 export async function activate(context: ServerPluginContext) {
   const repository = agentRepository(context.repository);
-  const key = await loadMasterKey(context.config.masterKeyFile); const cipher = credentialCipher(key);
-  context.effect(() => () => { key?.fill(0); });
+  const cipher = await credentialCipher(context.config.masterKeyFile, context.state, repository.hasCredentials);
+  context.effect(() => cipher.dispose);
   const providers = new Map<string, AgentProvider>();
   const providerOwners = new Map<string, import('@aork/sdk/server').OwnerDescriptor>();
   const canUseConnectionCredential = (providerId: string) => isAgentProxyProvider(providerId) && Boolean(context.owner.serviceOwners[LAUNCH_OVERRIDES]);
@@ -342,7 +342,10 @@ export async function activate(context: ServerPluginContext) {
       if (!reason && !(await validDirectory(profile.stateDirectory))) reason = 'state-directory-unavailable';
       return { profile, availability: reason ? 'unavailable' : 'available', reason, credentialStatus: credential };
     }));
-    return overviewSchema.parse({ ...selectionOptions(request.identity!), providers: detected, profiles, credentials: repository.credentials().map(credential => ({ ...credential, status: credentialStatus({ authentication: 'api-key', providerId: credential.providerId, credentialRef: credential.id }) })), credentialStorage: { status: cipher.available ? 'ready' : 'missing-key', message: cipher.available ? 'Manual credentials use encrypted storage; readiness means local decryption only, not verified remote authentication. Native OAuth files use owner-only directory protection.' : 'Manual credentials require a separately configured, owner-only 32-byte master key file. Native OAuth files use directory protection only.' } });
+    return overviewSchema.parse({ ...selectionOptions(request.identity!), providers: detected, profiles, credentials: repository.credentials().map(credential => ({ ...credential, status: credentialStatus({ authentication: 'api-key', providerId: credential.providerId, credentialRef: credential.id }) })), credentialStorage: {
+      status: cipher.available ? 'ready' : 'missing-key',
+      message: cipher.available ? 'API 凭据由宿主加密保存。凭据可用仅表示可在本地解密，尚未验证远端授权。' : '请检查宿主账号的密钥目录和主密钥权限，恢复原来的主密钥后重启宿主。',
+    } });
   } });
   // Fetching a Provider's program is explicit maintainer work outside any transaction: nothing
   // durable changes, and a Plugin change that touches the fetching Plugin waits for it.
@@ -361,10 +364,10 @@ export async function activate(context: ServerPluginContext) {
   context.lifecycleGuard({ acquireChange(affected) { return { state: [...installs.values()].some(pluginId => affected.includes(pluginId)) ? 'busy' : 'idle', release() { /* an install holds nothing a release could end */ } }; } });
   context.durableCommand('agents.storeCredential', {
     version: 1, payload: storeCredentialSchema, result: credentialSchema, events: { 'agents.credentialStored': { version: 1, payload: credentialSchema } },
-    prepare(payload) {
+    async prepare(payload) {
       const provider = registry.get(payload.providerId); if (!provider?.authentication.includes('api-key')) throw new AorkError('PROVIDER_AUTH_UNSUPPORTED', 'Choose a Provider supporting manual API credentials');
       const credential = { id: randomUUID(), providerId: payload.providerId, label: payload.label, kind: 'api-key' as const };
-      return { credential, encrypted: cipher.encrypt(payload.secret, credential.id, credential.providerId) };
+      return { credential, encrypted: await cipher.encrypt(payload.secret, credential.id, credential.providerId) };
     },
     execute(_payload, prepared, transaction) {
       repository.insertCredential(transaction, prepared.credential, prepared.encrypted);

@@ -446,7 +446,7 @@ test('Agent settings manage login per Agent and share credentials with its conne
     await page.goto('about:blank'); await host.close(); await rm(key); host = await launch(); await page.goto(host.accessUrl); await openSettings(page, 'Aork 连接与代理');
     await chooseAgent('Controllable ACP test Provider');
     await openCredentials();
-    await expect(login.getByText('手动 API 凭据缺少独立主密钥，请在服务器配置后重启。')).toBeVisible({ timeout: 30_000 });
+    await expect(login.getByText('请检查宿主账号的密钥目录和主密钥权限，恢复原来的主密钥后重启宿主。')).toBeVisible({ timeout: 30_000 });
     await expect(login.getByRole('button', { name: '保存新凭据' })).toBeDisabled();
     expect(errors).toEqual([]);
   } finally {

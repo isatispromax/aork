@@ -426,7 +426,7 @@ function AgentLogin({ runtime, context }: { runtime: ViewProps['runtime']; conte
       {!officialOnly && provider.authentication.includes('api-key') && <details className={styles.credentialSettings}>
         <summary>服务器 API 凭据</summary>
         <p>凭据由此 Agent 直接使用。保存后可在会话配置中引用。</p>
-        {overview?.credentialStorage.status !== 'ready' && <p>手动 API 凭据缺少独立主密钥，请在服务器配置后重启。</p>}
+        {overview?.credentialStorage.status === 'missing-key' && <p>{overview.credentialStorage.message}</p>}
         {credentials.length > 0 && <ul className={styles.credentials} aria-label="服务器凭据">{credentials.map(item => <li key={item.id}><span>{item.label}</span><small>{reasons[item.status]}</small></li>)}</ul>}
         <form className={styles.form} onSubmit={event => { event.preventDefault(); void saveCredential(); }}>
           <label>凭据名称<input value={credentialLabel} disabled={busy} required maxLength={120} onChange={event => setCredentialLabel(event.target.value)} /></label>

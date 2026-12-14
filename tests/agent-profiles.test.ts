@@ -1,5 +1,5 @@
-import { afterEach, expect, test } from 'vitest';
-import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { afterEach, expect, test, vi } from 'vitest';
+import { cp, mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -7,11 +7,11 @@ import { startHost, maintainProfile } from '../apps/server/src/host.js';
 import type { Bootstrap } from '@aork/sdk';
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
-async function fixture(key = true, detectedVersion = '1.2.0') {
+async function fixture(key: boolean | 'auto' = true, detectedVersion = '1.2.0') {
   const directory = await mkdtemp(join(tmpdir(), 'aork-agents-')); cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const distributionDir = join(directory, 'distribution'); await cp('dist', distributionDir, { recursive: true });
   const provider = join(distributionDir, 'plugins/test-agent/0.1.0'); await mkdir(provider, { recursive: true });
-  await writeFile(join(provider, 'aork.plugin.json'), JSON.stringify({ manifestVersion: 1, id: 'test-agent', version: '0.1.0', sdkRange: '^0.1.0', server: 'server.js', requires: ['aork.agent.providers@1', 'aork.agent.profiles@1', 'aork.agent.credentials@1'], ui: { providers: [] } }));
+  await writeFile(join(provider, 'aork.plugin.json'), JSON.stringify({ manifestVersion: 1, id: 'test-agent', version: '0.1.0', sdkRange: '^0.1.0', server: 'server.js', requires: ['aork.agent.providers@1', 'aork.agent.profiles@1', 'aork.agent.credentials@1', 'aork.agent.launch-overrides@1'], ui: { providers: [] } }));
   const executable = join(directory, 'controlled-acp.mjs'); await writeFile(executable, `if (process.argv[2] === '--version') console.log(${JSON.stringify(detectedVersion)}); else process.exitCode = 2;`);
   await writeFile(join(provider, 'server.js'), `import { execFileSync } from 'node:child_process'; export function activate(context) {
     const registry = context.service('aork.agent.providers@1'); let detectionMode = 'normal';
@@ -19,23 +19,36 @@ async function fixture(key = true, detectedVersion = '1.2.0') {
     const common = { launch: { executable: process.execPath, arguments: [${JSON.stringify(executable)}], protocol: 'acp-stdio' }, version: '1.2.0', parameters: [{ name: 'model', label: 'Model', type: 'string' }], parseParameters(value) { if (Object.keys(value).some(k => k !== 'model') || (value.model !== undefined && typeof value.model !== 'string')) throw new Error('invalid'); return value; } };
     registry.register({ ...common, id: 'test.acp', label: 'Controllable ACP test Provider', authentication: ['none', 'api-key', 'native-oauth'], async detect() { if (detectionMode === 'hang') return new Promise(() => {}); if (detectionMode === 'throw') throw new Error('private-provider-diagnostic-must-not-leak'); const version = execFileSync(process.execPath, [${JSON.stringify(executable)}, '--version'], { encoding: 'utf8', timeout: 1000 }).trim(); return { status: 'available', version }; } }, context.owner);
     registry.register({ ...common, id: 'missing.acp', label: 'Missing ACP binary', authentication: ['none'], async detect() { try { execFileSync(${JSON.stringify(join(directory, 'absent-acp'))}, ['--version'], { timeout: 1000 }); return { status: 'available', version: '1.0.0' }; } catch { return { status: 'unavailable', reason: 'binary-missing' }; } } }, context.owner);
+    if (${key === 'auto'}) registry.register({ ...common, id: 'claude', label: 'Claude Code', authentication: ['api-key'], detect: () => ({ status: 'available', version: '1.2.3' }) }, context.owner);
+    context.command('test.checkConnection', { access: 'authenticated', execute({ apiKeyRef }) {
+      const env = context.service('aork.agent.launch-overrides@1').resolveOverrides({
+        workspaceId: crypto.randomUUID(), profileId: crypto.randomUUID(), providerId: 'claude', authentication: 'api-key',
+      });
+      const expected = context.service('aork.agent.credentials@1').resolveApiKey(apiKeyRef, 'claude');
+      return { baseUrl: env.ANTHROPIC_BASE_URL, matches: !!expected && env.ANTHROPIC_AUTH_TOKEN === expected };
+    } });
     context.command('test.captureProfile', { access: 'authenticated', execute(payload) { const snapshot = context.service('aork.agent.profiles@1').snapshot(payload.id); context.state.set('snapshot', snapshot); return snapshot; } });
     context.query('test.snapshot', { access: 'authenticated', execute() { return context.state.get('snapshot'); } });
     context.query('test.credentialUsable', { access: 'authenticated', execute() { const snapshot = context.state.get('snapshot'); const value = context.service('aork.agent.credentials@1').resolveApiKey(snapshot.credentialRef, snapshot.providerId); return { usable: typeof value === 'string' && value.length > 0 }; } });
   }`);
-  const masterKeyFile = join(directory, 'master.key'); if (key) await writeFile(masterKeyFile, randomBytes(32), { mode: 0o600 });
+  const masterKeyFile = join(directory, 'master.key'); if (key === true) await writeFile(masterKeyFile, randomBytes(32), { mode: 0o600 });
   const profile = JSON.parse(await readFile('profiles/personal-server.json', 'utf8'));
   profile.plugins.push({ id: 'test-agent', version: '0.1.0', enabled: true });
   // The built-in ACP catalogue is off here: this fixture owns the Provider list with its two
   // controlled Providers, and the real catalogue would detect whatever the machine has installed.
   for (const plugin of profile.plugins) if (['providers-acp', 'agent-applications', 'cc-switch'].includes(plugin.id)) plugin.enabled = false;
-  profile.plugins.find((plugin: { id: string }) => plugin.id === 'agent-profiles').config = { masterKeyFile };
+  if (key === 'auto') {
+    vi.stubEnv('HOME', directory);
+    cleanup.push(async () => { vi.unstubAllEnvs(); });
+  } else {
+    profile.plugins.find((plugin: { id: string }) => plugin.id === 'agent-profiles').config = { masterKeyFile };
+  }
   const options = { dataDir: join(directory, 'data'), distributionDir, port: 0, insecureLoopback: true };
   await maintainProfile({ ...options, profile });
   const host = await startHost(options); cleanup.push(() => host.close());
   const exchange = await fetch(host.accessUrl!, { redirect: 'manual' }); const session = exchange.headers.get('set-cookie')!.split(';')[0]!;
   const bootstrap = await (await fetch(`${host.url}/api/bootstrap`, { headers: { Cookie: session } })).json() as Bootstrap;
-  return { directory, masterKeyFile, options, host, session, bootstrap };
+  return { directory, masterKeyFile, profile, options, host, session, bootstrap };
 }
 async function query(f: Awaited<ReturnType<typeof fixture>>, name = 'agents.overview') { return fetch(`${f.host.url}/api/queries/${name}`, { headers: { Cookie: f.session } }); }
 async function command(f: Awaited<ReturnType<typeof fixture>>, name: string, payload: unknown, commandId = crypto.randomUUID()) { return fetch(`${f.host.url}/api/commands/${name}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: f.host.url, Cookie: f.session, 'X-Aork-CSRF': f.bootstrap.access.csrfToken! }, body: JSON.stringify({ apiVersion: 1, commandVersion: 1, commandId, pluginGraphHash: f.bootstrap.pluginGraphHash, payload }) }); }
@@ -75,6 +88,106 @@ test('manual API secrets are usable only through the server broker, encrypted at
   expect(await (await query(f, 'test.credentialUsable')).json()).toEqual({ usable: true });
   expect(await (await command(f, 'agents.storeCredential', payload, commandId)).json()).toEqual(receipt);
   expect((await (await query(f)).json()).credentials).toHaveLength(1);
+});
+
+test('default Host creates one private key on first use and reuses it across restarts without replacing a lost key', async () => {
+  const f = await fixture('auto');
+  const keys = join(f.directory, '.aork-keys');
+  const payload = { providerId: 'claude', label: 'New connection', secret: 'private-' + crypto.randomUUID() };
+  expect((await (await query(f)).json()).credentialStorage.status).toBe('ready');
+  await expect(stat(keys)).rejects.toMatchObject({ code: 'ENOENT' });
+  const saved = await Promise.all([command(f, 'agents.storeCredential', payload), command(f, 'agents.storeCredential', { ...payload, label: 'Second', secret: crypto.randomUUID() })]);
+  expect(saved.map(response => response.status)).toEqual([200, 200]);
+  const apiKeyRef = (await saved[0].json()).result.id;
+  const provider = {
+    id: 'new-supplier', name: 'New supplier', category: 'custom', apiKeyRef,
+    meta: { apiKeyField: 'ANTHROPIC_AUTH_TOKEN' },
+    settingsConfig: { env: { ANTHROPIC_BASE_URL: 'https://supplier.example' } },
+  };
+  expect((await command(f, 'agentProxy.saveProvider', { agent: 'claude', provider })).status).toBe(200);
+  expect((await command(f, 'agentProxy.switchProvider', { agent: 'claude', mode: 'provider', providerId: provider.id })).status).toBe(200);
+  const checkConnection = () => command(f, 'test.checkConnection', { apiKeyRef });
+  const expectedConnection = { baseUrl: provider.settingsConfig.env.ANTHROPIC_BASE_URL, matches: true };
+  expect(await (await checkConnection()).json()).toMatchObject(expectedConnection);
+  const files = await readdir(keys);
+  expect(files).toHaveLength(1);
+  const file = join(keys, files[0]!);
+  const key = await readFile(file);
+  expect(key).toHaveLength(32);
+  expect((await stat(keys)).mode & 0o777).toBe(0o700);
+  expect((await stat(file)).mode & 0o777).toBe(0o600);
+  const port = Number(new URL(f.host.url).port);
+  const restart = async () => {
+    f.host = await startHost({ ...f.options, port });
+    cleanup.push(() => f.host.close());
+    return (await query(f)).json();
+  };
+  await f.host.close();
+  const db = await readFile(join(f.options.dataDir, 'aork.sqlite'));
+  expect(db.includes(key)).toBe(false);
+  expect(db.includes(Buffer.from(payload.secret))).toBe(false);
+  const overview = await restart();
+  expect(overview.credentials).toMatchObject([{ status: 'ready' }, { status: 'ready' }]);
+  const proxy = await (await query(f, 'agentProxy.overview')).json();
+  expect(proxy.agents.claude).toMatchObject({
+    providers: [{ id: provider.id, apiKeyRef }], globalBinding: { mode: 'provider', providerId: provider.id },
+  });
+  expect(await (await checkConnection()).json()).toMatchObject(expectedConnection);
+  for (const value of [payload.secret, key.toString('base64'), files[0]!]) expect(JSON.stringify([overview, proxy, f.bootstrap])).not.toContain(value);
+  await f.host.close();
+  await rm(file);
+  expect((await restart()).credentialStorage.status).toBe('missing-key');
+  expect(await (await checkConnection()).json()).toMatchObject({ error: { code: 'CREDENTIAL_UNREADABLE' } });
+  expect((await command(f, 'agents.storeCredential', payload)).status).toBe(503);
+  expect(await readdir(keys)).toEqual([]);
+  await f.host.close();
+  await writeFile(file, key, { mode: 0o600 });
+  expect((await restart()).credentials).toMatchObject([{ status: 'ready' }, { status: 'ready' }]);
+  expect(await (await checkConnection()).json()).toMatchObject(expectedConnection);
+});
+
+test('switching a managed store to an explicit key requires the original key before accepting writes', async () => {
+  const f = await fixture('auto');
+  const payload = { providerId: 'claude', label: 'Original', secret: crypto.randomUUID() };
+  const original = await (await command(f, 'agents.storeCredential', payload)).json();
+  const port = Number(new URL(f.host.url).port);
+  await f.host.close();
+  const keys = join(f.directory, '.aork-keys');
+  const originalFile = join(keys, (await readdir(keys))[0]!);
+  const originalKey = await readFile(originalFile);
+  f.profile.plugins.find((plugin: { id: string }) => plugin.id === 'agent-profiles').config = { masterKeyFile: f.masterKeyFile };
+  await maintainProfile({ ...f.options, profile: f.profile });
+  const restartWithKey = async (key: Buffer) => {
+    await writeFile(f.masterKeyFile, key, { mode: 0o600 });
+    f.host = await startHost({ ...f.options, port });
+    cleanup.push(() => f.host.close());
+    f.bootstrap = await (await fetch(`${f.host.url}/api/bootstrap`, { headers: { Cookie: f.session } })).json();
+    return (await query(f)).json();
+  };
+  expect((await restartWithKey(randomBytes(32))).credentialStorage.status).toBe('missing-key');
+  const rejected = await command(f, 'agents.storeCredential', { ...payload, label: 'Wrong key' });
+  expect(rejected.status).toBe(503);
+  expect(await rejected.json()).toMatchObject({ error: { code: 'CREDENTIAL_KEY_UNAVAILABLE' } });
+  await f.host.close();
+  await rm(originalFile);
+  const recovered = await restartWithKey(originalKey);
+  expect(recovered.credentials).toMatchObject([{ id: original.result.id, status: 'ready' }]);
+  expect((await command(f, 'agents.storeCredential', { ...payload, label: 'Correct key' })).status).toBe(200);
+});
+
+test('default Host refuses a redirected key directory and can retry after it is repaired', async () => {
+  const f = await fixture('auto');
+  const keys = join(f.directory, '.aork-keys');
+  const target = join(f.directory, 'redirected');
+  await mkdir(target, { mode: 0o700 });
+  await symlink(target, keys);
+  const payload = { providerId: 'test.acp', label: 'New connection', secret: 'do-not-store' };
+  const failed = await command(f, 'agents.storeCredential', payload);
+  expect(failed.status).toBe(503);
+  expect(await failed.json()).toMatchObject({ error: { code: 'CREDENTIAL_KEY_UNAVAILABLE' } });
+  expect(await readdir(target)).toEqual([]);
+  await rm(keys);
+  expect((await command(f, 'agents.storeCredential', payload)).status).toBe(200);
 });
 
 test('unusable keys fail visibly without accepting a secret and existing credentials remain recoverable after key restoration', async () => {
