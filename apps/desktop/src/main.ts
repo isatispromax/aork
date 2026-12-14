@@ -14,7 +14,8 @@ import { listenForDevelopmentShutdown } from './development.js';
 import { createEventStreamClient } from './event-stream.js';
 import { createHostSwitcher } from './host-switcher.js';
 import type { HostSwitcher, SwitcherHost } from './host-switcher.js';
-import { findHostSession, revokeHostSession } from './host-session.js';
+import { deploymentSession } from './deployment-tls.js';
+import { findHostSession, hostSessionCookieNames, revokeHostSession } from './host-session.js';
 import type { HostSession } from './host-session.js';
 import { createHostStore, hostLabel } from './hosts.js';
 import type { HostEntry, HostState } from './hosts.js';
@@ -50,6 +51,11 @@ const supervisedDevelopment = !app.isPackaged && process.env.AORK_DESKTOP_DEV ==
 const developmentResources = supervisedDevelopment ? process.env.AORK_DESKTOP_RESOURCES_DIR : undefined;
 const shellResources = app.isPackaged ? process.resourcesPath : developmentResources ?? resolve(__dirname, '..', 'resources');
 const appIcon = join(shellResources, 'icon.png');
+const desktopVersion = resolveShellVersion({
+  packaged: app.isPackaged,
+  packagedVersion: app.getVersion(),
+  packageJsonPath: join(shellResources, '..', 'package.json'),
+});
 
 /** The Local Host's name in the shell's own lists. */
 const LOCAL_HOST_LABEL = '本机宿主';
@@ -71,7 +77,7 @@ app.name = 'Aork';
 const log = createShellLog(join(dataDir, 'logs', 'desktop-shell.log'));
 
 /** The Hosts the shell remembers. It lives in the shell's own directory beside the session, and
- * it holds addresses and names only — never a credential. */
+ * it holds connection settings and public certificates only. */
 const hostStore = createHostStore(join(shellDirectory, 'hosts.json'));
 
 let host: LocalHost | undefined;
@@ -101,7 +107,7 @@ if (!ownsTheLock) {
   app.exit(supervisedDevelopment ? 1 : 0);
 } else {
   // Set the application menu before Electron installs its default during startup.
-  installApplicationMenu();
+  installApplicationMenu(() => switcher?.open());
   const startup = app.whenReady().then(bootstrap);
   if (supervisedDevelopment) {
     // Let startup finish if a rebuild arrives before the Host handle is available.
@@ -140,7 +146,7 @@ if (!ownsTheLock) {
 const deepLinks = createDeepLinkHandler({
   log,
   hostUrl: () => selected?.origin,
-  window: () => (window && !window.isDestroyed() ? workbenchWindow(window) : undefined),
+  window: () => (window && !window.isDestroyed() ? workbenchWindow(window, selected?.certificate) : undefined),
   onFailure: report => {
     // The failure has to be visible: the log keeps the record, the window comes to the front and
     // the screen says what went wrong.
@@ -190,7 +196,7 @@ if (ownsTheLock) {
 // The workbench has loaded: the deep link that waited for it is honoured now. The shell's own
 // switcher window runs in another session partition and has nothing to do with deep links.
 app.on('browser-window-created', (_event, created) => {
-  if (created.webContents.session !== session.defaultSession) return;
+  if (!selected || created.webContents.session !== deploymentSession(session, selected)) return;
   const settle = () => { void deepLinks.ready(); };
   created.webContents.once('did-finish-load', settle);
   created.webContents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => {
@@ -200,6 +206,7 @@ app.on('browser-window-created', (_event, created) => {
 // --- The end of the deep links ---
 
 async function bootstrap() {
+  app.setAboutPanelOptions({ applicationName: 'Aork', applicationVersion: desktopVersion, version: '', iconPath: appIcon });
   // The installed macOS app gets its Dock icon from the bundle. Development runs inside Electron.
   if (!app.isPackaged && process.platform === 'darwin') app.dock?.setIcon(appIcon);
   const distributionDir = resolveDistributionDirectory();
@@ -239,7 +246,7 @@ async function bootstrap() {
   const local: HostEntry = { origin: host.url, label: LOCAL_HOST_LABEL, kind: 'local' };
   const remembered = hostStore.read();
   const restored = supervisedDevelopment ? undefined : remembered.hosts.find(entry => entry.origin === remembered.selected);
-  const restoredSession = restored ? await findHostSession(session.defaultSession.cookies, restored.origin) : undefined;
+  const restoredSession = restored ? await sessionOf(restored) : undefined;
   selected = restored && restoredSession ? restored : local;
   log.write('shell.host.selected', {
     origin: selected.origin,
@@ -247,14 +254,6 @@ async function bootstrap() {
     restored: Boolean(restored && restoredSession),
   });
 
-  // The window takes the platform's own chrome, the place the user left it at and the system's
-  // colours.
-  const store = createWindowStateStore(join(dataDir, 'window-state.json'));
-  const state = store.read();
-  const workArea = screen.getPrimaryDisplay().workAreaSize;
-  const bounds = resolveWindowBounds(state, workArea);
-  const zoomFactor = resolveZoomFactor(state);
-  const theme = shellTheme(nativeTheme.shouldUseDarkColors);
   nativeTheme.on('updated', () => {
     const next = shellTheme(nativeTheme.shouldUseDarkColors);
     if (window && !window.isDestroyed()) window.setBackgroundColor(next.background);
@@ -263,52 +262,34 @@ async function bootstrap() {
   // The shell follows the system: it never pins a colour scheme of its own.
   nativeTheme.themeSource = 'system';
 
-  window = createWorkbenchWindow({
-    url: selected.origin,
-    icon: appIcon,
-    bounds,
-    maximized: state?.maximized === true,
-    zoomFactor,
-    background: theme.background,
-    isQuitting: () => stopping,
-    keepsRunning: () => tray?.present === true,
-    onHidden: () => log.write('window.resident', {}),
-    onShown: () => log.write('window.shown', {}),
-    onStateChanged: next => store.write(next),
-  });
-  window.webContents.on('did-finish-load', () => log.write('shell.window.loaded', { url: window?.webContents.getURL() }));
-  if (supervisedDevelopment) {
-    window.webContents.once('did-finish-load', () => {
-      console.log(JSON.stringify({ event: 'desktop.ready', url: local.origin }));
-    });
-  }
-  // The switcher has an entry of its own: the window answers Ctrl/Cmd+Shift+H.
-  window.webContents.on('before-input-event', (event, input) => {
-    if (input.type !== 'keyDown') return;
-    if (!input.shift || !(input.control || input.meta)) return;
-    if (input.key.toLowerCase() !== 'h') return;
-    event.preventDefault();
-    switcher?.open();
-  });
-  log.write('window.opened', {
-    ...bounds,
-    maximized: state?.maximized === true,
-    zoomFactor,
-    chrome: windowChrome(process.platform),
-    dark: theme.dark,
-    themeSource: nativeTheme.themeSource,
-  });
+  openWorkbench(selected);
 
   // The switcher is the shell's own window: it draws the Hosts the shell remembers and asks the
   // shell to carry out what the user picked.
   switcher = createHostSwitcher({
     pagePath: join(shellResources, 'hosts.html'),
+    version: desktopVersion,
+    assets: join(distributionDir, 'deploy'),
+    deploymentCertificate: origin => hostStore.read().hosts.find(entry => entry.origin === origin)?.certificate,
+    onDeployed: async ({ origin, certificate, cookie }, systemSsh, updated) => {
+      const prior = hostStore.read().hosts.find(candidate => candidate.origin === origin);
+      if ((prior || updated) && prior?.certificate?.trim() !== certificate.trim())
+        throw new Error('此地址已关联其他工作台。请核对证书和地址，确认变更后先移除旧记录。');
+      const target = systemSsh ?? (updated ? prior?.systemSsh : undefined);
+      const entry: HostEntry = { origin, certificate, kind: 'remote', label: prior?.label ?? hostLabel(origin), ...(target && { systemSsh: target }) };
+      const jar = deploymentSession(session, entry).cookies;
+      await storeSessionCookie(jar, {
+        name: hostSessionCookieNames(origin)[1], value: cookie, secure: true,
+        httpOnly: true, path: '/', sameSite: 'strict', expiresAt: Date.now() + 30 * 86400_000,
+      }, origin);
+      await rememberAndSelect(entry, updated);
+    },
     icon: appIcon,
     hosts: () => switcherHosts(),
     onCommand: command => carryOut(command),
     onFailure: error => reportFailure(error),
     log,
-    background: theme.background,
+    background: shellTheme(nativeTheme.shouldUseDarkColors).background,
   });
 
   // The tray: the place the application stays when its window is closed.
@@ -346,11 +327,7 @@ async function bootstrap() {
       ...(process.env.AORK_DESKTOP_UPDATE_FEED ? { feedUrl: process.env.AORK_DESKTOP_UPDATE_FEED } : {}),
       ...(process.env.AORK_DESKTOP_UPDATE_PROVIDER ? { provider: process.env.AORK_DESKTOP_UPDATE_PROVIDER } : {}),
     },
-    currentVersion: resolveShellVersion({
-      packaged: app.isPackaged,
-      packagedVersion: app.getVersion(),
-      packageJsonPath: join(shellResources, '..', 'package.json'),
-    }),
+    currentVersion: desktopVersion,
     log,
     ...(Number.isFinite(updateDelayMs) && updateDelayMs >= 0 ? { delayMs: updateDelayMs } : {}),
   });
@@ -359,7 +336,61 @@ async function bootstrap() {
   // --- The end of the updater ------------------------------------------------
 }
 
+// Chromium session partitions are fixed at window creation. Preserve the
+// existing bounds and zoom when a deployment requires an isolated partition.
+function openWorkbench(entry: HostEntry) {
+  const previous = window && !window.isDestroyed() ? window : undefined;
+  // The window takes the platform's own chrome, the place the user left it at and the system's
+  // colours.
+  const store = createWindowStateStore(join(dataDir, 'window-state.json'));
+  const state = store.read();
+  const workArea = screen.getPrimaryDisplay().workAreaSize;
+  const bounds = previous?.getNormalBounds() ?? resolveWindowBounds(state, workArea);
+  const zoomFactor = previous?.webContents.getZoomFactor() ?? resolveZoomFactor(state);
+  const maximized = previous?.isMaximized() ?? state?.maximized === true;
+  const theme = shellTheme(nativeTheme.shouldUseDarkColors);
+  window = createWorkbenchWindow({
+    url: entry.origin,
+    session: deploymentSession(session, entry),
+    onLoadFailure: reportFailure,
+    icon: appIcon,
+    bounds,
+    maximized,
+    zoomFactor,
+    background: theme.background,
+    isQuitting: () => stopping,
+    keepsRunning: () => tray?.present === true,
+    onHidden: () => log.write('window.resident', {}),
+    onShown: () => log.write('window.shown', {}),
+    onStateChanged: next => store.write(next),
+  });
+  window.webContents.on('did-finish-load', () => log.write('shell.window.loaded', { url: window?.webContents.getURL() }));
+  if (supervisedDevelopment && !previous) {
+    window.webContents.once('did-finish-load', () => {
+      console.log(JSON.stringify({ event: 'desktop.ready', url: entry.origin }));
+    });
+  }
+  // The switcher has an entry of its own: the window answers Ctrl/Cmd+Shift+H.
+  window.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    if (!input.shift || !(input.control || input.meta)) return;
+    if (input.key.toLowerCase() !== 'h') return;
+    event.preventDefault();
+    switcher?.open();
+  });
+  log.write('window.opened', {
+    ...bounds,
+    maximized,
+    zoomFactor,
+    chrome: windowChrome(process.platform),
+    dark: theme.dark,
+    themeSource: nativeTheme.themeSource,
+  });
+  previous?.destroy();
+}
+
 async function stopHost(): Promise<number | null> {
+  switcher?.close();
   followedHost?.abort();
   if (!host) return null;
   if (supervisedDevelopment && localSession) {
@@ -386,7 +417,7 @@ function hostList(): HostEntry[] {
 /** The session the shell holds for a Host: the Local Host's own, or the one in the cookie jar. */
 async function sessionOf(entry: HostEntry): Promise<HostSession | undefined> {
   if (entry.kind === 'local' && host && entry.origin === host.url) return localSession;
-  return findHostSession(session.defaultSession.cookies, entry.origin);
+  return findHostSession(deploymentSession(session, entry).cookies, entry.origin);
 }
 
 /** The shell follows the Host the window is showing.
@@ -407,7 +438,7 @@ async function followHost(entry: HostEntry): Promise<void> {
     log.write('shell.host.session', { origin: entry.origin, state: 'absent' });
     return;
   }
-  const source = { origin: entry.origin, cookie: `${held.name}=${held.value}` };
+  const source = { ...entry, cookie: `${held.name}=${held.value}` };
   const probe = createRunStatusProbe({
     source,
     log,
@@ -497,9 +528,21 @@ async function switcherHosts(): Promise<SwitcherHost[]> {
       kind: entry.kind,
       active: selected?.origin === entry.origin,
       signedIn: Boolean(await sessionOf(entry)),
+      deployed: Boolean(entry.certificate),
+      ...(entry.systemSsh && { systemSsh: entry.systemSsh }),
     });
   }
   return hosts;
+}
+
+async function rememberAndSelect(entry: HostEntry, updated = false) {
+  const state = hostStore.read();
+  hostStore.write({
+    selected: entry.origin,
+    hosts: [...state.hosts.filter(host => host.origin !== entry.origin), entry],
+  });
+  log.write('shell.host.connected', { origin: entry.origin });
+  await selectHost(entry.origin, updated);
 }
 
 /** The user picked something in the switcher: the shell carries it out. */
@@ -512,21 +555,19 @@ async function carryOut(command: SwitcherCommand): Promise<void> {
     // The exchange goes through the Host's own route and the Host's own origin rules: the shell
     // adds no channel of its own, and it never retries the exchange on its own.
     const target = resolveRemoteTarget(command.address, command.link);
+    if (hostStore.read().hosts.some(entry => entry.origin === target.origin && entry.certificate))
+      throw new Error('这个工作台使用 SSH 部署，请通过 SSH 配置重新登录。');
     const cookie = await exchangeRemoteAccess(target);
     await storeSessionCookie(session.defaultSession.cookies, cookie, target.origin);
-    const entry: HostEntry = { origin: target.origin, label: hostLabel(target.origin), kind: 'remote' };
-    const state = hostStore.read();
-    hostStore.write({
-      selected: entry.origin,
-      hosts: [...state.hosts.filter(host => host.origin !== entry.origin), entry],
-    });
-    log.write('shell.host.connected', { origin: entry.origin });
-    await selectHost(entry.origin);
+    await rememberAndSelect({ origin: target.origin, label: hostLabel(target.origin), kind: 'remote' });
     return;
   }
+  const entry = hostStore.read().hosts.find(candidate => candidate.origin === command.origin);
+  if (!entry) return;
+  const partition = deploymentSession(session, entry);
   if (command.action === 'signout') {
-    const held = await findHostSession(session.defaultSession.cookies, command.origin);
-    if (held) await revokeHostSession({ origin: command.origin, session: held, jar: session.defaultSession.cookies });
+    const held = await sessionOf(entry);
+    if (held) await revokeHostSession({ ...entry, session: held, jar: partition.cookies });
     log.write('shell.host.signedOut', { origin: command.origin });
     // The Host refuses that Host now: the window shows the access it no longer has.
     if (selected?.origin === command.origin) await selectHost(command.origin);
@@ -538,10 +579,11 @@ async function carryOut(command: SwitcherCommand): Promise<void> {
   hostStore.write(next);
   log.write('shell.host.forgotten', { origin: command.origin });
   if (selected?.origin === command.origin) await selectHost(hostList()[0]?.origin ?? '');
+  if (entry.certificate) await partition.clearStorageData();
 }
 
 /** The window shows another Host: its workbench loads, and the shell follows it. */
-async function selectHost(origin: string): Promise<void> {
+async function selectHost(origin: string, updated = false): Promise<void> {
   const entry = hostList().find(candidate => candidate.origin === origin);
   if (!entry) throw new Error(`The shell knows no Host at ${origin}.`);
   selected = entry;
@@ -554,7 +596,16 @@ async function selectHost(origin: string): Promise<void> {
   // The shell follows the new Host before the window travels there: a Host that does not answer
   // still leaves the shell in one piece.
   await followHost(entry);
-  if (selected === entry && window && !window.isDestroyed()) await window.loadURL(entry.origin);
+  if (selected !== entry) return;
+  if (!window || window.isDestroyed() || window.webContents.session !== deploymentSession(session, entry))
+    openWorkbench(entry);
+  else {
+    // A same-page navigation might only change the hash. Reload the selected
+    // workbench after a restart to pick up its new UI while preserving that hash.
+    if (updated && window.webContents.getURL().startsWith(entry.origin + '/')) window.webContents.reloadIgnoringCache();
+    else await window.loadURL(entry.origin);
+    window.show();
+  }
 }
 
 /** A command the shell could not carry out: the log keeps the record, the screen says it. */

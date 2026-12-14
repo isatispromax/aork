@@ -1,10 +1,10 @@
-import type { HostSource } from './host-source.js';
+import { fetchHost, type HostSource } from './host-source.js';
 import type { ShellLog } from './log.js';
 
 const retryDelaysMs = [250, 1_000, 3_000];
 
 async function fetchUnreadCount(source: HostSource, signal: AbortSignal): Promise<number> {
-  const response = await fetch(new URL('/api/queries/workbench.unread', source.origin), {
+  const response = await fetchHost(source, '/api/queries/workbench.unread', {
     headers: { Cookie: source.cookie },
     signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
   });

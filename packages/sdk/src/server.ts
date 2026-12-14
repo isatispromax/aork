@@ -72,6 +72,8 @@ export function pickEnvironment(environment: Readonly<Record<string, string>>, n
 export type Disposer = () => void | Promise<void>;
 /** Available only to the selected authorization provider on the primary listener. */
 export interface MobileListener {
+  /** Leaf digest for an SSH-deployed HTTPS origin without a public CA. */
+  primaryPin?: string;
   addresses(): string[];
   current(): { origin: string; pin: string } | null;
   listen(address: string | null): Promise<void>;

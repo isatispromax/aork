@@ -2,7 +2,8 @@ import { publicManifest, publicProfile, recordRejection, loadRejection, GraphPre
 import { applyPendingEnable } from './initial-enable.js';
 import { createMobileListener } from './mobile-listener.js';
 import { loadInitialProfile } from './install.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, X509Certificate } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { resolve, join, extname } from 'node:path';
 import { z } from 'zod';
@@ -18,8 +19,8 @@ import type { AuthorizationService, PluginManagementService } from '@aork/sdk/se
 
 export { enablePluginWithInitialSchema } from './initial-enable.js';
 
-export interface HostOptions { dataDir: string; host?: string; port?: number; distributionDir?: string; insecureLoopback?: boolean; publicOrigin?: string; devReload?: boolean }
-const startupSchema = z.object({ version: z.literal(1), host: z.string().min(1), port: z.number().int().min(0).max(65535), insecureLoopback: z.boolean().default(false), publicOrigin: z.string().nullable().default(null) }).strict();
+export interface HostOptions { dataDir: string; host?: string; port?: number; distributionDir?: string; insecureLoopback?: boolean; publicOrigin?: string; devReload?: boolean; requireHealthyGraph?: boolean; pendingUpdate?: string; tls?: { cert: string; key: string } }
+const startupSchema = z.object({ version: z.literal(1), tls: z.object({ cert: z.string().min(1), key: z.string().min(1) }).strict().nullable().default(null), host: z.string().min(1), port: z.number().int().min(0).max(65535), insecureLoopback: z.boolean().default(false), publicOrigin: z.string().nullable().default(null) }).strict();
 const contentType = (path: string) => ({ '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.woff2': 'font/woff2' })[extname(path)] ?? 'application/octet-stream';
 
 export async function startHost(options: HostOptions) {
@@ -31,11 +32,26 @@ export async function startHost(options: HostOptions) {
   try {
     const distributionDir = resolve(options.distributionDir ?? 'dist');
     const savedStartup = startupSchema.parse(storage.loadStartup() ?? { version: 1, host: '127.0.0.1', port: 6688 });
-    const startup = startupSchema.parse({ ...savedStartup, ...(options.host !== undefined ? { host: options.host } : {}), ...(options.port !== undefined ? { port: options.port } : {}), ...(options.insecureLoopback !== undefined ? { insecureLoopback: options.insecureLoopback } : {}), ...(options.publicOrigin !== undefined ? { publicOrigin: options.publicOrigin } : {}) });
+    const startup = startupSchema.parse({ ...savedStartup, ...(options.tls ? { tls: options.tls } : {}), ...(options.host !== undefined ? { host: options.host } : {}), ...(options.port !== undefined ? { port: options.port } : {}), ...(options.insecureLoopback !== undefined ? { insecureLoopback: options.insecureLoopback } : {}), ...(options.publicOrigin !== undefined ? { publicOrigin: options.publicOrigin } : {}) });
     if (startup.insecureLoopback && !['127.0.0.1', '::1'].includes(startup.host)) throw new Error('Insecure cookies are permitted only with an explicit loopback bind');
     if (startup.publicOrigin) {
       const origin = new URL(startup.publicOrigin);
       if (origin.origin !== startup.publicOrigin || origin.username || origin.password || (origin.protocol !== 'https:' && !(startup.insecureLoopback && origin.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(origin.hostname)))) throw new Error('public-origin must be a canonical HTTPS origin, or HTTP loopback in explicit development mode');
+    }
+    // Remember file paths only. A restart without CLI flags must not downgrade
+    // an SSH deployment to plaintext if its certificate is missing.
+    let directTls;
+    let primaryPin;
+    if (startup.tls) {
+      if (startup.insecureLoopback || !z.ipv4().safeParse(startup.host).success ||
+          (startup.publicOrigin && startup.publicOrigin !== new URL('https://' + startup.host + ':' + startup.port).origin))
+        throw new Error('Direct TLS requires an IPv4 bind and the same HTTPS origin');
+      const cert = await readFile(startup.tls.cert, 'utf8');
+      const leaf = new X509Certificate(cert);
+      if (!leaf.checkIP(startup.host) || Date.parse(leaf.validFrom) > Date.now() || Date.parse(leaf.validTo) <= Date.now())
+        throw new Error('Invalid TLS certificate for the selected address');
+      directTls = { cert, key: await readFile(startup.tls.key, 'utf8') };
+      primaryPin = createHash('sha256').update(leaf.raw).digest('base64url');
     }
     await applyPendingEnable(storage, distributionDir);
     const persistedProfile = storage.loadProfile();
@@ -43,6 +59,7 @@ export async function startHost(options: HostOptions) {
     storage.checkProfile(profile);
     let graph = await inspectGraph(profile, join(distributionDir, 'plugins'), join(storage.dataDir, 'plugins'));
     const diagnostics: Diagnostic[] = [...graph.diagnostics];
+    if (options.requireHealthyGraph && diagnostics.length) throw new GraphPreflightError(diagnostics[0]!);
     const inspect = async () => ({ profile: publicProfile(graph.profile), pluginGraphHash: graph.hash, diagnostics:[...diagnostics,...(active?.lifecycleDiagnostics??[])], rejected: await loadRejection(storage.dataDir), plugins: graph.packages.map(pkg => ({ id: pkg.manifest.id, version: pkg.manifest.version, requires: pkg.manifest.requires, provides: pkg.manifest.provides, capabilities: pkg.manifest.capabilities, configured: !!graph.profile.plugins.find(plugin => plugin.id === pkg.manifest.id)?.config })) });
     let assets = await distributionAssets(distributionDir, graph);
     let applying = false;
@@ -115,6 +132,7 @@ export async function startHost(options: HostOptions) {
     catch (error) {
       const pluginId = error && typeof error === 'object' && 'pluginId' in error ? String(error.pluginId) : undefined;
       diagnostics.push({ code: 'PLUGIN_ACTIVATION_FAILED', message: pluginId ? `${pluginId} failed during server activation; inspect the selected plugin using local maintenance` : 'Server plugin graph activation failed; use local maintenance', ...(pluginId ? { pluginId } : {}), location: 'server.activation' });
+      if (options.requireHealthyGraph) throw new GraphPreflightError(diagnostics[0]!);
     }
     if(active)storage.scope('@host/lifecycle').set('started',true);
     if (!persistedProfile) storage.saveProfile(graph.profile);
@@ -130,21 +148,32 @@ export async function startHost(options: HostOptions) {
       maintenance: { command: 'pnpm aork doctor --data-dir <data-directory>' },
     });
     let servedOrigin = startup.publicOrigin ?? '';
-    const shared = { active, bootstrap, assets, html, durable: storage.durable, streamCounts: new Map<string, number>() };
+    // Both listeners must reject user traffic until the updater commits or
+    // restores its snapshot. Avoid a filesystem check after that first commit.
+    const marker = options.pendingUpdate;
+    let pending = !!marker && existsSync(marker);
+    const shared = { active, bootstrap, assets, html, durable: storage.durable, streamCounts: new Map<string, number>(),
+      ...(marker && pending && { updatePending: () => (pending = pending && existsSync(marker)) }),
+    };
     mobile = createMobileListener(storage.scope('@host/mobile'), shared);
-    transport = createHttpTransport({ ...shared, origin: () => servedOrigin, insecureLoopback: startup.insecureLoopback, mobileListener: mobile.listener });
+    transport = createHttpTransport({ ...shared, origin: () => servedOrigin, insecureLoopback: startup.insecureLoopback, mobileListener: { ...mobile.listener, ...(primaryPin && { primaryPin }) }, ...(directTls && { directTls }) });
     const url = await transport.listen({ host: startup.host, port: startup.port });
     servedOrigin ||= url;
     storage.saveStartup(startup);
     if (active?.service<AuthorizationService>(AUTHORIZATION_SERVICE)?.pair) await mobile.restore();
     let closed = false;
     const accessUrl = active?.service<AuthorizationService>(AUTHORIZATION_SERVICE)?.accessUrl(servedOrigin);
-    return { url, accessUrl, dataDir: storage.dataDir, async close() {
-      if (closed) return; closed = true;
-      try { await transport!.close(); } finally {
-        try { await mobile!.close(); } finally { try { await active?.close(); } finally { await storage.close(); } }
-      }
-    } };
+    return { url, accessUrl, dataDir: storage.dataDir,
+      async prepareForUpdate() {
+        return !closed && !applying && !!active && active.prepareForUpdate();
+      },
+      async close() {
+        if (closed) return; closed = true;
+        try { await transport!.close(); } finally {
+          try { await mobile!.close(); } finally { try { await active?.close(); } finally { await storage.close(); } }
+        }
+      },
+    };
   } catch (error) { await transport?.close(); await mobile?.close(); await active?.close(); await storage.close(); throw error; }
 }
 

@@ -19,11 +19,14 @@ export function createHttpTransport(options: {
   insecureLoopback: boolean;
   durable: DurableStorage;
   mobileListener?: MobileListener;
+  directTls?: { key: string; cert: string };
+  updatePending?: () => boolean;
   mobileTls?: { key: string; cert: string };
   streamCounts?: Map<string, number>;
 }) {
+  const tls = options.mobileTls ?? options.directTls;
   const app = Fastify({ logger: false, bodyLimit: 64 * 1024, forceCloseConnections: true,
-    ...(options.mobileTls && { https: options.mobileTls }) });
+    ...(tls && { https: tls }) });
   const authorizationOwner = () => { const boot=options.bootstrap({state:'unavailable'}); return boot.profile.services?.[AUTHORIZATION_SERVICE]??boot.plugins.find(plugin=>plugin.manifest.provides.includes(AUTHORIZATION_SERVICE))?.id; };
   async function useAuthorization<T>(operation:(authorization:AuthorizationService)=>T|Promise<T>):Promise<T|undefined>{const owner=authorizationOwner();const authorization=options.active?.service<AuthorizationService>(AUTHORIZATION_SERVICE);if(!owner||!authorization)return undefined;const release=options.active!.lease(owner);try{return await operation(authorization);}finally{await release();}}
   const cookieName = () => `${options.insecureLoopback ? 'aork_dev_session' : '__Host-aork_session'}-${createHash('sha256').update(options.origin()).digest('base64url')}`;
@@ -56,8 +59,10 @@ export function createHttpTransport(options: {
   app.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer');
     reply.header('Cache-Control', 'no-store');
-    if (options.mobileTls && request.headers.host !== new URL(options.origin()).host)
-      throw new AorkError('ORIGIN_REJECTED', 'Invalid mobile Host', 403);
+    if (tls && request.headers.host !== new URL(options.origin()).host)
+      throw new AorkError('ORIGIN_REJECTED', 'Invalid TLS Host', 403);
+    if (options.updatePending?.() && !(request.method === 'GET' && request.url === '/api/bootstrap' && !request.headers.cookie))
+      throw new AorkError('HOST_UPDATING', 'Host update in progress', 503);
   });
   app.setErrorHandler((error, _request, reply) => {
     if (error !== null && typeof error === 'object' && 'code' in error && error.code === 'FST_ERR_CTP_BODY_TOO_LARGE') return reply.status(413).send({ error: { code: 'REQUEST_TOO_LARGE', message: 'Request body exceeds the allowed byte limit' } });
@@ -204,9 +209,10 @@ export function createHttpTransport(options: {
     // connection during the handshake would raise an unhandled 'error' event and stop the host.
     socket.on('error', () => { clearTimeout(admissionTimer); socket.destroy(); });
     void (async () => {
+      if (options.updatePending?.()) { reject(503, 'Service Unavailable'); return; }
       requireOrigin(request.headers.origin);
-      if (options.mobileTls && request.headers.host !== new URL(options.origin()).host)
-        throw new AorkError('ORIGIN_REJECTED', 'Invalid mobile Host', 403);
+      if (tls && request.headers.host !== new URL(options.origin()).host)
+        throw new AorkError('ORIGIN_REJECTED', 'Invalid TLS Host', 403);
       const original = requestContext({ headers: request.headers, ip: request.socket.remoteAddress ?? 'unknown' });
       const context = await requireIdentity(original);
       const url = new URL(request.url ?? '/', options.origin());

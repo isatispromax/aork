@@ -8,11 +8,12 @@
 import { once } from 'node:events';
 import type { BrowserWindow, WebContents } from 'electron';
 import type { DeepLinkWindow } from './deep-link-handler.js';
+import { fetchHost } from './host-source.js';
 
 /** How long the shell waits for the target Host to answer. */
 export const HOST_PROBE_TIMEOUT_MS = 5_000;
 
-export function workbenchWindow(window: BrowserWindow): DeepLinkWindow {
+export function workbenchWindow(window: BrowserWindow, certificate?: string): DeepLinkWindow {
   return {
     isDestroyed: () => window.isDestroyed(),
     show: () => window.show(),
@@ -20,7 +21,7 @@ export function workbenchWindow(window: BrowserWindow): DeepLinkWindow {
     async navigate(url: string) {
       const target = new URL(url);
       // The target Host has to answer: an unreachable Host is a clear failure, not a blank window.
-      const response = await fetch(`${target.origin}${target.pathname}`, {
+      const response = await fetchHost({ origin: target.origin, certificate }, target.pathname, {
         method: 'GET',
         signal: AbortSignal.timeout(HOST_PROBE_TIMEOUT_MS),
       });

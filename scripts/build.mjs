@@ -10,6 +10,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { listHostSourceFiles } from './source-files.mjs';
+import { stageSshBundle } from './ssh-bundle.mjs';
 import { withFileLock } from './with-file-lock.mjs';
 
 if (process.versions.node !== '24.22.3') throw new Error('Build requires Node 24; see .node-version');
@@ -51,7 +52,7 @@ const withBuildLock = run => withFileLock(buildLockPath, { failureMessage: 'Anot
 const hashFile = async path => createHash('sha256').update(await readFile(path)).digest();
 
 async function sourceFingerprint() {
-  const loadedInputs = new Set(['scripts/build.mjs', 'scripts/source-files.mjs', 'packages/sdk/src/shared.ts', 'pnpm-lock.yaml']);
+  const loadedInputs = new Set(['scripts/build.mjs', 'scripts/source-files.mjs', 'scripts/ssh-bundle.mjs', 'packages/sdk/src/shared.ts', 'pnpm-lock.yaml']);
   const loaded = createHash('sha256');
   const hash = createHash('sha256');
   hash.update(`fingerprints-v${FINGERPRINT_VERSION}\nnode:${process.versions.node}\ntarget:${process.platform}-${process.arch}\n`);
@@ -94,7 +95,7 @@ async function distributionIsFresh(inputHash) {
       const files = ['aork.plugin.json', manifest.server, manifest.client, manifest.maintenance, ...(manifest.assets ?? []), ...(manifest.executables ?? [])].filter(Boolean);
       if (!files.every(name => Object.hasOwn(outputs, prefix + name))) return false;
     }
-    for (const required of ['compatibility.json', 'server/main.mjs', 'web/index.html', 'runtime/import-map.json', 'profiles/personal-server.json']) if (!(required in outputs)) return false;
+    for (const required of ['compatibility.json', 'server/main.mjs', 'web/index.html', 'runtime/import-map.json', 'profiles/personal-server.json', 'deploy/bootstrap.sh', 'deploy/aork-ssh.tar.gz']) if (!(required in outputs)) return false;
     return names.every(name => expected[name] === outputs[name]);
   } catch { return false; }
 }
@@ -221,6 +222,7 @@ async function stageDistribution(inputHash) {
     return `${id}@${manifest.version}`;
   }));
   await writeFile(resolve(out, 'compatibility.json'), JSON.stringify({ node: process.versions.node, nodeAbi: process.versions.modules, platform: process.platform, architecture: process.arch, osRelease: osRelease(), sdk: '0.1.0', api: 1, dependencies: dependencyVersions, plugins: pluginVersions, shared, lockfileSha256: createHash('sha256').update(await readFile(resolve(root, 'pnpm-lock.yaml'))).digest('hex') }, null, 2));
+  await stageSshBundle(root, out, inputHash);
   const outputs = await outputManifest(out);
   await writeFile(resolve(out, '.build-fingerprint'), JSON.stringify({ version: FINGERPRINT_VERSION, input: inputHash, outputs }));
 }

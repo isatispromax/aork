@@ -1,5 +1,5 @@
 import WebSocket from 'ws';
-import type { HostSource } from './host-source.js';
+import { deploymentAgent, fetchHost, type HostSource } from './host-source.js';
 import type { ShellLog } from './log.js';
 import type { DurableEventLike } from './notification.js';
 
@@ -107,7 +107,7 @@ export function createEventStreamClient(options: EventStreamOptions): EventStrea
   /** The Host's own plugin graph: the event stream's `graph` parameter is this hash, and the
    * snapshot the cursor comes from has to be read under it. */
   const readGraph = async (): Promise<string> => {
-    const response = await fetch(new URL('/api/bootstrap', options.origin).toString(), {
+    const response = await fetchHost(options, '/api/bootstrap', {
       headers: { Cookie: options.cookie },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
@@ -118,7 +118,7 @@ export function createEventStreamClient(options: EventStreamOptions): EventStrea
   };
 
   const readSnapshot = async (graph: string): Promise<{ cursor: string; streamId: string }> => {
-    const response = await fetch(new URL(`/api/snapshots/${options.snapshot}`, options.origin).toString(), {
+    const response = await fetchHost(options, `/api/snapshots/${options.snapshot}`, {
       headers: { Cookie: options.cookie, 'X-Aork-Graph': graph },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
@@ -210,7 +210,9 @@ export function createEventStreamClient(options: EventStreamOptions): EventStrea
     const url = new URL('/api/events', options.origin);
     url.protocol = options.origin.startsWith('https:') ? 'wss:' : 'ws:';
     url.search = new URLSearchParams({ cursor: envelope.cursor, streamId: envelope.streamId, graph }).toString();
-    const current = new WebSocket(url, { origin: options.origin, headers: { Cookie: options.cookie } });
+    const current = new WebSocket(url, {
+      origin: options.origin, headers: { Cookie: options.cookie }, agent: deploymentAgent(options),
+    });
     socket = current;
     current.on('message', data => handle(data, epoch));
     current.on('error', () => { /* the close owns the retry */ });

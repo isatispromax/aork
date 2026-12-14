@@ -1,10 +1,15 @@
 import { Menu } from 'electron';
 
-export function installApplicationMenu(): void {
+export function installApplicationMenu(configure: () => void): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     {
       label: 'Aork',
-      submenu: [{ role: 'quit', label: '退出 Aork' }],
+      submenu: [
+        { role: 'about', label: '关于 Aork' },
+        { label: '工作台配置…', accelerator: 'CommandOrControl+Shift+H', click: configure },
+        { type: 'separator' },
+        { role: 'quit', label: '退出 Aork' },
+      ],
     },
     {
       label: '编辑',

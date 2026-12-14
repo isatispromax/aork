@@ -86,4 +86,5 @@ export function installShutdownChannel(host: ShutdownTarget) {
   process.stderr.on('error', () => {});
   // The channel alone must not keep the Host alive.
   if (typeof stdin.unref === 'function') stdin.unref();
+  return request;
 }

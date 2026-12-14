@@ -1,19 +1,20 @@
 /** The Hosts the shell remembers: the Local Host and the Remote Hosts the user entered.
  *
  * Which Host to talk to is the shell's own concern, not a business screen of the workbench, so
- * the shell keeps this list itself: it holds addresses and names only, never a credential. */
+ * the shell keeps names, addresses, public TLS leaves and system SSH targets, never a credential. */
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { deploymentCertificate, type HostAddress } from './host-source.js';
+import { systemSshTarget, type SystemSshTarget } from './ssh-deploy.js';
 
 /** One Host the shell remembers. */
-export interface HostEntry {
-  /** The Host's origin address: the protocol, the host and the port. */
-  origin: string;
+export interface HostEntry extends HostAddress {
   /** The name the shell gave it. */
   label: string;
   /** Whether it is the Local Host the shell started itself or a Remote Host the user entered. */
   kind: 'local' | 'remote';
+  systemSsh?: SystemSshTarget;
 }
 
 /** Everything the shell remembers: the Remote Hosts the user entered and the one the window is
@@ -71,7 +72,10 @@ export function createHostStore(file: string): HostStore {
     },
     write(state) {
       mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, `${JSON.stringify({ version: 1, ...state }, null, 2)}\n`);
+      const hosts = state.hosts.map(({ systemSsh, ...entry }) => ({
+        ...entry, systemSsh: entry.certificate ? systemSshTarget(systemSsh) : undefined,
+      }));
+      writeFileSync(file, `${JSON.stringify({ version: 1, ...state, hosts }, null, 2)}\n`);
     },
   };
 }
@@ -85,12 +89,20 @@ function hostStateOf(value: unknown): HostState | undefined {
   if (Array.isArray(record.hosts)) {
     for (const entry of record.hosts) {
       if (!entry || typeof entry !== 'object') continue;
-      const candidate = entry as { origin?: unknown; label?: unknown; kind?: unknown };
+      const candidate = entry as { origin?: unknown; label?: unknown; kind?: unknown; certificate?: unknown; systemSsh?: unknown };
       if (typeof candidate.origin !== 'string') continue;
       let origin: string;
       try { origin = normalizeOrigin(candidate.origin); } catch { continue; }
+      let certificate: string | undefined;
+      if (candidate.certificate !== undefined) {
+        if (typeof candidate.certificate !== 'string' || candidate.kind !== 'remote') continue;
+        try { certificate = deploymentCertificate(origin, candidate.certificate).toString(); } catch { continue; }
+      }
+      const systemSsh = certificate && systemSshTarget(candidate.systemSsh);
       hosts.push({
         origin,
+        ...(systemSsh && { systemSsh }),
+        ...(certificate && { certificate }),
         label: typeof candidate.label === 'string' && candidate.label ? candidate.label : hostLabel(origin),
         kind: candidate.kind === 'local' ? 'local' : 'remote',
       });

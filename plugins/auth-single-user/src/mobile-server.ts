@@ -14,7 +14,7 @@ const exchange = z.discriminatedUnion('action', [
 ]);
 const management = z.discriminatedUnion('action', [
   z.object({ action: z.literal('listen'), address: z.ipv4().nullable() }).strict(),
-  z.object({ action: z.literal('invite'), origin: z.string().max(512) }).strict(),
+  z.object({ action: z.literal('invite'), origin: z.string().max(512), preserveExisting: z.literal(true).optional() }).strict(),
   z.object({ action: z.enum(['approve', 'deny', 'revoke', 'cancel']), id: z.uuid() }).strict(),
 ]);
 const hash = (value: string) => createHash('sha256').update(value).digest();
@@ -49,7 +49,7 @@ export function registerPairing(context: ServerPluginContext, grants: Grants) {
     const claim = invite?.claim;
     return {
       canManage: true, addresses: listener.addresses(), lan: listener.current()?.origin ?? null,
-      https: website(request), devices: grants.devices(),
+      https: website(request), ...(listener.primaryPin && { pinned: true }), devices: grants.devices(),
       invitation: invite ? { id: invite.id, expiresAt: invite.expiresAt, approved: !!claim?.approved } : null,
       pending: invite && claim && !claim.approved
         ? { id: claim.id, name: claim.name, code: claim.code, expiresAt: invite.expiresAt } : null,
@@ -68,7 +68,7 @@ export function registerPairing(context: ServerPluginContext, grants: Grants) {
         await listener.listen(command.address);
         break;
       case 'invite': {
-        if (active()?.claim) throw new AorkError('PAIRING_BUSY', '请先完成或取消当前配对。', 409);
+        if (command.preserveExisting ? active() : active()?.claim) throw new AorkError('PAIRING_BUSY', '请先完成或取消当前配对。', 409);
         const lan = listener.current();
         if (command.origin !== website(request) && command.origin !== lan?.origin)
           throw new AorkError('PAIRING_ORIGIN', '请选择已开启的接入地址。', 403);
@@ -76,6 +76,7 @@ export function registerPairing(context: ServerPluginContext, grants: Grants) {
         const link = new URL(command.origin);
         const fragment = new URLSearchParams({ pair: value });
         if (lan?.origin === command.origin) fragment.set('pin', lan.pin);
+        else if (listener.primaryPin) fragment.set('pin', listener.primaryPin);
         link.hash = fragment.toString();
         current = { id: randomUUID(), origin: command.origin, expiresAt: Date.now() + 300_000, digest: hash(value) };
         return { id: current.id, url: link.href, expiresAt: current.expiresAt };

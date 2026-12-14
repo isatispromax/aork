@@ -73,10 +73,10 @@ test('the application menu contains only Aork desktop commands', async () => {
     expect(await shell.evaluate(({ app }) => app.name)).toBe('Aork');
     const applicationMenu = await shell.evaluate(({ Menu }) => Menu.getApplicationMenu()?.items.map(item => ({
       label: item.label,
-      roles: item.submenu?.items.filter(child => child.type !== 'separator').map(child => child.role),
+      roles: item.submenu?.items.filter(child => child.type !== 'separator').map(child => child.label === '工作台配置…' ? child.label : child.role),
     })));
     expect(applicationMenu).toEqual([
-      { label: 'Aork', roles: ['quit'] },
+      { label: 'Aork', roles: ['about', '工作台配置…', 'quit'] },
       { label: '编辑', roles: ['undo', 'redo', 'cut', 'copy', 'paste', 'selectall'] },
       { label: '窗口', roles: ['close', 'minimize', 'togglefullscreen', 'zoomin', 'zoomout', 'resetzoom'] },
     ]);

@@ -262,6 +262,63 @@ export async function activateGraph(initialGraph: PluginGraph, state: (pluginId:
   let closed = false;
   let barrierFailed=false;
   const lifecycleDiagnostics:Diagnostic[]=[];
+  // An accepted Host update keeps the same admission barriers as a Plugin change
+  // until the last owner has stopped. A busy Host must remain usable immediately.
+  let updateGates: Disposer[] | undefined;
+  async function acquireIdle(affected: string[], releases: Disposer[]) {
+    if ((lifecycleState.get<string[]>('authoritiesSeen') ?? []).some(id => !authorities.has(id)))
+      throw new AorkError('LIFECYCLE_UNKNOWN', 'Managed runtime activity is unknown; restore its authority before changing services', 409);
+    for (const authority of authorities.values()) {
+      let state: 'idle' | 'busy' | 'unknown' = 'unknown';
+      try {
+        const gate = await authority.acquireChange(affected);
+        if (typeof gate.release === 'function') { releases.push(gate.release); state = gate.state; }
+      } catch { /* Treat any unverified activity as unknown. */ }
+      if (state !== 'idle') throw new AorkError(state === 'busy' ? 'LIFECYCLE_BUSY' : 'LIFECYCLE_UNKNOWN', 'Affected managed runtime activity must be explicitly idle before changing services', 409);
+    }
+    if (affected.some(id => (usage.get(id) ?? 0) > 0)) throw new AorkError('PLUGIN_BUSY', 'Affected plugin has an operation in progress', 409);
+    for (const id of affected) closingWrites.add(id);
+  }
+  async function releaseChange(affected: string[], releases: Disposer[]) {
+    let failed = false;
+    for (const release of releases.splice(0).reverse()) try { await release(); } catch { failed = true; }
+    if (failed) {
+      barrierFailed = true;
+      lifecycleDiagnostics.push({ code: 'LIFECYCLE_RELEASE_FAILED', message: 'Runtime admission barrier could not be released; affected services remain closed. Use local maintenance.', location: 'server.lifecycle' });
+    } else if (!barrierFailed && !closed) {
+      for (const id of affected) { suspended.delete(id); closingWrites.delete(id); }
+      for (const id of affected) for (const drain of consumerDrains.get(id) ?? []) drain();
+    }
+    changing = false;
+  }
+  function waitForLeases(timeout?: number) {
+    if (![...usage.values()].some(count => count > 0)) return Promise.resolve();
+    return new Promise<void>(resolve => {
+      const done = () => { clearTimeout(timer); drained.delete(done); resolve(); };
+      const timer = timeout === undefined ? undefined : setTimeout(done, timeout);
+      drained.add(done);
+    });
+  }
+  async function prepareForUpdate(): Promise<boolean> {
+    if (closed || changing || barrierFailed) return false;
+    changing = true;
+    const affected = graph.packages.map(pkg => pkg.manifest.id);
+    for (const id of affected) suspended.add(id);
+    const releases: Disposer[] = [];
+    try {
+      // Stop new leases first, then let short polls drain. Long-running commands
+      // and unknown or missing authorities must veto the update, not be killed.
+      await waitForLeases(1000);
+      if (closed || [...usage.values()].some(count => count > 0)) return false;
+      await acquireIdle(affected, releases);
+      if (closed) return false;
+      updateGates = releases;
+      return true;
+    } catch { return false; }
+    finally {
+      if (!updateGates) await releaseChange(affected, releases);
+    }
+  }
   async function stop(ids: readonly string[]) {
     const errors: unknown[] = [];
     for (const pkg of [...graph.packages].reverse()) if (ids.includes(pkg.manifest.id)) {
@@ -354,7 +411,7 @@ export async function activateGraph(initialGraph: PluginGraph, state: (pluginId:
   try { for (const pkg of graph.packages) await activate(pkg,persistence.allowInitialMigrations!==false); }
   catch(error) { await stop(graph.packages.map(pkg=>pkg.manifest.id)); throw error; }
   return {
-    queries, snapshots, commands, resources, lifecycleDiagnostics,
+    queries, snapshots, commands, resources, lifecycleDiagnostics, prepareForUpdate,
     service<T>(id:string):T|undefined {const providers=services.get(id);const selected=graph.profile.services?.[id]??providers?.keys().next().value;const value=selected?providers?.get(selected):undefined;return(value&&typeof value==='object'&&scopedServices.has(value)?undefined:value)as T|undefined;},
     lease(pluginId:string):Disposer { if(closed||suspended.has(pluginId))throw new AorkError('PLUGIN_CHANGING','Plugin is changing; reload before retrying',409);usage.set(pluginId,(usage.get(pluginId)??0)+1);let released=false;return()=>{if(!released){released=true;usage.set(pluginId,(usage.get(pluginId)??1)-1);if([...usage.values()].every(count=>count===0))for(const notify of drained)notify();}}; },
     async reconfigure(next:PluginGraph, commit:()=>void = ()=>{}) {
@@ -374,13 +431,7 @@ export async function activateGraph(initialGraph: PluginGraph, state: (pluginId:
         for(const id of affected)suspended.add(id);
         if(affected.some(id=>(usage.get(id)??0)>0))throw new AorkError('PLUGIN_BUSY','Affected plugin has an operation in progress; wait for completion',409);
         if(affected.length) {
-          if((lifecycleState.get<string[]>('authoritiesSeen')??[]).some(id=>!authorities.has(id)))throw new AorkError('LIFECYCLE_UNKNOWN','Managed runtime activity is unknown; restore its authority before changing services',409);
-          for(const authority of authorities.values()) {let result:'idle'|'busy'|'unknown'='unknown';try{const gate=await authority.acquireChange(affected);if(typeof gate.release==='function'){releases.push(gate.release);result=gate.state;}}catch{}if(result!=='idle')throw new AorkError(result==='busy'?'LIFECYCLE_BUSY':'LIFECYCLE_UNKNOWN','Affected managed runtime activity must be explicitly idle before changing services',409);}
-          // A request which passed an earlier await cannot start a lease after suspension.
-          if(affected.some(id=>(usage.get(id)??0)>0))throw new AorkError('PLUGIN_BUSY','Affected plugin has an operation in progress',409);
-          // Authority checks may await while already admitted producers finish.
-          // Close owner writes only after every authority is idle and held.
-          for(const id of affected)closingWrites.add(id);
+          await acquireIdle(affected, releases);
           await stop(affected);
         }
         graph=next;
@@ -402,13 +453,16 @@ export async function activateGraph(initialGraph: PluginGraph, state: (pluginId:
           throw error;
         }
       } finally {
-        let failed=false;for(const release of releases.reverse())try{await release();}catch{failed=true;}
-        if(!failed&&!barrierFailed){for(const id of affected){suspended.delete(id);closingWrites.delete(id);}for(const id of affected)for(const drain of consumerDrains.get(id)??[])drain();}
-        else if(failed){barrierFailed=true;lifecycleDiagnostics.push({code:'LIFECYCLE_RELEASE_FAILED',message:'Runtime admission barrier could not be released; affected services remain closed. Use local maintenance.',location:'server.lifecycle'});}
-        changing=false;
+        await releaseChange(affected, releases);
       }
     },
-    async close(){if(closed)return;closed=true;if([...usage.values()].some(count=>count>0))await new Promise<void>(resolve=>{drained.add(resolve);});drained.clear();await stop(graph.packages.map(pkg=>pkg.manifest.id));},
+    async close() {
+      if (closed) return;
+      closed = true;
+      await waitForLeases();
+      try { await stop(graph.packages.map(pkg => pkg.manifest.id)); }
+      finally { if (updateGates) await releaseChange([], updateGates); }
+    },
   };
 }
 export type ActiveGraph = Awaited<ReturnType<typeof activateGraph>>;

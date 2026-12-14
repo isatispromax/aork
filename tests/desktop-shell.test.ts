@@ -906,9 +906,7 @@ test('a navigation that is not the switcher page is not a command', () => {
   expect(parseSwitcherCommand(`file://${page}?action=switch`, page)).toBeUndefined();
 });
 
-test('the shell makes no certificate exception of its own', async () => {
-  // A remote Host's certificate goes through the system trust chain: the shell makes no
-  // exception for one Host and never ignores certificate errors globally.
+test('only the isolated SSH deployment partition may pin certificates', async () => {
   const directory = join(dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'desktop', 'src');
   for (const file of await readdir(directory)) {
     if (!file.endsWith('.ts')) continue;
@@ -916,7 +914,8 @@ test('the shell makes no certificate exception of its own', async () => {
     expect(source, file).not.toMatch(/rejectUnauthorized\s*:\s*false/);
     expect(source, file).not.toMatch(/certificate-error/);
     expect(source, file).not.toMatch(/NODE_TLS_REJECT_UNAUTHORIZED/);
-    expect(source, file).not.toMatch(/setCertificateVerifyProc/);
+    expect(source, file).not.toMatch(/defaultSession\.setCertificateVerifyProc/);
+    if (file !== 'deployment-tls.ts') expect(source, file).not.toMatch(/setCertificateVerifyProc/);
     expect(source, file).not.toMatch(/ignore-certificate-errors/);
   }
 });

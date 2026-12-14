@@ -9,6 +9,8 @@ export const WINDOW_STATE_PERSIST_DEBOUNCE_MS = 250;
 export interface WorkbenchWindowOptions {
   /** The Host's own address; the window shows the workbench that Host serves. */
   url: string;
+  /** A separate cookie jar and pinned trust policy for an SSH-deployed Host. */
+  session?: Electron.Session;
   icon: string;
   /** Where the window sits and how large it is. */
   bounds: WindowBounds;
@@ -29,6 +31,7 @@ export interface WorkbenchWindowOptions {
   onShown: () => void;
   /** The window's size, place or zoom changed. */
   onStateChanged: (state: WindowState) => void;
+  onLoadFailure?: (error: unknown) => void;
 }
 
 /** The window points at the Host's web UI. The shell offers no business interface of its own:
@@ -50,6 +53,7 @@ export function createWorkbenchWindow(options: WorkbenchWindowOptions): BrowserW
     ...(chrome.titleBarOverlay ? { titleBarOverlay: chrome.titleBarOverlay } : {}),
     backgroundColor: options.background,
     webPreferences: {
+      ...(options.session && { session: options.session }),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -108,6 +112,10 @@ export function createWorkbenchWindow(options: WorkbenchWindowOptions): BrowserW
   window.webContents.on('zoom-changed', schedule);
   // The application may leave before the debounce is over: the window's last place is kept.
   app.on('before-quit', persist);
+  window.once('closed', () => {
+    if (pending) clearTimeout(pending);
+    app.off('before-quit', persist);
+  });
 
   // Closing the window leaves the application in the tray: the Host keeps running and the Runs
   // that are going are not interrupted. The application itself leaves through its own exit.
@@ -130,6 +138,11 @@ export function createWorkbenchWindow(options: WorkbenchWindowOptions): BrowserW
   });
   window.on('show', () => options.onShown());
 
-  void window.loadURL(options.url);
+  void window.loadURL(options.url).catch((error: unknown) => {
+    // Switching partitions can destroy a window before its initial navigation finishes.
+    if (window.isDestroyed() || options.isQuitting()) return;
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ERR_ABORTED') return;
+    options.onLoadFailure?.(error);
+  });
   return window;
 }

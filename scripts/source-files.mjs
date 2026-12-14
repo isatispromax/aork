@@ -4,7 +4,8 @@ import { join } from 'node:path';
 export const HOST_SOURCE_DIRS = ['apps/server', 'apps/web', 'packages', 'plugins', 'profiles'];
 export const HOST_SOURCE_FILES = [
   '.node-version', '.npmrc', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
-  'tsconfig.json', 'scripts/build.mjs', 'scripts/source-files.mjs',
+  'tsconfig.json', 'scripts/build.mjs', 'scripts/source-files.mjs', 'scripts/ssh-bundle.mjs',
+  'deploy/ssh/bootstrap.sh', 'deploy/ssh/install.sh', 'deploy/ssh/grant.mjs', 'deploy/ssh/update.py', 'deploy/ssh/legacy_stop.py',
 ];
 
 /** Use the same input paths for build validation and development change detection. */

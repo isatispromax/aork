@@ -1,10 +1,12 @@
 import { expect, test } from '@playwright/test';
 import type { ElectronApplication, Page } from '@playwright/test';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHostStore } from '../../src/hosts.js';
 import { readShellLog } from '../../src/log.js';
 import { distributionDir, startShell, quitShell } from './shell.js';
 
@@ -67,6 +69,50 @@ function shellLog(dataDir: string) {
   return join(dataDir, 'logs', 'desktop-shell.log');
 }
 
+test('only an existing SSH workbench at its original address offers update checks', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'aork-desktop-'));
+  const shell = await startShell(dataDir);
+  try {
+    const page = await shell.firstWindow();
+    await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\/$/);
+    const certificate = execFileSync('openssl', ['req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes',
+      '-days', '1', '-subj', '/CN=test', '-addext', 'subjectAltName=IP:192.168.10.8', '-keyout', join(dataDir, 'key.pem')],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    createHostStore(join(dataDir, 'shell', 'hosts.json')).write({ hosts: [{
+      label: 'Test Host', origin: 'https://192.168.10.8:6688', kind: 'remote', certificate,
+      systemSsh: { host: 'dev_box', user: '', sshPort: 0 },
+    }] });
+    const switcher = await openSwitcher(shell);
+    const check = switcher.getByRole('button', { name: '检查更新' });
+    await switcher.getByRole('button', { name: '通过 SSH 部署' }).click();
+    await expect(check).toBeHidden();
+    await switcher.getByRole('button', { name: 'SSH 配置' }).click();
+    await expect(switcher.locator('#server')).toHaveValue('dev_box');
+    await expect(check).toBeVisible();
+    // Exercise the real check action without making a network connection.
+    await switcher.locator('#server').fill('bad;host');
+    await check.click();
+    await expect(switcher.getByRole('status')).toContainText('SSH 服务器');
+    await switcher.evaluate(() => {
+      const api = window as typeof window & { showVersions(remote: string, local: string): void };
+      api.showVersions('0.1.0+111111111111', '0.1.0+222222222222');
+    });
+    await expect(switcher.getByText('0.1.0+111111111111')).toBeVisible();
+    await expect(switcher.getByText('0.1.0+222222222222')).toBeVisible();
+    await switcher.locator('#port').fill('6689');
+    await expect(switcher.locator('#versions')).toBeHidden();
+    await expect(check).toBeHidden();
+    await switcher.locator('#port').fill('6688');
+    await expect(check).toBeVisible();
+    await switcher.locator('#ip').fill('192.168.10.9');
+    await expect(check).toBeHidden();
+  } finally {
+    await quitShell(shell);
+    await shell.close().catch(() => {});
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('the shell connects to a remote Host and shows that Host workbench', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'aork-desktop-'));
   const remote = await startRemoteHost();
@@ -80,6 +126,43 @@ test('the shell connects to a remote Host and shows that Host workbench', async 
     await expect(switcher.locator('#hosts li')).toHaveCount(1);
     await expect.poll(() => switcher.locator('h1 img').evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
 
+    const manifest = JSON.parse(readFileSync(join(__dirname, '../../package.json'), 'utf8'));
+    await expect(switcher.locator('#version')).toHaveText('桌面端 v' + manifest.version);
+    await switcher.getByRole('button', { name: '通过 SSH 部署' }).click();
+    await expect(switcher.locator('#auth')).toHaveValue('system');
+    await expect(switcher.locator('#secret')).toBeHidden();
+    await expect(switcher.locator('#identity')).toBeHidden();
+    await switcher.locator('#server').fill('dev_box');
+    // Read the same payload as the main process without connecting to a real SSH server.
+    const deployment = () => switcher.evaluate(() => {
+      const form = document.querySelector<HTMLFormElement>('#ssh')!;
+      if (!form.checkValidity()) throw new Error('Deployment form is incomplete.');
+      const api = window as typeof window & { takeDeployment(): unknown; deploymentStatus(message: string, busy: boolean): void };
+      const config = api.takeDeployment();
+      api.deploymentStatus('', false);
+      return config;
+    });
+    const defaults = { system: true, host: 'dev_box', user: '', sshPort: 0, address: '', port: 6688 };
+    expect(await deployment()).toEqual(defaults);
+    await switcher.locator('#sshPort').fill('2222');
+    await switcher.locator('#user').fill('deploy');
+    expect(await deployment()).toEqual({ ...defaults, user: 'deploy', sshPort: 2222 });
+    await switcher.locator('#auth').selectOption('password');
+    await expect(switcher.locator('#sshPort')).toHaveValue('22');
+    await expect(switcher.locator('#port')).toHaveValue('6688');
+    await switcher.locator('#secret').fill('previous-secret');
+    await switcher.locator('#auth').selectOption('system');
+    expect(await deployment()).toEqual(defaults);
+    await switcher.locator('#auth').selectOption('password');
+    await expect(switcher.locator('#secret')).toHaveValue('');
+    await switcher.locator('#server').fill('bad;host');
+    await switcher.locator('#user').fill('deploy');
+    await switcher.locator('#secret').fill('unique-invalid-input-secret');
+    await switcher.getByRole('button', { name: '部署并连接' }).click();
+    await expect(switcher.getByRole('status')).toContainText('SSH 服务器');
+    await expect(switcher.locator('#secret')).toHaveValue('');
+    expect(switcher.url()).not.toContain('unique-invalid-input-secret');
+    await switcher.getByRole('button', { name: '连接已有工作台' }).click();
     // The user fills in the remote Host address and pastes its launch link.
     await switcher.fill('input[name="address"]', remote.url);
     await switcher.fill('input[name="link"]', remote.accessUrl);

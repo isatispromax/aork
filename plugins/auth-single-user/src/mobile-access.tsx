@@ -9,6 +9,7 @@ interface Devices {
   addresses: string[];
   lan: string | null;
   https: string | null;
+  pinned?: boolean;
   invitation: { id: string; expiresAt: number; approved: boolean } | null;
   pending: { id: string; name: string; code: string; expiresAt: number } | null;
   devices: { id: string; name: string; issuedAt: number; expiresAt: number }[];
@@ -83,10 +84,10 @@ function Connection({ data, busy, send }: { data: Devices; busy: boolean; send: 
     <div className={styles.row}>
       <h3>连接方式</h3>
       {data.https && <select aria-label="连接方式" value={useHttps ? 'https' : 'lan'} disabled={busy} onChange={event => setChoice(event.target.value)}>
-        <option value="lan">局域网</option><option value="https">可信 HTTPS</option>
+        <option value="lan">局域网</option><option value="https">{data.pinned ? '工作台 HTTPS' : '可信 HTTPS'}</option>
       </select>}
     </div>
-    {useHttps ? <p>手机浏览器或安卓应用需能访问 {data.https} 并信任其证书。</p> :
+    {useHttps ? data.pinned ? <p>用安卓应用扫码，手机需要能访问 {data.https}。二维码包含这个工作台的证书指纹。</p> : <p>手机浏览器或安卓应用需能访问 {data.https} 并信任其证书。</p> :
       <p>手机与电脑连接同一网络，用 Aork 安卓应用扫码。手机浏览器需使用可信 HTTPS 地址。</p>}
     {!useHttps && !data.lan && (network ? <div className={styles.row}>
       <select aria-label="局域网地址" disabled={busy} value={network} onChange={event => setAddress(event.target.value)}>
@@ -97,7 +98,7 @@ function Connection({ data, busy, send }: { data: Devices; busy: boolean; send: 
     {existing && <p>已有待扫描的邀请。重新生成会使之前的链接和二维码失效。</p>}
     <div className={styles.row}>
       {existing ? <button disabled={busy} onClick={() => send({action:'cancel', id:existing.id})}>取消邀请</button> :
-        origin && <span>{useHttps ? '手机浏览器或应用' : '仅安卓应用'}</span>}
+        origin && <span>{useHttps && !data.pinned ? '手机浏览器或应用' : '仅安卓应用'}</span>}
       {origin && <button disabled={busy} className={styles.primary} onClick={() => send({action:'invite',origin})}>
         {existing ? '重新生成配对码' : '生成配对码'}
       </button>}

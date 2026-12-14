@@ -5,7 +5,11 @@
  * them the usual way. A sign out follows the Host's own revocation semantics — the Host revokes
  * first, and then the shell drops its own copy. */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { fetchHost, hostSessionCookieNames } from './host-source.js';
+import type { HostAddress } from './host-source.js';
+
+export { hostSessionCookieNames };
 
 /** The cookie jar: the part of it the shell needs to read and write session cookies. */
 export interface CookieJar {
@@ -19,16 +23,6 @@ export interface CookieJar {
 export interface HostSession {
   name: string;
   value: string;
-}
-
-/** The names of a Host's session cookies: the name carries a digest of the Host's own address.
- *
- * A development Host that runs in plaintext and a Host that goes through the system's chain of
- * trust issue one name each; both count. A cookie itself does not carry the port, so two Hosts
- * on the same machine share one cookie jar — the digest in the name is what tells them apart. */
-export function hostSessionCookieNames(origin: string): string[] {
-  const digest = createHash('sha256').update(origin).digest('base64url');
-  return [`aork_dev_session-${digest}`, `__Host-aork_session-${digest}`];
 }
 
 /** A Host's session as the shell holds it. Not in the jar means no session. */
@@ -46,13 +40,12 @@ export async function findHostSession(jar: CookieJar, origin: string): Promise<H
  * not know the session any more, the access is refused already and the shell only has to drop its
  * own copy. A failure on the network is not a successful revocation: the session on the server is
  * still there, so the shell keeps the cookie and lets the user try again. */
-export async function revokeHostSession(options: {
-  origin: string;
+export async function revokeHostSession(options: HostAddress & {
   session: HostSession;
   jar: CookieJar;
 }): Promise<void> {
   const cookie = `${options.session.name}=${options.session.value}`;
-  const bootstrap = await fetch(new URL('/api/bootstrap', options.origin).toString(), {
+  const bootstrap = await fetchHost(options, '/api/bootstrap', {
     headers: { Cookie: cookie },
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
@@ -62,7 +55,7 @@ export async function revokeHostSession(options: {
   const csrfToken = typeof body.access?.csrfToken === 'string' ? body.access.csrfToken : undefined;
   const graph = typeof body.pluginGraphHash === 'string' ? body.pluginGraphHash : undefined;
   if (state === 'authenticated' && csrfToken && graph) {
-    const response = await fetch(new URL('/api/commands/auth.logout', options.origin).toString(), {
+    const response = await fetchHost(options, '/api/commands/auth.logout', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
