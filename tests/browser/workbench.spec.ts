@@ -3,7 +3,7 @@ import { completedTurn } from '../fixtures/session-ui.js';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionHost, sessionEnvironment } from '../fixtures/session-host.js';
-import { startStructured, waitInput } from '../fixtures/structured-host.js';
+import { answer, startStructured, waitInput } from '../fixtures/structured-host.js';
 import { openPanel } from '../fixtures/right-region.js';
 test('pending jump renders the public form and persisted themes keep the Session draft', async ({ page }) => {
     const f = await sessionHost();
@@ -42,6 +42,42 @@ test('pending jump renders the public form and persisted themes keep the Session
         await page.goto('about:blank').catch(() => { });
         await f.close();
     }
+});
+test('session rows distinguish pending permissions, questions and unread replies until handled', async ({ page }) => {
+    const { openWorkbench } = await import('../fixtures/workbench-host.js');
+    const f = await sessionHost();
+    try {
+        await openWorkbench(f, 'permission');
+        await openWorkbench(f, 'form');
+        await openWorkbench(f, 'ordinary');
+        await page.goto(f.host.accessUrl);
+        const permission = page.getByRole('treeitem', { name: 'permission', exact: true });
+        const question = page.getByRole('treeitem', { name: 'form', exact: true });
+        const reply = page.getByRole('treeitem', { name: 'ordinary', exact: true });
+        await expect(permission.getByText('待授权', { exact: true })).toBeVisible();
+        await expect(question.getByText('待回答', { exact: true })).toBeVisible();
+        await expect(reply.getByText('未读', { exact: true })).toBeVisible();
+
+        await permission.click();
+        await expect(permission).toHaveAccessibleDescription('等待授权');
+        await page.getByRole('button', { name: 'Allow once', exact: true }).click();
+        await expect(permission).not.toContainText('待授权');
+
+        await question.click();
+        await expect(question).toHaveAccessibleDescription('等待回答');
+        const form = page.getByRole('form', { name: '结构化输入表单', exact: true });
+        await form.getByLabel('Topic', { exact: true }).fill(answer.topic);
+        await form.getByRole('button', { name: '发送回答', exact: true }).click();
+        await expect(question).not.toContainText('待回答');
+
+        // A completed reply ending in a question mark has no live response channel.
+        await expect(reply).toHaveAccessibleDescription('有未读回复');
+        await reply.click();
+        await expect(page.getByText('Completed ordinary question: ordinary?', { exact: true })).toBeInViewport();
+        await expect(reply).toHaveAccessibleDescription('');
+        await expect(reply).not.toContainText('未读');
+    }
+    finally { await page.goto('about:blank').catch(() => { }); await f.close(); }
 });
 test('a reply notification opens the full conversation and only visible replies advance read state across tabs', async ({ browser }) => {
     const { openWorkbench } = await import('../fixtures/workbench-host.js');

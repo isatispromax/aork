@@ -9,15 +9,16 @@ import { ActivityIndicator } from '@aork/ui';
 import { HandoffModalHost } from './handoff.js';
 import { RowMenu } from './row-menu.js';
 import type { MenuAnchor, MenuItem } from './row-menu.js';
-import { useBrowserData } from './browser-data.js';
+import { useBrowserData, type BrowserData } from './browser-data.js';
 import { sessionTitle } from './data.js';
 import { EllipsisIcon, ForkIcon, PinIcon } from './icons.js';
+import { KeyIcon, QuestionIcon } from './kit/icons.js';
 import { selectSession, useSessionManagement } from './session-management.js';
 import styles from './session-rows.module.css';
 
 /** The Session rows of the Workspace browser (`aork.workspace.navigation@1`), in the shape of
  * deepseek-harness's ui-workspace: the browser owns the tree and draws the Workspace rows; this view
- * draws what sits under one of them — status dot, title, time or pending label, pin marker and a
+ * draws what sits under one of them — status icon, title, time or status label, pin marker and a
  * ··· menu — or the single flat list, or the search results. One instance per group, so a group's
  * watermark, drag and dialogs die with it when the group folds. */
 
@@ -27,14 +28,21 @@ const WATERMARK_BASE = 5;
 const SEARCH_LIMIT = 20;
 
 type ProjectionEntry = SessionsProjection['sessions'][number];
-type RowStatus = 'pending' | 'running' | 'unread' | 'failed';
-const statusLabel: Record<RowStatus, string> = { pending: '有待处理交互', running: '运行中', unread: '有未读回复', failed: '最近一轮执行失败' };
+type RowStatus = 'permission' | 'form' | 'running' | 'unread' | 'failed';
+const statusLabels: Record<RowStatus, { description: string; badge?: string }> = {
+  permission: { description: '等待授权', badge: '待授权' },
+  form: { description: '等待回答', badge: '待回答' },
+  running: { description: '运行中' },
+  unread: { description: '有未读回复', badge: '未读' },
+  failed: { description: '最近一轮执行失败' },
+};
 
-function rowStatus(entry: ProjectionEntry, pending: { items: ReadonlyArray<{ sessionId: string }> } | undefined, unread: { items: ReadonlyArray<{ sessionId: string }> } | undefined): RowStatus | undefined {
+function rowStatus(entry: ProjectionEntry, { pending, unread }: BrowserData): RowStatus | undefined {
   const sessionId = entry.session.id;
-  if (pending?.items.some(item => item.sessionId === sessionId)) return 'pending';
+  const request = pending.get(sessionId);
+  if (request) return request.kind;
   if (isSessionWorking(entry)) return 'running';
-  if (unread?.items.some(item => item.sessionId === sessionId)) return 'unread';
+  if (unread.has(sessionId)) return 'unread';
   if (entry.currentTurn?.state === 'failed') return 'failed';
   return undefined;
 }
@@ -105,7 +113,7 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
     }).sort(compare);
   }, [data.projection, data.workspaces, registered, scope, ctx.orderBy]);
   // Rows that need attention, the shown Session and a revealed one are never below the watermark.
-  const forced = rows.reduce((last, entry, index) => rowStatus(entry, data.pending, data.unread) || entry.session.id === chosen.sessionId || entry.session.id === ctx.revealSessionId ? Math.max(last, index) : last, -1);
+  const forced = rows.reduce((last, entry, index) => rowStatus(entry, data) || entry.session.id === chosen.sessionId || entry.session.id === ctx.revealSessionId ? Math.max(last, index) : last, -1);
   const limit = search ? SEARCH_LIMIT : Math.max(watermark, forced + 1);
   const visible = rows.slice(0, limit);
   useEffect(() => {
@@ -119,8 +127,8 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
   function select(entry: ProjectionEntry) {
     // Reveal the first unread answer, including replies outside the compact timeline.
     // The tracker still requires the answer itself to be visible before acknowledging it.
-    const reply = data.unread?.items.find(item => item.sessionId === entry.session.id);
-    if (reply && rowStatus(entry, data.pending, data.unread) === 'unread') {
+    const reply = data.unread.get(entry.session.id);
+    if (reply && rowStatus(entry, data) === 'unread') {
       openWorkbenchItem(reply, 'reply', reply.activityId);
     } else {
       selectSession(entry.session);
@@ -211,8 +219,10 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
     {(error || ((search || scope.kind === 'flat') && data.error)) && <p role="alert" className={styles.error}>{error || data.error}</p>}
     <ol ref={list} className={styles.rows} role="group" aria-label={label}>
       {visible.map(entry => {
-        const status = rowStatus(entry, data.pending, data.unread);
-        const description = status && statusLabel[status];
+        const status = rowStatus(entry, data);
+        const { description, badge: badgeText } = status ? statusLabels[status] : {};
+        const mark = <span className={styles.slot} title={description}>{status && <StatusMark status={status} />}</span>;
+        const badge = status && badgeText && <span className={`${styles.badge} ${styles[status]}`} aria-hidden="true">{badgeText}</span>;
         const selected = entry.session.id === chosen.sessionId;
         const menuOpen = menu !== undefined && menuFor.current?.session.id === entry.session.id;
         return search
@@ -220,8 +230,9 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
               className={`${styles.searchRow}${selected ? ` ${styles.selected}` : ''}`} onClick={() => select(entry)}
               onKeyDown={event => openOnEnter(event, () => select(entry))}>
             <span className={styles.searchHeading}>
-              <span className={styles.slot}>{status && <StatusMark status={status} />}</span>
+              {mark}
               <span className={styles.searchTitle}>{sessionTitle(entry.session)}</span>
+              {badge}
             </span>
             <span className={styles.searchMeta}><span className={styles.searchWorkspace}>{workspaceName(entry.session.workspaceId)}</span></span>
           </li>
@@ -230,10 +241,11 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
               onClick={() => select(entry)} onKeyDown={event => openOnEnter(event, () => select(entry))}
               onContextMenu={event => { event.preventDefault(); openMenu(event, entry); }}
               onPointerDown={event => rowPointerDown(event, entry)} onPointerMove={rowPointerMove} onPointerUp={rowPointerEnd} onPointerCancel={rowPointerEnd}>
-            <span className={styles.slot}>{status && <StatusMark status={status} />}</span>
+            {mark}
             <span className={styles.title} title={sessionTitle(entry.session)}>{sessionTitle(entry.session)}</span>
+            {badge}
             <span className={styles.resting}>
-              <span className={styles.time} aria-hidden={status === 'pending' ? true : undefined}>{status === 'pending' ? '待处理' : relativeTime(entry.session.updatedAt, entry.session.createdAt, now)}</span>
+              {!badgeText && <span className={styles.time}>{relativeTime(entry.session.updatedAt, entry.session.createdAt, now)}</span>}
               {entry.session.forkedFrom && <span className={styles.pin} role="img" aria-label="分叉会话"><ForkIcon /></span>}
               {entry.session.pinned && <span className={styles.pin} role="img" aria-label="已置顶"><PinIcon /></span>}
             </span>
@@ -272,5 +284,8 @@ function openOnEnter(event: ReactKeyboardEvent<HTMLElement>, open: () => void): 
 const stop = (event: ReactMouseEvent<HTMLElement>) => event.stopPropagation();
 
 function StatusMark({ status }: { status: RowStatus }) {
-  return status === 'running' ? <ActivityIndicator size={12} /> : <span aria-hidden="true" className={`${styles.dot} ${styles[status]}`} />;
+  if (status === 'running') return <ActivityIndicator size={12} />;
+  if (status === 'permission') return <KeyIcon className={styles.permission} />;
+  if (status === 'form') return <QuestionIcon className={styles.form} />;
+  return <span aria-hidden="true" className={`${styles.dot} ${styles[status]}`} />;
 }

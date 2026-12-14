@@ -59,12 +59,30 @@
   border-radius: 50%;
   background: color-mix(in srgb, var(--aork-text) 22%, transparent);
 }
-.dot.pending { background: #d97706; box-shadow: 0 0 0 3px color-mix(in srgb, #d97706 22%, transparent); }
-.dot.unread { background: currentColor; }
-.dot.failed { background: #dc2626; }
+.dot.unread { background: var(--aork-primary-fill, var(--aork-accent)); }
+.dot.failed { background: var(--aork-error, #dc2626); }
+
+.permission { color: var(--aork-warning-text, var(--aork-text)); }
+.form { color: var(--aork-stack-text, var(--aork-text)); }
+.unread { color: var(--aork-info-text, var(--aork-text)); }
+
+/* Keep the label visible alongside the menu on hover and on touch screens. */
+.badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.badge.permission { background: var(--aork-warning-soft); }
+.badge.form { background: var(--aork-stack-soft); }
+.badge.unread { background: var(--aork-info-soft); }
+.badge + .resting:not(:empty), .badge ~ .actions { margin-inline-start: 6px; }
 
 @media (prefers-reduced-motion: no-preference) {
-  .dot.pending { animation: pending-attention 650ms ease-out; }
+  .slot :is(.permission, .form) { animation: pending-attention 650ms ease-out; }
 }
 
 @keyframes pending-attention {
@@ -84,8 +102,7 @@
   line-height: 20px;
 }
 
-/* What the trailing edge shows at rest: the compact time — or the pending label in its place — and
-   the pin marker. Hover, an open menu or keyboard focus swaps it for the row's action. */
+/* Hover, an open menu or keyboard focus swaps the time and pin markers for the row's action. */
 .resting {
   flex: none;
   display: inline-flex;
@@ -138,7 +155,7 @@
   .row:hover .resting, .row.menuOpen .resting, :global(html[data-input-modality='keyboard']) .row:focus-within .resting { display: none; }
 }
 
-/* Without a hover the action and the pending label stay; only timestamps give up their place. */
+/* Without a hover the action and the status label stay; only timestamps give up their place. */
 @media (any-pointer: coarse), (hover: none) {
   .row, .searchRow { min-height: 44px; padding-inline-end: 2px; }
   .row .actions { display: inline-flex; }
@@ -178,10 +195,11 @@
 }
 
 .searchHeading { display: flex; align-items: center; min-width: 0; }
+.searchHeading .badge { margin-inline-start: auto; }
 .searchTitle {
   flex: 0 1 auto;
   min-width: 0;
-  margin-left: 6px;
+  margin-inline: 6px 8px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
