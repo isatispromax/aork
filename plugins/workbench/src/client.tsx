@@ -821,28 +821,15 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
         { key: 'appearance', label: '外观', icon: 'appearance' },
         ...extensions.map(extension => ({ key: extension.id, label: extension.label ?? extension.id, icon: extension.icon ?? 'settings', extensionId: extension.id })),
     ];
-    const ordered = orderSettingsEntries(entries, nav, recent);
+    const navigation = orderSettingsEntries(entries, nav, recent);
     // The icon-only rail hides search. Keep the query for when the field is visible again.
     const needle = !compact && width < 900 ? '' : query.trim().toLowerCase();
     const searching = needle !== '';
-    const hasCcSwitch = extensions.some(extension => extension.id === 'cc-switch:cc-switch');
-    const [ccSwitchAvailable, setCcSwitchAvailable] = useState<boolean>();
-    useEffect(() => {
-        if (!hasCcSwitch) return;
-        let active = true;
-        void runtime.query<{ state: string }>('cc-switch.status', { cache: 'reload' }).then(
-            status => { if (active) setCcSwitchAvailable(status.state !== 'unconfigured'); },
-            () => { if (active) setCcSwitchAvailable(false); },
-        );
-        return () => { active = false; };
-    }, [hasCcSwitch, runtime]);
-    const showLegacyProxy = !hasCcSwitch || ccSwitchAvailable === false;
-    const navigation = ordered.filter(entry => showLegacyProxy || entry.key !== 'agent-proxy:agent-proxy');
     const visible = searching ? navigation.filter(entry => entry.label.toLowerCase().includes(needle)) : navigation;
     const agentSection = runtime.listExtensions(AGENT_SETTINGS_SECTIONS).find(extension => extension.id === active);
     const agentSectionParent = agentSection?.id === 'agent-applications:applications' ? 'agent-proxy:agent-proxy' : 'agent-profiles:agents';
-    const current = ordered.find(entry => entry.key === active)
-        ?? (agentSection && ordered.find(entry => entry.key === agentSectionParent))
+    const current = navigation.find(entry => entry.key === active)
+        ?? (agentSection && navigation.find(entry => entry.key === agentSectionParent))
         ?? visible[0] ?? navigation[0]!;
     const groups: { title: string; items: SettingsEntry[] }[] = [
         { title: '基础', items: visible.filter(entry => !entry.extensionId) },
@@ -883,10 +870,7 @@ function SettingsLayer({ runtime, context, close, initial }: { runtime: UiRuntim
      * their own group: 基础 stays ahead of 扩展 in every order. */
     function commitMove(key: string, order: string[] | undefined) {
         if (!order) return;
-        const movedKeys = new Set(order);
-        let position = 0;
-        const fullOrder = ordered.map(entry => movedKeys.has(entry.key) ? order[position++]! : entry.key);
-        layout?.save({ settingsNav: { sort: 'custom', order: fullOrder } });
+        layout?.save({ settingsNav: { sort: 'custom', order } });
         // A drag has nothing to see for a screen reader: it is told where the entry landed.
         const shown = orderSettingsEntries(navigation, { sort: 'custom', order }, []);
         const moved = shown.find(entry => entry.key === key);

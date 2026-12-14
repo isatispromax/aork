@@ -126,6 +126,12 @@ test('only detected Agent options from the system and CC Switch appear in the co
         await ccSwitch.getByRole('link', { name: '管理 CC Switch', exact: true }).click();
         await expect(settings.getByText('执行主机尚未准备 CC Switch。')).toBeVisible();
         await expect(agentNavigation).toHaveCount(0);
+        const native = settings.getByRole('region', { name: 'CC Switch', exact: true });
+        await expect(native.getByRole('button', { name: '重试', exact: true })).toBeVisible();
+        await native.getByRole('link', { name: 'Aork 连接与代理' }).click();
+        await expect(settingsNavigation.getByRole('button', { name: 'Aork 连接与代理' })).toHaveAttribute('aria-current', 'page');
+        await expect(settings.getByRole('navigation', { name: 'Agent 配置导航' })).toBeVisible();
+        expect(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('workspace')).toBe(workspace.id);
         await openSettings(page, 'Agent 选项');
         await expect(addSystem).toBeEnabled();
         await expect(removeCcSwitch).toBeEnabled();
