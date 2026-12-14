@@ -19,8 +19,8 @@ import okhttp3.CookieJar;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 
-/** For a LAN invitation only. A QR code obtained from the computer binds the
- * entire certificate and its exact IPv4 origin. Public HTTPS uses system trust. */
+/** A pairing invitation or verified SSH channel binds the entire certificate
+ * and its exact IPv4 origin. Public HTTPS uses system trust. */
 final class LanTls implements X509TrustManager {
     private final byte[] fingerprint;
     private final HttpUrl target;

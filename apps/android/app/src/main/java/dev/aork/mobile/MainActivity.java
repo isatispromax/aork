@@ -31,9 +31,10 @@ import android.widget.Toast;
 import java.util.ArrayList;
 
 public final class MainActivity extends Activity {
-    private static final int SCAN = 10, NOTIFY = 11;
+    private static final int SCAN = 10, NOTIFY = 11, SSH_KEY = 12;
     final HostTabs<WorkbenchTab> tabs = new HostTabs<>();
     private ShellUi ui;
+    private SshDeployDialog deployDialog;
     private LinearLayout shell;
     private FrameLayout pages;
     private ScrollView panel;
@@ -208,6 +209,19 @@ public final class MainActivity extends Activity {
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
             startActivityForResult(new Intent(this, ScanActivity.class), SCAN);
         else requestPermissions(new String[]{Manifest.permission.CAMERA}, SCAN);
+    }
+
+    void deploy(Host existing) {
+        if (deployDialog != null) return;
+        deployDialog = new SshDeployDialog(this, ui, existing);
+        deployDialog.show(() -> deployDialog = null);
+    }
+
+    void chooseSshKey() {
+        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*").putExtra(Intent.EXTRA_LOCAL_ONLY, true);
+        try { startActivityForResult(pick, SSH_KEY); }
+        catch (ActivityNotFoundException | SecurityException ex) { toast("没有可用的文件选择器"); }
     }
 
     void paste() {
@@ -408,6 +422,8 @@ public final class MainActivity extends Activity {
         super.onActivityResult(code, result, data);
         if (code == SCAN && result == RESULT_OK && data != null) {
             if (!accept(data.getStringExtra("link"))) toast("无效的配对链接。");
+        } else if (code == SSH_KEY && result == RESULT_OK && data != null && deployDialog != null) {
+            deployDialog.selectedKey(data.getData());
         } else if (code == requestId && pickerTarget != null) {
             WebFiles sender = pickerTarget;
             pickerTarget = null;
@@ -449,6 +465,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (deployDialog != null) deployDialog.dismiss();
         for (WorkbenchTab tab : tabs.all()) dispose(tab);
         super.onDestroy();
     }

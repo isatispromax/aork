@@ -244,7 +244,7 @@ final class WorkbenchTab {
     private void unavailable(WebView view, String reason, String retry) {
         if (page != view) return;
         connectionError(view, "暂时无法连接", "请检查 " + host.title()
-                + " 是否在线、手机网络是否可达。如果电脑的证书已变更，请重新扫码配对。\n" + reason, retry);
+                + " 是否在线、手机能否访问对应端口。若证书变更，请重新配对或通过 SSH 核验后连接。\n" + reason, retry);
     }
 
     private void connectionError(WebView view, String title, String description, String retry) {
@@ -259,9 +259,12 @@ final class WorkbenchTab {
 
     private void pairAgain() {
         LinearLayout message = connectionMessage("需要重新配对",
-                host.title() + " 的登录已失效。请在电脑上生成新的配对码，工作台记录会保留。");
+                host.title() + " 的登录已失效。请在电脑上生成新的配对码，工作台记录会保留。"
+                        + (host.pin == null ? "" : "如果通过 SSH 部署，可用原 SSH 账户重新授权。"));
         message.addView(ui.action("扫描二维码", true, v -> owner.scan()), -1, -2);
         message.addView(ui.action("粘贴配对链接", false, v -> owner.paste()), ui.spaced(10));
+        if (host.pin != null)
+            message.addView(ui.action("通过 SSH 部署或重新授权", false, v -> owner.deploy(host)), ui.spaced(10));
         message.addView(ui.action("返回工作台列表", false, v -> owner.home()), ui.spaced(10));
     }
 

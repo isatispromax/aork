@@ -1,8 +1,25 @@
 apply plugin: 'com.android.application'
 
+// Both shells ship the same Linux payload. The Host build checks its input and
+// output hashes before skipping, so a phone never deploys a stale checkout.
+def repo = rootProject.file('../..')
+def prepareSshPayload = tasks.register('prepareSshPayload', Exec) {
+    workingDir repo
+    commandLine 'sh', 'scripts/with-node.sh', 'scripts/build.mjs', '--if-needed'
+    doLast {
+        ['aork-ssh.tar.gz', 'bootstrap.sh'].each { name ->
+            if (!new File(repo, "dist/deploy/${name}").isFile()) throw new GradleException("Missing SSH asset: ${name}")
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn prepareSshPayload }
+
 android {
     namespace 'dev.aork.mobile'
     compileSdk 35
+    sourceSets.main.assets.srcDir new File(repo, 'dist/deploy')
+    // Both JSch and Bouncy Castle ship JVM-only multi-release manifests.
+    packaging.resources.excludes += ['META-INF/versions/*/OSGI-INF/MANIFEST.MF']
     defaultConfig {
         applicationId 'dev.aork.mobile'
         minSdk 29
@@ -18,6 +35,13 @@ android {
 
 dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    if (project.hasProperty('jschJar')) {
+        implementation files(project.property('jschJar'))
+    } else {
+        implementation 'com.github.mwiede:jsch:0.2.16'
+    }
+    // JSch uses this provider for Ed25519 on Android's Java 8 bytecode path.
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.79'
     // Android Studio bundles ZXing. Offline builders can pass the same jar explicitly.
     if (project.hasProperty('zxingJar')) {
         implementation files(project.property('zxingJar'))

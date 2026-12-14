@@ -20,6 +20,12 @@ public class MobileShellTest {
     private static final String LOCAL = "https://192.168.10.8:6689";
     private static final String REMOTE = "https://example.test";
 
+    @Test public void showsTheInstalledAppVersionAndFullBuildNumberWithoutAHost() {
+        assertEquals("Aork 安卓版 0.1.0（构建 1）", ShellUi.versionLabel("0.1.0", 1));
+        assertEquals("Aork 安卓版 1.2.3-beta（构建 4294967297）", ShellUi.versionLabel("1.2.3-beta", 4294967297L));
+        assertEquals("Aork 安卓版 · 构建 25", ShellUi.versionLabel(null, 25));
+    }
+
     @Test public void onlyExplicitLossOfAccessDuringReconnectRequiresANewInvitation() {
         assertEquals(Host.AccessCheck.PAIR_AGAIN, Host.AccessCheck.from("unauthenticated", false));
         assertEquals(Host.AccessCheck.WAIT, Host.AccessCheck.from("unauthenticated", true));

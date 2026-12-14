@@ -97,28 +97,31 @@ final class LanSession implements CookieJar {
 
     @Override public synchronized void saveFromResponse(HttpUrl url, List<Cookie> cookies) {
         if (forgotten || !sameOrigin(url) || !url.encodedPath().equals("/api/pairing")) return;
-        for (Cookie cookie : cookies) {
-            if (!host.acceptsPairingCookie(cookie)) continue;
-            session = cookie;
-            loaded = true;
-            try {
-                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-                cipher.init(Cipher.ENCRYPT_MODE, storageKey());
-                cipher.updateAAD(key.getBytes(StandardCharsets.UTF_8));
-                byte[] iv = cipher.getIV();
-                if (iv.length != 12) throw new GeneralSecurityException("Unexpected GCM IV length");
-                byte[] body = cipher.doFinal(cookie.toString().getBytes(StandardCharsets.UTF_8));
-                byte[] record = Arrays.copyOf(iv, iv.length + body.length);
-                System.arraycopy(body, 0, record, iv.length, body.length);
-                preferences.edit().putString(key, Base64.getEncoder().encodeToString(record)).apply();
-            } catch (GeneralSecurityException | IOException ignored) {
-                // Memory-only access is preferable to persisting a credential unencrypted.
-                preferences.edit().remove(key).apply();
-            }
-            // A user returning home immediately after approval can cancel the
-            // Activity's status probe before it has seen the new session.
-            recent.edit().putLong(key, System.currentTimeMillis()).apply();
+        for (Cookie cookie : cookies) savePairingCookie(cookie);
+    }
+
+    /** SSH returns the same device grant as HTTPS pairing, over its authenticated channel. */
+    synchronized void savePairingCookie(Cookie cookie) {
+        if (forgotten || !host.acceptsPairingCookie(cookie)) return;
+        session = cookie;
+        loaded = true;
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, storageKey());
+            cipher.updateAAD(key.getBytes(StandardCharsets.UTF_8));
+            byte[] iv = cipher.getIV();
+            if (iv.length != 12) throw new GeneralSecurityException("Unexpected GCM IV length");
+            byte[] body = cipher.doFinal(cookie.toString().getBytes(StandardCharsets.UTF_8));
+            byte[] record = Arrays.copyOf(iv, iv.length + body.length);
+            System.arraycopy(body, 0, record, iv.length, body.length);
+            preferences.edit().putString(key, Base64.getEncoder().encodeToString(record)).apply();
+        } catch (GeneralSecurityException | IOException ignored) {
+            // Memory-only access is preferable to persisting a credential unencrypted.
+            preferences.edit().remove(key).apply();
         }
+        // A user returning home immediately after approval can cancel the
+        // Activity's status probe before it has seen the new session.
+        recent.edit().putLong(key, System.currentTimeMillis()).apply();
     }
 
     private boolean sameOrigin(HttpUrl url) {

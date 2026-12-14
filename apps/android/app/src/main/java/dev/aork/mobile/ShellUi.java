@@ -1,5 +1,7 @@
 package dev.aork.mobile;
 
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -30,8 +32,28 @@ final class ShellUi {
     static final int MUTED = 0xff57657b;
     static final int TEAL = 0xff096975;
     private final MainActivity owner;
+    private final String appVersion;
 
-    ShellUi(MainActivity owner) { this.owner = owner; }
+    ShellUi(MainActivity owner) {
+        this.owner = owner;
+        appVersion = installedVersion(owner);
+    }
+
+    @SuppressWarnings("deprecation") // The integer flags overload also supports Android 10–12.
+    private static String installedVersion(MainActivity owner) {
+        try {
+            PackageInfo info = owner.getPackageManager().getPackageInfo(owner.getPackageName(), 0);
+            return versionLabel(info.versionName, info.getLongVersionCode());
+        } catch (PackageManager.NameNotFoundException ex) {
+            return "Aork 安卓版 · 版本未知";
+        }
+    }
+
+    static String versionLabel(String name, long build) {
+        if (name == null || name.trim().isEmpty()) return "Aork 安卓版 · 构建 " + build;
+        return "Aork 安卓版 " + name.trim() + "（构建 " + build + "）";
+    }
+
     int dp(int px) { return Math.round(owner.getResources().getDisplayMetrics().density * px); }
 
     LinearLayout layout(int axis) {
@@ -142,6 +164,10 @@ final class ShellUi {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(48), dp(48));
         params.leftMargin = dp(10);
         row.addView(paste, params);
+        ImageButton deploy = icon(R.drawable.nav_ssh, "通过 SSH 部署工作台", v -> owner.deploy(null));
+        deploy.setColorFilter(TEAL);
+        deploy.setBackground(surface(MINT, 16));
+        row.addView(deploy, new LinearLayout.LayoutParams(params));
     }
 
     ScrollView home() {
@@ -169,7 +195,7 @@ final class ShellUi {
             TextView lead = heading("连接工作台");
             lead.setPadding(0, dp(18), 0, dp(8));
             empty.addView(lead);
-            TextView caption = text("在电脑上打开「手机接入」\n扫码或粘贴链接，完成配对", 14, MUTED, false);
+            TextView caption = text("扫码或粘贴「手机接入」的配对链接\n也可以通过 SSH 部署工作台", 14, MUTED, false);
             caption.setGravity(Gravity.CENTER);
             empty.addView(caption);
             LinearLayout actions = row();
@@ -209,7 +235,7 @@ final class ShellUi {
         int number = owner.tabs.number(host);
         card.addView(glyph(number == 0 ? R.drawable.nav_hosts : R.drawable.nav_workbench,
                 number, true), dp(40), dp(40));
-        String type = host.pin == null ? "HTTPS" : "局域网";
+        String type = host.pin == null ? "HTTPS" : "HTTPS（固定证书）";
         String status;
         if (tab != null) {
             status = tab.failed ? "需处理" : tab.authenticated ? "已打开" : tab.pairing ? "配对中" : "连接中";
@@ -258,6 +284,8 @@ final class ShellUi {
         } else {
             popup.getMenu().add("重新连接").setOnMenuItemClickListener(i -> { owner.open(host); return true; });
         }
+        if (host.pin != null && (tab == null || tab.failed || tab.authenticated))
+            popup.getMenu().add("SSH 配置").setOnMenuItemClickListener(i -> { owner.deploy(host); return true; });
         if (Host.find(owner, host.key()) != null)
             popup.getMenu().add("从手机移除").setOnMenuItemClickListener(i -> { owner.forget(host); return true; });
         popup.show();
@@ -270,6 +298,14 @@ final class ShellUi {
         title.setMinHeight(dp(48));
         title.setGravity(Gravity.CENTER_VERTICAL);
         content.addView(title, -1, -2);
+        TextView version = text(appVersion, 13, MUTED, false);
+        version.setTextIsSelectable(true);
+        content.addView(version, -1, -2);
+        LinearLayout deploy = card();
+        deploy.addView(image(R.drawable.nav_ssh, TEAL), dp(40), dp(40));
+        deploy.addView(description("通过 SSH 部署工作台", "连接 Linux 服务器并为本机授权", MUTED), flex());
+        deploy.setOnClickListener(v -> owner.deploy(null));
+        content.addView(deploy, spaced(9));
         List<Host> hosts = new ArrayList<>();
         for (WorkbenchTab tab : owner.tabs.all()) hosts.add(tab.host);
         for (Host host : Host.recent(Host.history(owner))) {
