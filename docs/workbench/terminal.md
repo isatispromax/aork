@@ -46,7 +46,11 @@ Touchscreens have an extra row for control keys, including one-shot Ctrl, Esc, T
 
 ### How a terminal is started
 
-macOS only, with its own tools: the launcher is not written for another platform, where `terminal.shells` is empty and `terminal.create` answers `TERMINAL_PLATFORM_UNSUPPORTED`.
+The Host launches terminals on macOS and Linux. On other platforms `terminal.shells` is empty and `terminal.create` answers `TERMINAL_PLATFORM_UNSUPPORTED`. A supported Host that lacks a required program, a working PTY or an executable login shell reports `TERMINAL_START_FAILED`. The client waits for both startup marks before sending input, including Agent login commands.
+
+**Linux** uses util-linux `/usr/bin/script -q -e -f -c <supervisor> /dev/null` with `SHELL=/bin/sh`. The supervisor restores the selected login shell, sets the initial size on standard input and uses GNU `env --default-signal=INT,QUIT` to restore keyboard interrupts for the shell. Resizing uses `stty -F /dev/pts/N`. Cleanup checks the supervisor’s Linux session ID with procps, since another tab can acquire the same PTY number immediately after exit. The Host needs a mounted `/dev/pts`, GNU coreutils, procps, awk and util-linux. See [SSH deployment](../ssh-deployment.md).
+
+**macOS** uses its system tools.
 
 ```
 zsh -f -c 'exec /usr/bin/script -F -q /dev/null /bin/sh -c "$0" aork-terminal < <(cat)' <supervisor>
@@ -81,6 +85,6 @@ The panel draws the terminal with `@xterm/xterm` and fits it to its pane with `@
 
 ## Verification boundary
 
-`tests/terminal-panel.test.ts` covers the output ring, the reading of the start marks (split every way a read can split them), the listing of a terminal's processes, the shell list and the environment whitelist, and the input queue — all pure logic. On macOS it also starts real shells on real terminals: the report and the starting size, a resize, the whitelist holding, the exit status, the sweep of what a shell left in the background, and a busy shell ended and confirmed gone.
+`tests/terminal-panel.test.ts` covers the output ring, the reading of the start marks (split every way a read can split them), the listing of a terminal's processes, the shell list and the environment whitelist, and the input queue — all pure logic. On macOS and Linux it also starts real shells on real terminals to check the report and the starting size, a resize, the whitelist holding, the exit status, the sweep of what a shell left in the background, and a busy shell ended and confirmed gone. On Linux it also checks that Ctrl+C interrupts the foreground job while the shell stays usable.
 
 `tests/browser/terminal-panel.spec.ts` runs against a real Host in Chromium: a terminal started from the start page in the Workspace's directory, input and output through the screen, a tab switched away from and back, the shell's exit and a new terminal in the same tab, a Host restart, and the tab's close leaving nothing running; and, through the commands themselves, that only a listed shell starts and that every bound holds.

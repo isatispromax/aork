@@ -44,8 +44,7 @@ export function activate(context: ServerPluginContext) {
   context.requireCapability('process.spawn');
   const terminals = new Map<string, Terminal>();
   let disposing = false;
-  // Only this platform's launcher is written; elsewhere nothing is offered.
-  const supported = process.platform === 'darwin';
+  const supported = process.platform === 'darwin' || process.platform === 'linux';
 
   /* Input: each field checked on its own, so a refusal names the field. */
   function object(value: unknown): Record<string, unknown> {
@@ -74,6 +73,11 @@ export function activate(context: ServerPluginContext) {
   }
   async function shells(): Promise<TerminalShells> {
     if (!supported) return { shells: [], default: '' };
+    if (process.platform === 'linux') {
+      for (const tool of ['/usr/bin/script', '/usr/bin/env', '/bin/stty', '/bin/ps']) {
+        if (!await executable(tool)) fail('TERMINAL_START_FAILED', `Linux 宿主缺少可执行的 ${tool}，请检查 util-linux、coreutils 和 procps 是否已安装。`, 503);
+      }
+    }
     const listed = parseShells(await readFile(SHELLS_FILE, 'utf8').catch(() => ''));
     const found: ShellInfo[] = [];
     for (const path of listed) if (await executable(path)) found.push({ path, name: shellName(path) });
@@ -109,32 +113,44 @@ export function activate(context: ServerPluginContext) {
     const id = idOf(input.terminalId);
     if (!supported) fail('TERMINAL_PLATFORM_UNSUPPORTED', 'This Host cannot start terminals on its platform', 503);
     const offered = await shells();
+    if (!offered.shells.length) fail('TERMINAL_START_FAILED', '宿主的 /etc/shells 中没有可执行的登录 shell。', 503);
     // The shell is one the Host listed, by its exact path: nothing else is started.
     const named: unknown = input.shell === undefined ? offered.default : input.shell;
     if (typeof named !== 'string' || !offered.shells.some(item => item.path === named)) fail('TERMINAL_SHELL_UNKNOWN', 'Name a shell this Host lists', 400);
     const shell = named;
+    const cwd = await workingDirectory(input.workspaceId);
+    // Keep the duplicate and capacity checks together with registration across concurrent creates.
     const previous = terminals.get(id);
     if (previous && previous.state !== 'exited') fail('TERMINAL_EXISTS', 'This terminal is already running', 409);
     if ([...terminals.values()].filter(terminal => terminal.state !== 'exited').length >= TERMINAL_LIMITS.concurrent) fail('TERMINAL_LIMIT', `At most ${TERMINAL_LIMITS.concurrent} terminals run at once`, 409);
     const cols = dimension(input.cols, 'cols', 80);
     const rows = dimension(input.rows, 'rows', 24);
-    const cwd = await workingDirectory(input.workspaceId);
-    // A terminal that exited keeps its tab; starting one under the same id replaces it.
-    if (previous) terminals.delete(id);
     const terminal: Terminal = { id, shell, ring: new OutputRing(TERMINAL_LIMITS.ringBytes), pty: undefined as unknown as PtyTerminal, state: 'starting', exitCode: null, cols, rows };
+    // Output (including a launcher diagnostic) can arrive before both startup marks.
+    // Only the ready hook establishes a terminal that can receive login commands.
+    let started!: () => void;
+    const startup = new Promise<void>(resolve => { started = resolve; });
+    const failure = process.platform === 'linux'
+      ? 'Linux 终端启动失败，请检查 util-linux 的 script、GNU env --default-signal、/dev/pts 和登录 shell。'
+      : 'The shell did not start';
+    try {
+      terminal.pty = new PtyTerminal({ shell, cwd, environment: terminalEnvironment(process.env, shell, { cols, rows }) }, {
+        output: (bytes) => { terminal.ring.append(bytes); },
+        ready: () => { terminal.state = 'running'; terminal.ring.wake(); started(); },
+        exit: (code) => { terminal.state = 'exited'; terminal.exitCode = code; terminal.ring.wake(); started(); },
+      });
+    } catch { fail('TERMINAL_START_FAILED', failure, 503); }
+    // A terminal that exited keeps its tab; starting one under the same id replaces it.
     terminals.set(id, terminal);
-    const pty = new PtyTerminal({ shell, cwd, environment: terminalEnvironment(process.env, shell, { cols, rows }) }, {
-      output: (bytes) => { terminal.ring.append(bytes); },
-      ready: () => { terminal.state = 'running'; terminal.ring.wake(); },
-      exit: (code) => { terminal.state = 'exited'; terminal.exitCode = code; terminal.ring.wake(); },
-    });
-    terminal.pty = pty;
     // Applied as soon as the terminal reports its device.
-    pty.resize(cols, rows);
-    await changed(terminal, START_TIMEOUT);
-    if (terminal.state === 'exited') {
-      terminals.delete(id);
-      fail('TERMINAL_START_FAILED', 'The shell did not start', 503);
+    terminal.pty.resize(cols, rows);
+    const timer = setTimeout(started, START_TIMEOUT);
+    await startup;
+    clearTimeout(timer);
+    if (terminal.state !== 'running' || terminals.get(id) !== terminal) {
+      if (terminals.get(id) === terminal) terminals.delete(id);
+      await terminal.pty.close(CLOSE_TIMEOUT);
+      fail('TERMINAL_START_FAILED', failure, 503);
     }
     return info(terminal);
   }

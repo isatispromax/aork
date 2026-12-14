@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { OutputRing } from '../plugins/terminal/src/ring.js';
 import { MarkScanner } from '../plugins/terminal/src/markers.js';
 import type { TerminalMarks } from '../plugins/terminal/src/markers.js';
-import { pidsOnTty, PS_TTY_LISTING } from '../plugins/terminal/src/sweep.js';
+import { pidsInSession, pidsOnTty, PS_TTY_LISTING } from '../plugins/terminal/src/sweep.js';
 import { defaultShell, INHERITED_NAMES, parseShells, shellName, terminalEnvironment } from '../plugins/terminal/src/shells.js';
 import { PtyTerminal } from '../plugins/terminal/src/launch.js';
 import { TERMINAL_LIMITS } from '../plugins/terminal/src/protocol.js';
@@ -122,6 +122,13 @@ describe('terminal start marks', () => {
 });
 
 describe('what shares a terminal', () => {
+  it('only considers live jobs from the original Linux session after a tty is reused', () => {
+    const listing = ' 301 300 S+\n 303 300 Z\n 305 300 Zs\n 420 410 R\n 502 300 T\n';
+    expect(pidsInSession(listing, 300)).toEqual([301, 502]);
+    expect(pidsInSession(listing, 410)).toEqual([420]);
+    expect(pidsInSession(listing, 30)).toEqual([]);
+  });
+
   it('reads the pids ps lists for a device, leaving other terminals and the excluded out', () => {
     const listing = '   501 ttys000\n 7102 ttys003\n 7103 ttys003\n 7104 ??\n 9      ttys003\n';
     expect(pidsOnTty(listing, '/dev/ttys003')).toEqual([7102, 7103, 9]);
@@ -153,12 +160,12 @@ describe('shells and their environment', () => {
   });
 });
 
-/** The launcher on this machine: real shells on real pseudo-terminals. macOS only, as the launcher is. */
-const macos = process.platform === 'darwin';
+/** Exercise the system launcher and actual pseudo-terminals on both supported platforms. */
+const supported = process.platform === 'darwin' || process.platform === 'linux';
 const run = promisify(execFile);
 const pause = (milliseconds: number) => new Promise(resolve => { setTimeout(resolve, milliseconds); });
 
-describe.skipIf(!macos)('a terminal on this machine', () => {
+describe.skipIf(!supported)('a terminal on this machine', () => {
   let home = '';
   beforeAll(async () => { home = await mkdtemp(join(tmpdir(), 'aork-terminal-home-')); });
   afterAll(async () => { await rm(home, { recursive: true, force: true }); });
@@ -198,7 +205,7 @@ describe.skipIf(!macos)('a terminal on this machine', () => {
     try {
       for (const until = performance.now() + 5000; terminal.events.marks === undefined && performance.now() < until;) await pause(20);
       const marks = terminal.events.marks!;
-      expect(marks.tty).toMatch(/^\/dev\/ttys[0-9]+$/);
+      expect(marks.tty).toMatch(process.platform === 'linux' ? /^\/dev\/pts\/[0-9]+$/ : /^\/dev\/ttys[0-9]+$/);
       expect(alive(marks.supervisor)).toBe(true);
       expect(alive(marks.shell)).toBe(true);
       // Set by the supervisor before the shell started.
@@ -217,6 +224,17 @@ describe.skipIf(!macos)('a terminal on this machine', () => {
       expect(await terminal.pty.close(1000)).toEqual({ confirmed: true, exitCode: 7 });
     } finally { await terminal.pty.close(3000); }
   }, 30000);
+
+  it.skipIf(process.platform !== 'linux')('interrupts a foreground job with Ctrl+C and keeps accepting input', async () => {
+    const terminal = start();
+    try {
+      await expect.poll(() => terminal.events.marks).toBeDefined();
+      await answer(terminal, 'echo "job-""started"; sleep 30', /job-started/);
+      terminal.pty.write(bytes(0x03));
+      await pause(100);
+      expect(await answer(terminal, 'echo "job-""ended"', /job-ended/)).toBe('job-ended');
+    } finally { await terminal.pty.close(3000); }
+  }, 15000);
 
   it('ends what the shell left in the background when the shell exits', async () => {
     const terminal = start();
@@ -263,7 +281,7 @@ describe.skipIf(!macos)('a terminal on this machine', () => {
   }, 15000);
 });
 
-describe.skipIf(!macos)('the shells this machine lists', () => {
+describe.skipIf(!supported)('the shells this machine lists', () => {
   it('is a file this machine has, and its default shell is one of them', async () => {
     const listed = parseShells(await readFile('/etc/shells', 'utf8'));
     expect(listed.length).toBeGreaterThan(0);

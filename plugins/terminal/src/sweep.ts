@@ -18,3 +18,13 @@ export function pidsOnTty(listing: string, tty: string, exclude: readonly number
 
 /** The command that prints the listing `pidsOnTty` reads. */
 export const PS_TTY_LISTING = ['/bin/ps', ['-axo', 'pid=,tty=']] as const;
+
+/** Linux keeps the supervisor's session id on orphaned jobs. Zombies have already exited. */
+export function pidsInSession(listing: string, session: number): number[] {
+  const pids: number[] = [];
+  for (const line of listing.split('\n')) {
+    const [pid, sid, state] = line.trim().split(/\s+/);
+    if (sid === String(session) && pid && /^[1-9][0-9]*$/.test(pid) && state && !state.startsWith('Z')) pids.push(Number(pid));
+  }
+  return pids;
+}

@@ -1,6 +1,5 @@
 /** One terminal's processes: a login shell on a fresh pseudo-terminal, under a supervisor that
- * ends everything the shell left behind. macOS, with its own tools only. The shape was verified
- * on this platform before it was written down here; the reasons it has this shape:
+ * ends everything the shell left behind. Both launchers use the system's script and stty.
  *
  * - macOS `script` refuses a socket as its stdin and Node hands children sockets, so stdin is
  *   forwarded to it through a pipe by `cat`. Node's own child is `script` still — the outer shell
@@ -16,23 +15,31 @@ import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { MarkScanner, type TerminalMarks } from './markers.js';
-import { PS_TTY_LISTING, pidsOnTty } from './sweep.js';
+import { PS_TTY_LISTING, pidsInSession, pidsOnTty } from './sweep.js';
 
 /** `$0` carries the supervisor, so its quoting is never in question; it is replaced by nothing. */
-const LAUNCH = 'exec /usr/bin/script -F -q /dev/null /bin/sh -c "$0" aork-terminal < <(cat)';
+const MAC_LAUNCH = 'exec /usr/bin/script -F -q /dev/null /bin/sh -c "$0" aork-terminal < <(cat)';
+const linux = process.platform === 'linux';
 /** The supervisor: session leader on the terminal, and the parent of the login shell. */
 const SUPERVISOR = [
   "trap ':' INT QUIT TERM TSTP TTIN TTOU",
+  'export SHELL="$AORK_SHELL"',
   'TTY=$(tty) || exit 1',
+  // Fail before reporting a shell PID on older coreutils without signal support.
+  ...(linux ? ['/usr/bin/env --default-signal=INT,QUIT /bin/true || exit 1'] : []),
   // The size asked at the start is set before the shell can see the terminal, so nothing the shell
   // reads while starting finds a terminal of no size.
-  '[ -z "$AORK_ROWS" ] || stty -f "$TTY" rows "$AORK_ROWS" cols "$AORK_COLS" 2>/dev/null',
+  '[ -z "$AORK_ROWS" ] || stty rows "$AORK_ROWS" cols "$AORK_COLS" || exit 1',
   'printf \'\\033]7777;%s;%s\\007\' "$TTY" "$$"',
-  '"$AORK_SHELL" -l < "$TTY" &',
+  // POSIX shells can mask SIGINT and SIGQUIT for an asynchronous job. Reset them
+  // before exec so Ctrl+C reaches foreground commands in the Linux login shell.
+  linux ? '/usr/bin/env --default-signal=INT,QUIT "$AORK_SHELL" -l < "$TTY" &' : '"$AORK_SHELL" -l < "$TTY" &',
   'child=$!',
   'printf \'\\033]7778;%s\\007\' "$child"',
   'wait "$child"; status=$?',
-  'members() { ps -axo pid=,tty= | awk -v t="${TTY#/dev/}" -v me="$$" \'$2 == t && $1 != me { print $1 }\'; }',
+  linux
+    ? 'members() { /bin/ps -eo pid=,sid=,stat= | awk -v me="$$" \'$2 == me && $1 != me && $3 !~ /^Z/ { print $1 }\'; }'
+    : 'members() { ps -axo pid=,tty= | awk -v t="${TTY#/dev/}" -v me="$$" \'$2 == t && $1 != me { print $1 }\'; }',
   'for pid in $(members); do kill -TERM "$pid" 2>/dev/null; done',
   'i=0; while [ "$i" -lt 4 ] && [ -n "$(members)" ]; do sleep 0.1; i=$((i + 1)); done',
   'for pid in $(members); do kill -KILL "$pid" 2>/dev/null; done',
@@ -89,7 +96,12 @@ export class PtyTerminal {
   private errors = '';
 
   constructor(options: PtyOptions, private readonly hooks: PtyHooks) {
-    this.child = spawn('/bin/zsh', ['-f', '-c', LAUNCH, SUPERVISOR], { cwd: options.cwd, env: options.environment, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const launch = { cwd: options.cwd, env: options.environment, detached: true } as const;
+    // util-linux script runs -c through $SHELL. Keep the supervisor POSIX even if the
+    // selected login shell is fish. -e forwards the exit status and -f flushes output.
+    this.child = linux
+      ? spawn('/usr/bin/script', ['-q', '-e', '-f', '-c', SUPERVISOR, '/dev/null'], { ...launch, env: { ...options.environment, SHELL: '/bin/sh' } })
+      : spawn('/bin/zsh', ['-f', '-c', MAC_LAUNCH, SUPERVISOR], launch);
     // A write to a terminal that has gone fails; the exit that follows is what reports it.
     this.child.stdin?.on('error', () => { /* reported by exit */ });
     this.child.stdout?.on('data', (chunk: Buffer) => { this.received(chunk); });
@@ -126,7 +138,7 @@ export class PtyTerminal {
       const tty = this.marks?.tty;
       // Only the latest size is applied: requests that pile up while one is in flight coalesce.
       if (size === undefined || tty === undefined || this.exited || size !== this.size) return;
-      await run('/bin/stty', ['-f', tty, 'rows', String(size.rows), 'cols', String(size.cols)]).catch(() => { /* a terminal that went reports by its exit */ });
+      await run('/bin/stty', [linux ? '-F' : '-f', tty, 'rows', String(size.rows), 'cols', String(size.cols)]).catch(() => { /* a terminal that went reports by its exit */ });
     });
   }
 
@@ -163,14 +175,14 @@ export class PtyTerminal {
     this.child.stdin?.destroy();
     let confirmed = this.exited;
     if (confirmed && this.marks !== undefined) {
-      const tty = this.marks.tty;
       for (let attempt = 0; attempt < 10; attempt++) {
-        const left = await this.onTerminal(tty);
+        const left = await this.onTerminal(this.marks);
+        if (!left) return { confirmed: false, exitCode: this.exitCode };
         for (const pid of left) signal(pid, 'SIGKILL');
         if (left.length === 0 && !this.groupPresent()) break;
         await pause(20);
       }
-      confirmed = (await this.onTerminal(tty)).length === 0 && !this.groupPresent();
+      confirmed = (await this.onTerminal(this.marks))?.length === 0 && !this.groupPresent();
     }
     return { confirmed, exitCode: this.exitCode };
   }
@@ -194,6 +206,9 @@ export class PtyTerminal {
     this.exitCode = code;
     this.child.stdin?.destroy();
     for (const wake of [...this.exitWaiters]) wake();
+    // A user may leave an exited tab open for days. Verify its session now and
+    // reuse the result on tab close, before Linux can recycle the session ID.
+    if (linux) void this.close();
     this.hooks.exit(code);
   }
 
@@ -223,9 +238,16 @@ export class PtyTerminal {
     try { process.kill(-this.child.pid, 0); return true; } catch { return false; }
   }
 
-  /** The processes still on a terminal, by what `ps` lists for it. */
-  private async onTerminal(tty: string): Promise<number[]> {
-    const listing = await run(PS_TTY_LISTING[0], [...PS_TTY_LISTING[1]]).then(result => result.stdout, () => '');
-    return pidsOnTty(listing, tty);
+  private async onTerminal({ tty, supervisor }: TerminalMarks): Promise<number[] | undefined> {
+    try {
+      // Linux can reassign /dev/pts/N as soon as script exits. Its old processes keep
+      // their session id even after losing the device, so never kill by device here.
+      if (linux) {
+        const { stdout } = await run('/bin/ps', ['-eo', 'pid=,sid=,stat=']);
+        return pidsInSession(stdout, supervisor);
+      }
+      const { stdout } = await run(PS_TTY_LISTING[0], [...PS_TTY_LISTING[1]]);
+      return pidsOnTty(stdout, tty);
+    } catch { return undefined; }
   }
 }
