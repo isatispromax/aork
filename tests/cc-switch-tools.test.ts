@@ -185,7 +185,8 @@ test('the Agent settings command installs the CC Switch Pi adapter under a lock 
     let install!: (payload: unknown) => Promise<unknown>;
     await activateProfiles({
       owner, config: {}, effect() {}, query() {}, durableCommand() {}, lifecycleGuard() {}, verifyOwner() {},
-      repository: { all: () => [{ record: JSON.stringify(profile) }] },
+      state: { get: () => undefined },
+      repository: { all: (name: string) => name === 'hasCredentials' ? [] : [{ record: JSON.stringify(profile) }] },
       provide(name: string, value: AgentProfilesService) { if (name === AGENT_PROFILES_SERVICE) profiles = value; },
       provideScoped(name: string, factory: (consumer: typeof runtime) => unknown) {
         if (name === AGENT_PROVIDER_REGISTRY) registry = factory(owner) as AgentProviderRegistry;

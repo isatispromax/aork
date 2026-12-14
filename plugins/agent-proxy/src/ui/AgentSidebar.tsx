@@ -174,7 +174,7 @@ export function AgentSidebar({ page, agents, hasApplications, collapsed, onToggl
       <div className={styles.sideNavSticky}>
         {/* 顶条（cc SidebarTopBar）：品牌字在左、收起钮在右；收起后只剩居中的展开钮 */}
         <div className={styles.sideNavTopBar}>
-          {!collapsed && <span className={styles.sideNavBrand}>Agent</span>}
+          {!collapsed && <span className={styles.sideNavBrand}>系统 Agent</span>}
           <HoverTip content={toggleLabel}>
             <button
               type="button"

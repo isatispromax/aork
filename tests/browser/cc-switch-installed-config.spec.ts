@@ -68,6 +68,9 @@ test('reading an installed CC Switch config refreshes the standalone view and pr
     await expect(native.getByRole('heading', { name: '原生 CC Switch' })).toBeVisible();
     await expect(native.getByText('Aork 供应商')).toBeVisible();
     await expect(read).toHaveCount(0);
+    await openSettings(page, 'Aork 连接与代理');
+    await expect(settings.getByRole('navigation', { name: 'Agent 配置导航' })).toBeVisible();
+    await expect(settings.locator('iframe[title="CC Switch"]')).toHaveCount(0);
 
     available = true;
     await openSettings(page, 'Agent 选项');

@@ -1,9 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { withWorkbenchSelection } from '@aork/contracts/workspace';
 import type { ClientPluginContext, UiRuntime, ViewProps } from '@aork/sdk/client';
 import { slowQueryTimeouts } from './command-timeouts.js';
 import styles from './cc-switch.module.css';
 
 const CHANNEL_MARKER = '__AORK_CC_SWITCH_CHANNEL__';
+const PROXY_SECTION = 'agent-proxy:agent-proxy';
 const EVENT_POLL_MS = 750;
 const MAX_IN_FLIGHT_CALLS = 2;
 const MAX_QUEUED_CALLS = 64;
@@ -34,6 +36,14 @@ export function activate(context: ClientPluginContext): void {
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function ProxyAlternative({ runtime }: { runtime: UiRuntime }) {
+  if (!runtime.listExtensions('aork.settings.sections@1').some(entry => entry.id === PROXY_SECTION)) return null;
+  const href = `#${withWorkbenchSelection(location.hash, { settings: PROXY_SECTION })}`;
+  return <p className={styles.sourceHint}>
+    带「cc-switch」后缀的 Agent 由 CC Switch 管理。配置系统 Agent 的供应商和路由，请前往<a className={styles.proxyLink} href={href}>Aork 连接与代理</a>。两处配置独立保存。
+  </p>;
 }
 
 function SwitchSettings({ runtime }: ViewProps) {
@@ -101,6 +111,7 @@ function SwitchSettings({ runtime }: ViewProps) {
       {screen.kind === 'notice' && (
         <div className={styles.notice}>
           <p className={styles.status} role="status">{screen.message}</p>
+          <ProxyAlternative runtime={runtime} />
           <button className={styles.retry} type="button" onClick={retry}>重试</button>
         </div>
       )}
@@ -253,6 +264,7 @@ function SwitchFrame({ runtime, html, retry, retryDisabled }: { runtime: UiRunti
     <>
       {message && <div className={styles.notice}>
         <p className={styles.status} role="alert">{message}</p>
+        {loadError && <ProxyAlternative runtime={runtime} />}
         <button className={styles.retry} type="button" disabled={retryDisabled} onClick={retry}>重试连接</button>
       </div>}
       <div className={styles.pan} role="group" aria-label="移动 CC Switch 视窗">

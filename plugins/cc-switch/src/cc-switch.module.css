@@ -47,6 +47,12 @@
   padding: 18px 0;
 }
 
+.proxyLink {
+  color: var(--aork-accent);
+  margin-inline: 4px;
+  text-underline-offset: 3px;
+}
+
 .status {
   margin: 0 0 10px;
   font-size: 13px;

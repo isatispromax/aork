@@ -2,6 +2,13 @@
 
 ## 在 Aork 设置中使用 CC Switch
 
+两个插件都启用时，设置中会同时显示两个入口。它们使用独立的配置和代理端口。
+
+| 要配置的 Agent | 入口 | 适用范围 |
+| --- | --- | --- |
+| 系统 Agent | Aork 连接与代理 | 使用 Aork 内置页面，管理系统账号、供应商和路由。无桌面的 Linux 宿主也可以使用。 |
+| 名称带「cc-switch」后缀的 Agent | CC Switch | 使用上游界面和当前执行主机上的 CC Switch 原生程序。 |
+
 从「设置 → CC Switch」打开上游界面。网页和桌面端都调用当前执行主机上的 CC Switch Tauri 后端。「应用」页支持检查版本、诊断安装位置、安装、升级和卸载以下 17 个 CLI（Qoder 两个版本共用一行）。
 
 - Claude Code、Codex、Gemini CLI、Grok Build、OpenCode、OpenClaw、Hermes Agent、Pi。
@@ -21,7 +28,11 @@ OpenClaw 通过 `openclaw acp` 连接 Gateway。首次使用可从登录入口�
 pnpm cc-switch:prepare /path/to/cc-switch
 ```
 
-脚本从本地 Git 仓库导出 `c2825a3cba3fc8521dfd5e45bb50772805345022`（4.0.51），将原始前端和 Tauri 后端构建到 Aork 的依赖目录。可以用 `AORK_CC_SWITCH_DEPENDENCY` 指定构建和运行的位置。构建需要 pnpm、Rust 和 Tauri 的平台构建工具。macOS 27 使用 Rust 1.99.1，可用 `rustup toolchain install 1.99.1 --profile minimal` 准备。Linux 主机运行时需要图形会话。单个系统账号在同一时间可运行一个 Aork CC Switch 原生后端。
+脚本从本地 Git 仓库导出 `c2825a3cba3fc8521dfd5e45bb50772805345022`（4.0.51），将原始前端和 Tauri 后端构建到 Aork 的依赖目录。可以用 `AORK_CC_SWITCH_DEPENDENCY` 指定构建和运行的位置。构建需要 pnpm、Rust 和 Tauri 的平台构建工具。macOS 27 使用 Rust 1.99.1，可用 `rustup toolchain install 1.99.1 --profile minimal` 准备。单个系统账号在同一时间可运行一个 Aork CC Switch 原生后端。
+
+Linux 上运行 Host 的账号需能访问与本机架构匹配的原生依赖。SSH 部署包不含这套可选依赖。可在兼容的 Linux 构建机准备后，将整个依赖目录（含 `cc-switch`、`renderer.html`、`dependency.json` 和许可文件）复制到执行主机的 `${XDG_DATA_HOME:-$HOME/.local/share}/aork/cc-switch`，保留可执行权限。执行主机还需具备 Tauri 运行库。
+
+Host 有 `DISPLAY` 或 `WAYLAND_DISPLAY` 时直接启动原生程序。X11 会话优先使用显式的 `XAUTHORITY`，未设置时沿用宿主账号可读的 `~/.Xauthority`。无桌面的 Linux 需要在 Host 的 `PATH` 中提供 `xvfb-run`、`Xvfb` 和 `xauth`，Aork 会通过 `xvfb-run -a` 启动隐藏窗口，虚拟显示使用独立的鉴权文件。页面会区分依赖缺失、版本或平台不匹配、虚拟显示不可用等情况。补齐依赖后点击「重试」，若修改了 Host 启动环境变量，请先重启 Host。
 
 内嵌版的 CC Switch 随 Aork 依赖升级，模型定价仍通过原生后端同步 models.dev。
 
@@ -35,7 +46,7 @@ pnpm cc-switch:prepare /path/to/cc-switch
 
 两套程序各自管理自己的数据和代理端口。供应商里保存的 API Key 随供应商读取，普通版的登录会话、OAuth 授权、日志和代理接管恢复文件留在原处。需要沿用执行主机已登录的官方账号时，可在 Aork 选择对应 Agent 的「服务器账号登录」配置。
 
-嵌入方式及维护位置见 [cc-switch 插件目录](../plugins/cc-switch/)。已准备 CC Switch 的 Host 在普通设置导航中使用独立 CC Switch 入口。依赖缺失的 Host 仍可使用 Aork「连接与代理」，旧的深链接也能打开既有的 Aork 专属连接。
+嵌入方式及维护位置见 [cc-switch 插件目录](../plugins/cc-switch/)。CC Switch 无法启动时，可通过提示中的链接前往「Aork 连接与代理」配置系统 Agent。切换入口不会迁移已有供应商或凭据。
 
 `plugins/agent-proxy` 的界面和本地代理引擎移植自 cc-switch。这份文档记录两边怎么对应、移植时遵守哪些约定、aork 宿主有哪些 cc-switch 没有的接缝，以及哪些功能有意没对齐。要新增或修改一个从 cc-switch 移植来的功能，先读这里。
 
@@ -43,6 +54,8 @@ pnpm cc-switch:prepare /path/to/cc-switch
 - 最后核对：2026-12-05，aork `main` @ `1b700dc`（含当时的未提交改动）。
 
 ## 0. Aork 连接与代理
+
+首次保存 API Key 时，若宿主没有配置主密钥且凭据库为空，Aork 会自动创建独立密钥。已有密钥丢失时请恢复原文件。备份和迁移步骤见[手动 API 凭据](agents-runtime/profiles-and-credentials.md#手动-api-凭据)。
 
 从「设置 → Aork 连接与代理」选择 Agent。Claude Code、Codex、Gemini CLI 和 CodeBuddy 的「官方直连」显示执行主机的账号状态和登录入口。前三种 Agent 在「路由」页统一管理供应商，可直连选定的供应商或设置路由目标。CodeBuddy 通过「管理网关」编辑兼容网关。侧栏的「应用」管理执行主机上的程序。
 
