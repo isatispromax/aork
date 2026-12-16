@@ -87,7 +87,7 @@ export function useArchivePolicy(runtime: UiRuntime) {
 }
 export function useWorkspaces(runtime: UiRuntime) {
   const polled = usePolled<WorkspaceOverview>(runtime, 'workspace.overview', workspaceOverviewSchema.parse, 1000);
-  return { workspaces: polled.value?.workspaces as readonly Workspace[] | undefined, error: polled.error };
+  return { workspaces: polled.value?.workspaces.filter(item => !item.managedBy) as readonly Workspace[] | undefined, error: polled.error };
 }
 export function useSessionsProjection(runtime: UiRuntime, refresh: string | number | null) {
   const [projection, setProjection] = useState<SessionsProjection>();

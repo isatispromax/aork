@@ -85,7 +85,7 @@ export function WorkspaceBrowser({ runtime }: ViewProps): ReactNode {
   const createAttempt = useRef<{ directory: string; commandId: string } | undefined>(undefined);
   // The Session rows are the Sessions plugin's; without that view the browser draws Workspace rows alone.
   const rowsAvailable = runtime.bootstrap.ui.providers[SESSION_ROWS] !== undefined;
-  const workspaces: readonly Workspace[] = overview?.workspaces ?? [];
+  const workspaces: readonly Workspace[] = overview?.workspaces.filter(item => !item.managedBy) ?? [];
   const treeMode = view.groupBy === 'workspace-tree';
   const searching = searchOpen && query.trim() !== '';
 
@@ -139,7 +139,8 @@ export function WorkspaceBrowser({ runtime }: ViewProps): ReactNode {
   useEffect(() => { if (!reveal) return; const timer = setTimeout(() => setReveal(undefined), 1500); return () => clearTimeout(timer); }, [reveal]);
   const onRevealed = (sessionId: string) => setReveal(current => current === sessionId ? undefined : current);
   const currentWorkspaceId = sessionWorkspace(chosen.sessionId ?? null) ?? (chosen.sessionId ? undefined : chosen.workspaceId ?? undefined);
-  const registered = new Set(workspaces.map(item => item.id));
+  // A Bot home is registered even though only Bots shows its Sessions.
+  const registered = new Set(overview?.workspaces.map(item => item.id));
   // Sessions whose registration is gone trail in 未分组; until the Workspace list lands none is known to be there.
   const ungrouped = rowsAvailable && overview !== undefined && projection !== undefined && projection.sessions.some(item => item.session.status === 'open' && !registered.has(item.session.workspaceId));
 
@@ -330,7 +331,7 @@ export function WorkspaceBrowser({ runtime }: ViewProps): ReactNode {
         <footer className={styles.dialogFooter}><button type="button" onClick={() => setAction(undefined)}>关闭</button></footer>
       </div>
     </Dialog>}
-    {action?.kind === 'rename' && <RenameDialog key={action.workspace.id} runtime={runtime} workspace={action.workspace} workspaces={overview?.workspaces ?? []} close={() => setAction(undefined)} done={refresh} />}
+    {action?.kind === 'rename' && <RenameDialog key={action.workspace.id} runtime={runtime} workspace={action.workspace} workspaces={workspaces} close={() => setAction(undefined)} done={refresh} />}
     {action?.kind === 'delete' && <DeleteDialog key={action.workspace.id} runtime={runtime} workspace={action.workspace}
       gone={overview !== undefined && !overview.workspaces.some(item => item.id === action.workspace.id)} close={() => setAction(undefined)}
       // A removed registration leaves the selection unless a Session keeps it there: that Session stays open, now under 未分组.

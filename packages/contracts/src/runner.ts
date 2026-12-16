@@ -6,6 +6,8 @@ export interface ManagedProcess {
   readonly stdout: Readable;
   readonly stdin: Writable;
   readonly exited: Promise<void>;
+  /** Available after `exited` on runners that expose the leader's exit status. Null for signal termination. */
+  readonly exitCode?: number | null;
   readonly identity: Readonly<{ pid: number; group: number }>;
   /** Registered work must acknowledge cancellation before stop can be confirmed. */
   registerJob(cancel: () => void | Promise<void>): () => void;

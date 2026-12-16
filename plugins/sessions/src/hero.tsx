@@ -116,12 +116,12 @@ function Hero({ runtime, chosen, close, inline }: ViewProps & { chosen: ReturnTy
   );
   const inputId = `hero-input-${headingId}`;
   const save = (next: HeroDraft) => { setDraft(next); try { sessionStorage.setItem(draftKey(identity), JSON.stringify(next)); } catch { /* the draft stays in memory */ } };
-  function configure(change: ConfigurationChange) {
+  function configure(change: ConfigurationChange | undefined) {
     if (!choice) return;
     const model = primaryModel(negotiated);
     const thought = reasoningOption(negotiated);
     let updated: SavedAgentConfiguration = { ...draft.configuration, ...configuration };
-    if (change.kind === 'mode') updated.modeId = change.modeId;
+    if (!change || change.kind === 'mode') updated.modeId = change?.modeId;
     else {
       const { configId, value } = change;
       const options = { ...configuration.options };
@@ -225,7 +225,9 @@ function Hero({ runtime, chosen, close, inline }: ViewProps & { chosen: ReturnTy
             {inputContext && runtime.renderExtensions(SESSION_INPUT_EXTENSIONS, inputContext)}
             {toolContext && <section aria-label="下次运行的工具">{runtime.renderView(TOOL_SELECTION, toolContext)}</section>}
           </AddContext>}
-          {negotiated && <PermissionChip negotiated={negotiated} current={configuration} disabled={busy || !workspace} onChange={configure} />}
+          <PermissionChip negotiated={negotiated} requestedMode={configuration.modeId} disabled={busy || !workspace}
+            onUseDefault={() => configure(undefined)}
+            onChange={modeId => configure({ kind: 'mode', modeId })} />
         </>}
         trailing={negotiated && <ConfigChips negotiated={negotiated} current={configuration} reasoningUnconfirmed={reasoningUnconfirmed} disabled={busy || !workspace} onChange={configure} />}
         primary={{ kind: busy ? 'sending' : 'send', label: '发送消息', disabled: busy || !canSend, onClick: () => void submit() }}

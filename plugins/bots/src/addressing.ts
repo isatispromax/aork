@@ -1,6 +1,6 @@
 import type { Bot } from './types.js';
 
-type Recipient = Pick<Bot, 'name' | 'id' | 'paused'>;
+type Recipient = Pick<Bot, 'name' | 'id' | 'paused'> & { host?: string };
 
 // Shared with group addressing. Match whole names, including spaces, and keep punctuation
 // inside the task intact (e.g. "@Ada !important" and "@Ada：检查一下").
@@ -24,6 +24,11 @@ export function addressedBot<T extends Recipient>(body: string, bots: T[]) {
 // Only a leading address list overrides the manual selection. An unresolved address must
 // never silently send the message to the whole group. Longest match allows spaces in names.
 export function addresses(text: string, members: Recipient[]) {
+  const result = addressedQuestion(text, members);
+  return result.ids ? { ids: result.ids, empty: result.empty } : { error: result.error };
+}
+
+export function addressedQuestion(text: string, members: Recipient[]) {
   let rest = text.trimStart();
   const ids = new Set<string>();
   while (rest.startsWith('@')) {
@@ -36,11 +41,11 @@ export function addresses(text: string, members: Recipient[]) {
     } else {
       const broadcast = afterName(rest, '所有人') ?? afterName(rest, 'everyone');
       if (broadcast === undefined) return { error: '请输入完整的 @成员名 并加空格，或直接在下方选择成员。' };
-      for (const member of members) if (!member.paused) ids.add(member.id);
+      for (const member of members) if (!member.paused && !member.host) ids.add(member.id);
       rest = broadcast;
     }
   }
-  return { ids: [...ids], empty: !rest.trim() };
+  return { ids: [...ids], empty: !rest.trim(), question: rest.trim() };
 }
 
 /** Complete only the address being typed. A selection made inside a task goes in
@@ -58,7 +63,7 @@ export function groupMention<T extends Recipient>(text: string, caret: number, m
   const choices: { name: string; bot?: T }[] = members
     .filter(bot => !bot.paused && !prefix.ids.includes(bot.id) && matches(bot.name))
     .map(bot => ({ name: bot.name, bot }));
-  if (!prefix.ids.length && members.some(bot => !bot.paused) && !members.some(bot => bot.name === '所有人')
+  if (!prefix.ids.length && members.some(bot => !bot.paused && !bot.host) && !members.some(bot => bot.name === '所有人')
     && (matches('所有人') || matches('everyone'))) choices.push({ name: '所有人' });
   if (!choices.length) return;
   function complete(name: string) {

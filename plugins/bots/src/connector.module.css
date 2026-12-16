@@ -1,0 +1,12 @@
+.list { padding: 6px 4px; min-width: 0; overflow-wrap: anywhere; }
+.list p { margin: 0; }
+.list > div:first-child { margin-block-end: 10px; }
+.stack { display: grid; min-width: 0; gap: 9px; }
+.name { flex: 1 1 80px; min-width: 0; overflow-wrap: anywhere; }
+.details { border-top: 1px solid var(--aork-border); min-width: 0; }
+.details summary { cursor: pointer; font-size: 12px; font-weight: 550; padding: 8px 0; }
+.rule { display: grid; gap: 5px; padding: 8px; border-radius: var(--aork-radius-sm); background: var(--aork-bg-subtle); }
+.rule strong { font-size: 12px; font-weight: 550; }
+@media (any-pointer: coarse) {
+  .details summary { padding-block: 12px; }
+}

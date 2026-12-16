@@ -16,11 +16,11 @@
 .dialog[data-room=true] { width: min(760px, calc(100vw - 28px)); height: min(760px, calc(100dvh - 32px)); }
 .dialog::backdrop { background: var(--aork-overlay); }
 .dialog, .dialog * { box-sizing: border-box; }
-.dialog > header h2, .dialog p:where(:not(.replyBody *)), .plain { margin: 0; overflow-wrap: anywhere; }
+.dialog > header h2, .dialog p:where(:not(.replyBody *, .request *)), .plain { margin: 0; overflow-wrap: anywhere; }
 .dialog small, .note, .caption, .history time { font-size: 12px; color: var(--aork-muted); }
 .note { text-align: center; padding: 20px; }
-.dialog input:where(:not(.replyBody *)), .dialog textarea, .dialog button:where(:not(.replyBody *)) { font: inherit; color: inherit; }
-.dialog button:where(:not(.replyBody *)) {
+.dialog input:where(:not(.replyBody *, .request *)), .dialog textarea:where(:not(.request *)), .dialog button:where(:not(.replyBody *, .request *)) { font: inherit; color: inherit; }
+.dialog button:where(:not(.replyBody *, .request *)) {
   min-height: 31px;
   border: 0;
   border-radius: 8px;
@@ -28,9 +28,9 @@
   background: transparent;
   cursor: pointer;
 }
-.dialog button:where(:not(.replyBody *)):focus-visible { outline: 2px solid var(--aork-primary); outline-offset: -2px; }
+.dialog button:where(:not(.replyBody *, .request *)):focus-visible { outline: 2px solid var(--aork-primary); outline-offset: -2px; }
 .dialog button:disabled { opacity: .48; cursor: default; }
-.dialog button:where(:not(.replyBody *)):enabled:hover { background: var(--aork-hover); }
+.dialog button:where(:not(.replyBody *, .request *)):enabled:hover { background: var(--aork-hover); }
 .dialog .primary, .dialog .danger { flex: none; padding: 6px 15px; background: var(--aork-text); color: var(--aork-surface); font-weight: 500; }
 .dialog .primary:enabled:hover { background: var(--aork-text-secondary); }
 .dialog .danger, .dialog .danger:enabled:hover { background: var(--aork-danger); color: white; }
@@ -75,13 +75,13 @@
 .history article + article { margin-top: 16px; }
 .user, .reply > .warning, .plain { white-space: pre-wrap; line-height: 1.7; }
 .user { width: fit-content; max-width: 85%; border-radius: 15px 15px 4px 15px; padding: 9px 14px; background: var(--aork-user); }
-.history .user { margin-left: auto; }
+.user { min-width: 0; overflow-wrap: anywhere; }
 .reply { margin-top: 18px; }
 .byline { margin-bottom: 5px; }
 .byline strong { min-width: 0; }
 .byline small { flex: none; }
-.byline button { flex: none; font-size: 12px; color: var(--aork-muted); margin-left: auto; }
-.reply .request { background: var(--aork-warning-soft); color: var(--aork-warning-text); overflow-wrap: anywhere; text-align: left; }
+.byline { flex-wrap: wrap; }
+
 .replyBody, .reply > .warning { padding-left: 31px; min-width: 0; }
 
 .composer {
@@ -133,7 +133,7 @@
 }
 .composer textarea { display: block; padding: 0 2px; width: 100%; border: 0; outline: none; resize: none; background: transparent; font-size: 14px; }
 .toolbar { justify-content: space-between; align-items: flex-end; margin-top: 8px; }
-.targets { min-width: 0; gap: 5px; flex-wrap: wrap; max-height: 88px; overflow: auto; }
+.targets { flex: 1; min-width: 0; gap: 5px; flex-wrap: wrap; max-height: 88px; overflow: auto; }
 .targets button { display: inline-flex; min-height: 26px; align-items: center; gap: 4px; max-width: 100%; border-radius: 7px; padding: 4px 8px; font-size: 12px; color: var(--aork-text-secondary); }
 .targets button[aria-pressed=true] { background: var(--aork-info-soft); color: var(--aork-info-text); opacity: 1; }
 .targets span { max-width: 118px; }
@@ -146,3 +146,138 @@
   .composer { margin: 0 8px max(8px, env(safe-area-inset-bottom)); }
   .editor input, .composer textarea { font-size: 16px; }
 }
+.mode, .peerOption, .threadBar, .paging, .reference, .question, .jobActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mode { justify-content: space-between; }
+.peerOption input { accent-color: var(--aork-primary); }
+.mode select, .threadBar select, .threadBar input {
+  min-width: 0;
+  max-width: 66%;
+  font: inherit;
+  color: var(--aork-text);
+  border: 1px solid var(--aork-border);
+  border-radius: 8px;
+  padding: 6px 9px;
+  background: var(--aork-surface);
+}
+.mode select:focus-visible, .threadBar input:focus-visible, .threadBar select:focus-visible {
+  outline: 2px solid var(--aork-primary);
+  outline-offset: -2px;
+}
+.threadBar { margin: 8px 18px 0; }
+.threadBar select { flex: 1; max-width: 42%; }
+.threadBar input { flex: 1; }
+.threadBar input[type=search] { margin-left: auto; max-width: 220px; }
+.threadBar button, .paging button { flex: none; }
+.threadBar button, .question button, .jobActions button, .paging button {
+  font-size: 12px;
+  color: var(--aork-muted);
+  padding: 4px 8px;
+}
+.threadBar button.primary { color: var(--aork-surface); }
+.paging { justify-content: center; }
+.question { justify-content: flex-end; }
+.question > button { flex: none; }
+.user .quoted, .reference {
+  border-left: 2px solid var(--aork-border-strong);
+  padding-left: 8px;
+  margin-bottom: 5px;
+}
+.quoted, .peer, .file { display: block; overflow-wrap: anywhere; }
+.reference { background: var(--aork-bg-subtle); color: var(--aork-muted); border-radius: 0 6px 6px 0; }
+.reference span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jobActions { margin-left: auto; gap: 0; flex-wrap: wrap; }
+.peer { margin-bottom: 6px; }
+.dialog button.stop { color: var(--aork-danger-text); }
+.reply .request { margin: 8px 0; overflow-wrap: anywhere; }
+.request .requestLink {
+  color: var(--aork-muted);
+  font-size: 12px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  padding: 6px 0;
+  text-align: left;
+}
+.request .requestLink:hover { color: var(--aork-primary); }
+.dialog button.addFile { padding: 0 6px; display: grid; place-items: center; color: var(--aork-muted); }
+@media (max-width: 540px) {
+  .dialog[data-room=true] > header { gap: 4px; }
+  .dialog > header button { padding: 4px 6px; }
+  .threadBar { margin: 8px 8px 0; gap: 4px; }
+  .threadBar input, .threadBar select { font-size: 16px; }
+  .threadBar button { padding: 4px 6px; }
+  .jobActions button { padding: 4px; }
+  .targets { flex-wrap: nowrap; overflow-x: auto; }
+  .targets button { flex: none; min-height: 34px; }
+  .reference { font-size: 12px; }
+  .byline strong { max-width: 40%; }
+  .composer textarea { max-height: 13dvh; }
+}
+.remoteNotice { display: block; margin: 0 0 6px; overflow-wrap: anywhere; }
+.preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 55dvh;
+  padding: 14px 18px;
+  border-top: 1px solid var(--aork-border);
+  overflow-wrap: anywhere;
+}
+.preview > p { font-size: 12px; color: var(--aork-muted); }
+.payloads { overflow: auto; }
+.payloads small { display: block; }
+.payloads pre {
+  padding: 10px 12px;
+  background: var(--aork-bg-subtle);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: 10px;
+  font: inherit;
+  margin: 8px 0;
+}
+.preview footer { display: flex; gap: 8px; justify-content: flex-end; }
+.groupItems { flex: 1; padding: 14px 20px; overflow: auto; overflow-wrap: anywhere; }
+.groupItems article { padding: 12px 0; border-bottom: 1px solid var(--aork-border); }
+.groupItems article > button { text-align: left; width: 100%; }
+.groupItems article > button small { display: block; margin-top: 4px; }
+.groupItems form { display: grid; gap: 12px; }
+.groupItems form label, .groupItems footer { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.groupItems footer { justify-content: flex-end; margin-top: 8px; }
+.groupItems form label select { flex: 1; }
+.groupItems :is(form input, form select, form textarea) {
+  border: 1px solid var(--aork-border-strong);
+  border-radius: 8px;
+  padding: 9px;
+  font: inherit;
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  min-width: 0;
+  width: 100%;
+}
+.groupItems .threadBar { margin: 0; }
+.dialog button.pending { margin: 8px 18px 0; background: var(--aork-info-soft); color: var(--aork-info-text); }
+@media (max-width: 540px) {
+  .groupItems { padding: 10px; }
+  .groupItems :is(form input, form select, form textarea) { font-size: 16px; }
+  .dialog[data-room=true] > header .faces { display: none; }
+}
+.replySettings { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
+.replySettings label, .replySettings select {
+  color: var(--aork-muted);
+  font-size: 12px;
+}
+.replySettings select {
+  min-width: 0;
+  max-width: 65%;
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  text-overflow: ellipsis;
+}
+.replySettings label { display: flex; align-items: center; flex: none; }
+.replySettings input { accent-color: var(--aork-primary); }
+.groupItems > .peerOption { margin-bottom: 12px; }

@@ -102,7 +102,7 @@ public final class NoticeService extends Service {
         private final int startId;
         private volatile WebSocket socket;
         private volatile OkHttpClient client;
-        private String stream, cursor;
+        private String stream, cursor, botGraph;
         private int backoff = 1;
 
         Subscription(Host host, int startId) {
@@ -145,6 +145,13 @@ public final class NoticeService extends Service {
                     return;
                 }
                 String graph = boot.getString("pluginGraphHash");
+                botGraph = null;
+                JSONArray plugins = boot.optJSONArray("plugins");
+                if (plugins != null) {
+                    for (int i = 0; i < plugins.length(); i++) {
+                        if ("bots".equals(plugins.getJSONObject(i).optString("id"))) botGraph = graph;
+                    }
+                }
                 if (cursor == null) {
                     JSONObject state = read("/api/snapshots/sessions.overview", graph);
                     stream = state.getString("streamId");
@@ -211,7 +218,10 @@ public final class NoticeService extends Service {
                             }
                             cursor = frame.getString("cursor");
                             ws.send(new JSONObject().put("kind", "ack").put("cursor", cursor).toString());
-                            for (TaskAlert item : alerts) announce(item);
+                            Map<String, JSONObject> policies = new HashMap<>();
+                            for (TaskAlert item : alerts) {
+                                if (running() && allowed(item, policies)) announce(item);
+                            }
                             break;
                         case "access":
                             stopSelf(startId);
@@ -227,6 +237,21 @@ public final class NoticeService extends Service {
                     reconnect();
                 }
             });
+        }
+
+        private boolean allowed(TaskAlert item, Map<String, JSONObject> policies) {
+            if (botGraph == null) return true;
+            if (!policies.containsKey(item.session)) {
+                JSONObject policy = null;
+                try {
+                    // TaskAlert accepts only URL-safe session IDs. Reuse a read just for this event page.
+                    policy = read("/api/snapshots/bots.notificationPolicy?sessionId=" + item.session, botGraph)
+                            .getJSONObject("snapshot").optJSONObject("notifications");
+                } catch (IOException | JSONException ignored) { /* Older hosts lack the optional policy. */ }
+                policies.put(item.session, policy);
+            }
+            JSONObject policy = policies.get(item.session);
+            return policy == null || (!policy.optBoolean("muted") && policy.optBoolean(item.notificationSetting(), true));
         }
 
         private void announce(TaskAlert item) {

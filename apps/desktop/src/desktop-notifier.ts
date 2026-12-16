@@ -20,6 +20,8 @@ export interface DesktopNotifierOptions {
   isFocused(): boolean;
   /** The Session's own facts, as the Host's public view has them. */
   describe(sessionId: string): Promise<SessionAddress | undefined>;
+  /** Whether a per-session preference allows this system banner. */
+  allow?(request: NotificationRequest): Promise<boolean>;
   /** Brings the window forward and opens the Session. */
   openSession(address: SessionAddress): void;
   /** Asks the platform for a notice. */
@@ -39,8 +41,9 @@ export function createDesktopNotifier(options: DesktopNotifierOptions): DesktopN
       void (async () => {
         // The Session's own name belongs to the notice; a Host that cannot answer it costs the
         // notice its name, never the notice itself.
+        const allowed = options.allow?.(request).catch(() => true);
         const address = await options.describe(request.sessionId).catch(() => undefined);
-        if (options.isFocused()) return;
+        if ((allowed && !await allowed) || options.isFocused()) return;
         const text = notificationText(request, address?.name);
         options.log.write('notification.requested', {
           kind: request.kind,

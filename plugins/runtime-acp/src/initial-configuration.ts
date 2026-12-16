@@ -1,3 +1,4 @@
+import { AorkError } from '@aork/sdk';
 import * as acp from '@agentclientprotocol/sdk';
 import type { ConfigurationChange } from '@aork/contracts/input';
 import { negotiatedInput } from './negotiated.js';
@@ -46,4 +47,35 @@ export async function applyInitialConfiguration(
     }
   }
   return { session: current, unavailable };
+}
+
+/** Apply explicitly requested options against the live Agent, which can replace the
+ * entire set of options when switching models. Check all values again before readiness. */
+export async function applyRequiredOptions(
+  agent: acp.ClientContext, session: acp.NewSessionResponse, choices: Record<string, string>,
+  bounded: <T>(request: Promise<T>, milliseconds: number) => Promise<T>,
+) {
+  const unavailable = () => new AorkError('RUN_REQUIRED_OPTIONS_UNAVAILABLE', 'Agent 无法应用指定的启动选项。', 409);
+  const model = negotiatedInput(undefined, session).configOptions.find(option => option.category === 'model');
+  function resolve(id: string) {
+    const current = negotiatedInput(undefined, session);
+    return current.configOptions.find(option => id === '$mode' ? option.category === 'mode' : option.id === id);
+  }
+  const priority = (key: string) => key === '$mode' ? 2 : key === model?.id ? 0 : 1;
+  for (const [key, value] of Object.entries(choices).sort(([a], [b]) => priority(a) - priority(b))) {
+    const option = resolve(key);
+    if (!option && key !== '$mode') throw unavailable();
+    if (option?.type === 'boolean' && value !== 'true' && value !== 'false') throw unavailable();
+    const change: ConfigurationChange = option
+      ? { kind: 'option', configId: option.id, value: option.type === 'boolean' ? value === 'true' : value }
+      : { kind: 'mode', modeId: value };
+    const next = await applyInitialConfiguration(agent, session, [change], bounded);
+    if (next.unavailable) throw unavailable();
+    session = next.session;
+  }
+  for (const [key, value] of Object.entries(choices)) {
+    const actual = resolve(key)?.currentValue ?? (key === '$mode' ? session.modes?.currentModeId : undefined);
+    if (actual === undefined || String(actual) !== value) throw unavailable();
+  }
+  return session;
 }

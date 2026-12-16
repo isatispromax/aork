@@ -35,6 +35,12 @@ final class TaskAlert {
         return new TaskAlert("done:" + turn, "任务已完成", session, "");
     }
 
+    String notificationSetting() {
+        if (key.startsWith("done:")) return "taskComplete";
+        if (key.startsWith("approval:") || key.startsWith("input:")) return "needsPermission";
+        return "couldNotFinish";
+    }
+
     String fragment(String workspace) {
         return "#" + (workspace != null && workspace.matches(ID) ? "workspace=" + workspace + "&" : "")
                 + "session=" + session + target;

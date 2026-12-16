@@ -187,3 +187,14 @@
   .editor :is(input, select, textarea) { font-size: 16px; }
   .bar { flex-wrap: wrap; }
 }
+
+.nav { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 1px; }
+.nav button { position: relative; flex-direction: column; gap: 3px; padding: 6px 0; white-space: nowrap; }
+.nav b { position: absolute; right: 0; top: 0; }
+.panel .notice { width: 100%; justify-content: flex-start; background: var(--aork-info-soft); margin-bottom: 6px; }
+.note { white-space: pre-wrap; overflow-wrap: anywhere; }
+@container bot-panel (max-width: 290px) {
+  .nav { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .nav button { flex-direction: row; }
+  .nav b { position: static; }
+}

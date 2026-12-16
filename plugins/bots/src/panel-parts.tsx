@@ -5,6 +5,9 @@ import { command } from './data.js';
 import css from './panel.module.css';
 
 const paths = {
+  files: 'M3 5h7l2 2h9v12H3z M3 10h18',
+  items: 'M8 5h12M8 12h12M8 19h12M3 5l1 1 2-3M3 12l1 1 2-3M3 19l1 1 2-3',
+  connectors: 'M7 3v5m7-5v5M4 8h13v3a6.5 6.5 0 0 1-13 0zM10.5 18v1q0 3 3 3h7',
   home: 'M3 10 12 3l9 7v10H15v-7H9v7H3z',
   chat: 'M3 4h14v11H9l-5 4v-4H3z M20 9h1v11l-4-3h-5',
   clock: 'M20.5 12a8.5 8.5 0 1 1-17 0 8.5 8.5 0 1 1 17 0 M12 7v5l3 2',

@@ -43,12 +43,16 @@ test('a sidebar Bot carries its purpose and edited memory into a new chat while 
     await expect(home(page)).toBeVisible();
     const homeId = selectedSession(page);
     expect(homeId).toBeTruthy();
+    await expect(completedTurn(page, 1)).toContainText('Negotiated answer', { timeout: 15_000 });
+    const homeSession = (await (await host.query()).json()).sessions.find((entry: { session: { id: string } }) => entry.session.id === homeId).session;
+    expect(homeSession.workspace.directory).not.toBe(workspace.directory);
+    expect(homeSession.workspace.managedBy).toBe('bots');
 
     const input = page.getByRole('textbox', { name: '消息输入', exact: true });
     await input.fill('列出上周的更新');
     await input.press('Enter');
-    await expect(completedTurn(page, 1)).toContainText('Negotiated answer', { timeout: 15_000 });
-    await expect(completedTurn(page, 1)).not.toContainText('整理发布日志');
+    await expect(completedTurn(page, 2)).toContainText('Negotiated answer', { timeout: 15_000 });
+    await expect(completedTurn(page, 2)).not.toContainText('整理发布日志');
     await button(home(page), '记忆').click();
     const memory = home(page).getByLabel('长期记忆');
     await memory.fill('按模块分组，保留版本号');
@@ -68,7 +72,8 @@ test('a sidebar Bot carries its purpose and edited memory into a new chat while 
     const answer = page.locator('article[data-state="completed"]').filter({ hasText: '总结本周的进展' });
     await expect(answer).toContainText('Negotiated answer', { timeout: 15_000 });
     await expect(answer).not.toContainText('按模块分组，保留版本号');
-    const requests = await prompts(workspace.directory);
+    const [intro, ...requests] = await prompts(homeSession.workspace.directory);
+    expect(intro).toContain('整理发布日志');
     expect(requests).toHaveLength(2);
     expect(requests[0]).toContain('整理发布日志');
     expect(requests[0]).not.toContain('按模块分组，保留版本号');
@@ -77,7 +82,7 @@ test('a sidebar Bot carries its purpose and edited memory into a new chat while 
 
     await button(rail(page), '小舟').click();
     await expect.poll(() => selectedSession(page)).toBe(homeId);
-    await expect(completedTurn(page, 1)).toContainText('列出上周的更新');
+    await expect(completedTurn(page, 2)).toContainText('列出上周的更新');
     expect(await expectNoHorizontalOverflow(page)).toBe(true);
     expect(errors).toEqual([]);
   } finally { await page.goto('about:blank').catch(() => {}); await host.close(); }
@@ -217,6 +222,7 @@ test('an open group shows both formatted replies exactly once even when event de
     const { workspace, room } = await createGroup(page, host, agent);
     const log = room.getByRole('log', { name: '群聊记录' });
     await expect(log).toContainText('一起处理一个任务');
+    await button(room, '全部').click();
     silent = true;
     await room.getByLabel('群聊消息').fill('请各自检查');
     await room.getByRole('button', { name: /^发送/ }).click();

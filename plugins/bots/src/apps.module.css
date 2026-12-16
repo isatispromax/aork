@@ -1,0 +1,15 @@
+.app {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding-top: 9px;
+  border-top: 1px solid var(--aork-border);
+  overflow-wrap: anywhere;
+}
+.operations { max-height: 280px; overflow-y: auto; overscroll-behavior: contain; }
+.operations label { padding: 7px 4px; cursor: pointer; }
+.operations label:hover { background: var(--aork-hover); }
+.operations label input { flex-shrink: 0; align-self: flex-start; margin-top: 3px; }
+.operations span span { display: block; font-weight: normal; }
+.operations b { font-weight: 550; }
+.operations b[data-write=true] { color: var(--aork-danger-text); }

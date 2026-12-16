@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { UiRuntime } from '@aork/sdk/client';
+import { interactionTargetSchema } from '@aork/contracts/interaction';
 import { sessionsProjectionSchema } from '@aork/contracts/session';
 import type { InputDiagnostic } from '@aork/contracts/structured-input';
 
@@ -49,13 +50,15 @@ function useRequestSnapshot<T, R>(
 }
 
 /** Every request of this Session, the one the address names, and their own failures. */
-export function useRequests<T extends RequestRecord>(runtime: UiRuntime, key: SelectionKey, parse: (value: unknown) => T) {
+export function useRequests<T extends RequestRecord>(runtime: UiRuntime, key: SelectionKey, parse: (value: unknown) => T, context?: unknown) {
     const selection = useSelection();
-    const sessionId = selection.get('session');
-    const requested = sessionId ? selection.get(key) : null;
+    const embedded = context != null;
+    const target = embedded ? interactionTargetSchema.safeParse(context).data : undefined;
+    const sessionId = embedded ? target?.sessionId ?? null : selection.get('session');
+    const requested = embedded ? target?.requestId ?? null : sessionId ? selection.get(key) : null;
     // Stable per parse function: a new history reader every render would resubscribe after every snapshot.
     const parseHistory = useCallback((value: RequestHistory<unknown>): RequestHistory<T> => ({ ...value, interactions: value.interactions.map(parse) }), [parse]);
-    const history = useRequestSnapshot(runtime, key === 'input' ? 'interactions.inputHistory' : 'interactions.history', 'sessionId', sessionId, parseHistory);
+    const history = useRequestSnapshot(runtime, key === 'input' ? 'interactions.inputHistory' : 'interactions.history', 'sessionId', embedded ? null : sessionId, parseHistory);
     const detail = useRequestSnapshot(runtime, 'interactions.request', 'id', requested, parse);
     const detailValue = detail?.value;
     const selected = detailValue?.sessionId === sessionId && detailValue?.id === requested ? detailValue : undefined;

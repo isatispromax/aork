@@ -1,11 +1,26 @@
+import type { ToolRef } from '@aork/contracts/tools';
 import type { Schedule } from './schedule.js';
 
 export interface Bot {
+  /** The Host-owned folder. workspaceId identifies its registration. */
+  homeDirectory?: string | undefined;
+  homeIdentity?: { device: string; inode: string } | undefined;
+  inboxWorkspaceId?: string | undefined;
+  homeRevision?: string | undefined;
+  homeError?: string | undefined;
+  targetWorkspaceId?: string | undefined;
+  kickoff?: 'blank' | 'template' | 'import' | undefined;
+  kickoffJobId?: string | undefined;
   id: string;
   name: string;
   avatar: string;
   purpose: string;
   memory: string;
+  abilities?: { name: string; text: string }[] | undefined;
+  configuration?: Record<string, string> | undefined;
+  toolsEnabled?: boolean | undefined;
+  appsEnabled?: boolean | undefined;
+  workspaceTools?: ToolRef[] | undefined;
   workspaceId: string;
   providerId: string;
   profileId: string;
@@ -15,11 +30,17 @@ export interface Bot {
   updatedAt: string;
 }
 export interface Chat {
+  /** Kept on the link even after the job leaves the recent-activity window. */
+  external?: boolean;
+  configuration?: Record<string, string>;
+  toolsEnabled?: boolean;
+  appHomeId?: string;
+  workspaceTools?: ToolRef[];
   sessionId: string;
   botId: string;
   workspaceId: string;
   name: string;
-  kind: 'home' | 'chat' | 'automation' | 'group';
+  kind: 'home' | 'chat' | 'automation' | 'group' | 'worker';
   createdAt: string;
 }
 export interface Automation {
@@ -28,6 +49,7 @@ export interface Automation {
   name: string;
   prompt: string;
   schedule: Schedule;
+  groupId?: string | undefined;
   reuseSession?: boolean | undefined;
   enabled: boolean;
   lastError?: string | undefined;
@@ -39,6 +61,8 @@ export interface Group {
   memberIds: string[];
 }
 export interface Job {
+  connectorId?: string;
+  peer?: boolean;
   id: string;
   botId: string;
   sessionId: string;
@@ -60,6 +84,8 @@ export interface Post {
 }
 export interface BotsOverview {
   timeZone: string;
+  queueFollowUps?: boolean;
+  notes?: { id: string; botId: string; sessionId: string; text: string }[];
   enabled: boolean;
   bots: Bot[];
   chats: Chat[];

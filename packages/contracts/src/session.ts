@@ -143,7 +143,11 @@ export type DeletedSessionFact = z.infer<typeof deletedSessionFactSchema>;
  * preparation, with a final caller check so a paused or removed job cannot race its commit. */
 export interface SessionAutomation {
   prepareSession(principal: string, choice: { workspaceId: string; profileId?: string | undefined; providerId?: string | undefined }): Promise<string>;
-  createSession(tx: SyncTransaction, principal: string, spec: { name?: string; workspaceId: string; profileId: string }): Session;
+  createSession(tx: SyncTransaction, principal: string, spec: {
+    name?: string; workspaceId: string; profileId: string; tools?: import('./tools.js').ToolRef[];
+    /** Copy completed conversation history only within the same Workspace and identity. */
+    continueFrom?: string;
+  }): Session;
   hasCurrentProfile(tx: SyncTransaction, session: Session): boolean;
   /** Always creates a fresh Run. A concurrent interactive start wins or loses admission atomically. */
   startRun(principal: string, sessionId: string, guard: (tx: SyncTransaction, runId: string) => void): Promise<void>;
@@ -151,12 +155,16 @@ export interface SessionAutomation {
    * Without a Turn ID, only a Run that has not accepted an input can be stopped. */
   stopIfIdle(principal: string, sessionId: string, runId: string, turnId?: string): void;
   /** The expected predecessor protects an unattended send from intervening user input. Null means an unused chat. */
-  sendText(principal: string, sessionId: string, text: string, guard: (tx: SyncTransaction, turn: Turn) => void, expected: { runId: string; turnId: string | null }): Promise<Turn>;
+  sendText(principal: string, sessionId: string, text: string, guard: (tx: SyncTransaction, turn: Turn) => void, expected: { runId: string; turnId: string | null; attachments?: import('./input.js').AttachmentReference[] | undefined }): Promise<Turn>;
   /** Withdraws an accepted input in the caller's cancellation transaction only before dispatch. */
   removeIfQueued(tx: SyncTransaction, principal: string, sessionId: string, turnId: string): boolean;
+  /** Cancel only this owned Turn, never a later interactive input on the same Run. */
+  cancelTurn(tx: SyncTransaction, principal: string, sessionId: string, turnId: string): boolean;
   inspect(principal: string, sessionId: string, tx?: SyncTransaction): {
     session: Session;
     runState: SessionEntry['execution']['state'];
+    /** A ready Run may be reused, but the caller must pin the exact Run and last Turn. */
+    runId?: string | undefined;
     /** The most recently accepted Turn, excluding removed inputs. */
     turn?: Turn | undefined;
     dispatchPaused: boolean;
@@ -164,12 +172,15 @@ export interface SessionAutomation {
   /** Completed replies contain up to 8,000 characters of Agent text. A transcript can opt
    * into the same public text for a live Turn. Thoughts and tool output are excluded. */
   readTurn(principal: string, sessionId: string, turnId: string, tx?: SyncTransaction | ReadSnapshot,
-    options?: { includePartial: boolean }): { turn: Turn; reply: string } | undefined;
+    options?: { includePartial: boolean; includeInput?: boolean }): { turn: Turn; reply: string; input?: string | undefined } | undefined;
   /** A synchronous read at input acceptance and dispatch. Return undefined for unrelated
    * Sessions or throw to refuse a message. The prefix never becomes a user transcript entry. */
-  registerContextProvider(owner: OwnerDescriptor, provider: (tx: SyncTransaction, principal: string, sessionId: string) => string | undefined): () => void;
+  registerContextProvider(owner: OwnerDescriptor, provider: (tx: SyncTransaction, principal: string, sessionId: string) => string | undefined,
+    requiredOptions?: (tx: SyncTransaction, principal: string, sessionId: string) => Record<string, string> | undefined): () => void;
 }
 export interface SessionsService {
+  /** Includes inactive and archived sessions when determining whether a managed checkout may retire. */
+  isOnlySessionInWorkspace?(tx: SyncTransaction, workspaceId: string, sessionId: string): boolean;
   readonly automation?: SessionAutomation;
   /** Only live completion creates this fact; carried history is never a completion. */
   readonly replyFacts: FactSource<CompletedReplyFact>;

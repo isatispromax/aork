@@ -96,6 +96,7 @@ export const persistence: RepositoryDeclaration = {
       WHERE reply.session_id = ? AND json_extract(turn.record, '$.inherited') IS NOT 1 ORDER BY reply.rowid DESC LIMIT 1`, mode: 'read' },
     replyMessages:{sql:`SELECT record FROM ${namespace}messages WHERE session_id=? AND json_extract(record,'$.turnId')=? AND json_extract(record,'$.role')='agent' AND json_extract(record,'$.sequence')>? ORDER BY json_extract(record,'$.sequence') LIMIT 51`,mode:'read'},
     agentMessageCount:{sql:`SELECT count(*) AS count FROM ${namespace}messages WHERE session_id=? AND json_extract(record,'$.turnId')=? AND json_extract(record,'$.role')='agent'`,mode:'read'},
+    workspaceSessions: { sql: `SELECT id FROM ${namespace}sessions WHERE json_extract(record,'$.workspaceId')=? LIMIT 2`, mode: 'read' },
     allSessions:{sql:`SELECT principal, record FROM ${namespace}sessions ORDER BY rowid`,mode:'read'},
 
     input:{sql:`SELECT record FROM ${namespace}inputs WHERE id=?`,mode:'read'},
@@ -238,6 +239,10 @@ export function sessionRepository(binding: OwnerRepository) {
     tool:(id:string,tx?:SyncTransaction|ReadSnapshot)=>{const row=binding.all<{record:string}>('tool',[id],tx)[0];return row?JSON.parse(row.record) as SessionTimeline['tools'][number]:undefined;},
     plan:(id:string,tx?:SyncTransaction|ReadSnapshot)=>{const row=binding.all<{record:string}>('plan',[id],tx)[0];return row?JSON.parse(row.record) as PlanEntry[]:undefined;},
     putPlan(tx:SyncTransaction,id:string,entries:PlanEntry[]){binding.run(tx,'putPlan',[id,JSON.stringify(entries)]);},
+    isOnlySessionInWorkspace(tx: SyncTransaction, workspaceId: string, sessionId: string) {
+      const rows = binding.all<{ id: string }>('workspaceSessions', [workspaceId], tx);
+      return rows.length === 1 && rows[0]!.id === sessionId;
+    },
     allSessions:()=>binding.all<{principal:string;record:string}>('allSessions').map(row=>({principal:row.principal,session:sessionSchema.parse(JSON.parse(row.record))})),
 
     replyMessages(sessionId:string,turnId:string,after:number,tx?:SyncTransaction|ReadSnapshot){return binding.all<{record:string}>('replyMessages',[sessionId,turnId,after],tx).map(row=>JSON.parse(row.record) as SessionTimeline['messages'][number]);},

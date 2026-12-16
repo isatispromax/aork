@@ -42,6 +42,8 @@ export interface ToolDefinition<T = unknown> extends ToolRef {
     writerCoverage?:'invocation'|'unknown';
 }
 export interface ToolContext {
+    /** Host-captured Session identity. Never supplied by tool arguments. */
+    readonly sessionId?: string;
     readonly signal: AbortSignal;
     readonly run: Readonly<ToolRunRef>;
     readonly turnId?: string;

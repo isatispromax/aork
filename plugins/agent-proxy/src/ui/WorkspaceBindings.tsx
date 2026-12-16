@@ -50,7 +50,7 @@ export interface WorkspaceBindingsProps {
 
 export function WorkspaceBindings({ runtime, agent, bindings, providers, globalBinding, status, profileAuthentications, focusWorkspaceId, onChanged }: WorkspaceBindingsProps) {
   const workspaces = usePolled<WorkspaceOverview>(runtime, 'workspace.overview', 5000);
-  const workspaceList: readonly Workspace[] = workspaces.value?.workspaces ?? [];
+  const workspaceList: readonly Workspace[] = workspaces.value?.workspaces.filter(item => !item.managedBy) ?? [];
 
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState('');
   const [draftMode, setDraftMode] = useState<BindingMode>(INHERIT_MODE);

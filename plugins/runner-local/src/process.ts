@@ -102,6 +102,7 @@ export function managedProcess(launch: Launch, onStop: (confirmed: boolean) => v
     stdout: child.stdout,
     stdin: child.stdin,
     exited,
+    get exitCode() { return child.exitCode; },
     identity: Object.freeze({ pid, group: pid }),
     registerJob(cancel) {
       if (stopping) throw new AorkError('RUNNER_STOPPING', 'Run is stopping and cannot accept new work', 409);

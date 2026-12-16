@@ -1,0 +1,12 @@
+.tools p, .options small { display: block; font-size: 12px; color: var(--aork-muted); overflow-wrap: anywhere; }
+.tools p { margin: 6px 0; }
+.tools p[role=alert], .unavailable { color: var(--aork-danger-text); }
+.options { max-height: min(250px, 35dvh); overflow: auto; margin-block: 4px; scrollbar-width: thin; }
+.options label, .unavailable { display: flex; padding: 8px; align-items: flex-start; gap: 8px; border-radius: 8px; }
+.options label + label { border-top: 1px solid var(--aork-border); }
+.options label:hover { background: var(--aork-hover); }
+.options input { flex: none; margin: 3px 0; accent-color: var(--aork-primary); }
+.options span, .unavailable span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.options strong { color: var(--aork-muted); font-weight: 500; font-size: 12px; }
+.options strong[data-access=write] { color: var(--aork-danger-text); }
+.unavailable { background: var(--aork-danger-soft); align-items: center; }

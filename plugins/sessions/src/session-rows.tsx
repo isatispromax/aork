@@ -103,6 +103,8 @@ function Rows({ runtime, ctx }: { runtime: UiRuntime; ctx: SessionRowsContext })
     };
     return (data.projection?.sessions ?? []).filter((entry) => {
       if (entry.session.status === 'archived') return false;
+      // While registered the Bot owns this row. After deletion the retained history is ungrouped.
+      if (entry.session.workspace.managedBy === 'bots' && (!data.workspaces || registered.has(entry.session.workspaceId))) return false;
       if (scope.kind === 'group') {
         // Until the Workspace list lands nothing is known to be ungrouped: the bucket waits for it.
         if (scope.workspaceId === null) return data.workspaces !== undefined && !registered.has(entry.session.workspaceId);

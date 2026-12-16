@@ -96,6 +96,8 @@ public class MobileShellTest {
     @Test public void alertLinksOpenTheMatchingWorkspaceAndSession() {
         TaskAlert permission = TaskAlert.from("interactions.changed", "id-1", "pending", "s1", "", "");
         TaskAlert question = TaskAlert.from("interactions.inputChanged", "id-2", "pending", "s2", "", "");
+        assertEquals("needsPermission", permission.notificationSetting());
+        assertEquals("needsPermission", question.notificationSetting());
         assertEquals("#workspace=w1&session=s1&interaction=id-1", permission.fragment("w1"));
         assertEquals("#workspace=w2&session=s2&input=id-2", question.fragment("w2"));
         assertTrue(TaskAlert.validFragment(question.fragment("w2")));
@@ -108,6 +110,9 @@ public class MobileShellTest {
     @Test public void duplicateCompletionFactsShareOneNotificationKey() {
         TaskAlert complete = TaskAlert.from("sessions.turnChanged", "turn1", "completed", "s1", "", "");
         TaskAlert reply = TaskAlert.from("sessions.replyCompleted", "a1", "", "s1", "turn1", "a1");
+        assertEquals("taskComplete", reply.notificationSetting());
+        assertEquals("couldNotFinish", TaskAlert.from("sessions.turnChanged", "turn1", "failed", "s1", "", "").notificationSetting());
+        assertEquals("couldNotFinish", TaskAlert.from("sessions.runChanged", "run1", "unknown", "s1", "", "").notificationSetting());
         assertEquals(complete.key, reply.key);
         assertNotEquals(complete.key, TaskAlert.from("sessions.turnChanged", "turn1", "failed", "s1", "", "").key);
         assertNull(TaskAlert.from("sessions.turnChanged", "turn1", "running", "s1", "", ""));

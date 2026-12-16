@@ -164,3 +164,128 @@
   .rail input[type=search], .dialog :is(input:not([type=checkbox]), textarea, select) { font-size: 16px; }
   .dialog .schedule, .dialog .footer { flex-wrap: wrap; }
 }
+
+/* Per-Bot launch options and locally reviewed imports. */
+.dialog input[type=file][hidden] { display: none; }
+.dialog .fields > .hint { margin: 0; white-space: normal; }
+.dialog .fields > .stale { justify-content: space-between; white-space: normal; overflow-wrap: anywhere; }
+.stale button { flex: none; }
+.dialog summary { cursor: pointer; color: var(--aork-text-secondary); font-weight: 550; overflow-wrap: anywhere; }
+.dialog summary + * { margin-top: 8px; }
+.dialog pre {
+  padding: 10px; white-space: pre-wrap; font-size: 12px; max-height: 210px; overflow: auto;
+  background: var(--aork-background); border-radius: 8px; overflow-wrap: anywhere; margin-bottom: 0;
+}
+.abilities > div { margin-block: 8px; }
+.abilities > div > div, .abilities > div:last-child:has(select) { display: flex; gap: 6px; align-items: center; }
+.abilities button { flex: none; }
+.abilities textarea { margin-top: 4px; }
+.transferButtons, .importSource { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.transferButtons { margin: -4px -8px; }
+.transfer p { margin: 0; }
+.transfer details { margin-top: 4px; }
+.transfer .footer a { border-radius: 7px; padding: 6px 12px; text-decoration: none; }
+.transfer .footer a:hover { background: var(--aork-primary-hover); }
+.transfer .schedule, .dialog .schedule span { min-width: 0; overflow-wrap: anywhere; }
+.transfer .schedule input { flex-shrink: 0; }
+.importSource { padding: 12px; border-radius: 10px; background: var(--aork-background); }
+.count {
+  padding: 1px 5px; background: var(--aork-primary-fill); color: var(--aork-on-primary);
+  font-size: 11px; line-height: 15px; font-weight: 550; border-radius: 9px;
+}
+.rail .row[data-drop=true] { box-shadow: inset 0 0 0 1px var(--aork-primary); }
+.order button:nth-of-type(1) svg { transform: rotate(-90deg); }
+.order button:nth-of-type(2) svg { transform: rotate(90deg); }
+.row .order { display: flex; flex: none; }
+.card .order button { padding: 4px; }
+@media (max-width: 550px) {
+  .card > .order { gap: 4px; padding: 10px; }
+  .card .order button { min-width: 34px; min-height: 38px; }
+  .card .order span { padding-inline: 5px; }
+}
+
+.settings .remote { margin-top: 20px; }
+.remote :is(input, select) {
+  font: inherit; color: inherit; border: 1px solid var(--aork-border); background: var(--aork-background);
+  border-radius: 7px; padding: 7px 10px; display: block; width: 100%; margin-top: 8px;
+}
+.remote small { margin-top: 4px; }
+.remote b { letter-spacing: .12em; font-variant-numeric: tabular-nums; }
+.remote button { color: var(--aork-primary); }
+.remote form button { margin-top: 6px; }
+@media (max-width: 520px) {
+  .remote > div { gap: 6px; padding: 10px 12px; flex-wrap: wrap; }
+  .remote > div > span { flex-basis: 100%; }
+}
+
+/* The mascot and its accessories share one square crop, independent of list row styling. */
+.tile { display: inline-block; position: relative; overflow: hidden; vertical-align: middle; isolation: isolate; flex: none !important; }
+.tile img { width: 100%; height: 100%; display: block; }
+.tile[data-dark=true] > :first-child { filter: drop-shadow(0 0 1px #fff); }
+.pictures { display: grid; gap: 12px; }
+.swatches, .pictureTools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pictureTools > span { flex: 1; }
+.dialog .swatches button, .dialog .swatches input[type=color] {
+  flex: none; width: 27px; height: 27px; min-height: 27px; padding: 2px; border-radius: 50%; border: 1px solid var(--aork-border);
+}
+.swatches button[aria-pressed=true] { outline: 2px solid var(--aork-primary); outline-offset: 1px; }
+.swatches svg { color: #141d2a; filter: drop-shadow(0 0 1px #fff); }
+.dialog .swatches input[type=color] { cursor: pointer; border-radius: 6px; }
+.outfits { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+.outfits button { padding: 6px 1px; display: flex; flex-direction: column; font-size: 12px; }
+.outfits button[aria-pressed=true] { background: var(--aork-selected); }
+.dialog .resetOptions { color: var(--aork-primary); justify-self: start; padding: 0; font-size: 12px; }
+.computer, .pictureTools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.computer > span { min-width: 0; flex: 1 1 130px; overflow-wrap: anywhere; }
+.computer strong { font-weight: 550; }
+.computer small { display: block; font-size: 12px; color: var(--aork-muted); user-select: text; }
+.computer button { flex: none; color: var(--aork-primary); }
+.shortcuts { display: flex; flex-wrap: wrap; margin-inline: -8px; }
+.shortcuts small { flex: 1 0 100%; padding-inline: 8px; }
+.sources { max-height: 192px; overflow-y: auto; }
+.sources label, .noticeFields label { padding-block: 5px; }
+.sectionHeading { color: var(--aork-muted); font-weight: 550; font-size: 12px; margin: 0; overflow-wrap: anywhere; }
+.dialog .sectionHeading { padding-top: 12px; border-top: 1px solid var(--aork-border); }
+.settings .sectionHeading { margin: 20px 2px 6px; }
+.kickoff { margin: 0; font-size: 12px; color: var(--aork-text-secondary); }
+.switchConfirm { background: var(--aork-info-soft); padding: 12px; border-radius: 9px; text-align: right; }
+.switchConfirm p { margin: 0 0 10px; text-align: left; overflow-wrap: anywhere; }
+.rail .icon[data-filtered=true] { color: var(--aork-primary); }
+.unread { width: 6px; height: 6px; background: var(--aork-primary-fill); border-radius: 50%; flex: none; }
+.sideChat { display: inline-flex; align-items: center; flex: none; position: relative; }
+.sideChat > button { border: 0; color: var(--aork-muted); background: transparent; padding: 0; cursor: pointer; }
+.sideChat > button:first-of-type { width: 24px; }
+.sideChat > button:nth-of-type(2) { width: 16px; }
+.sideChat > button:nth-of-type(2) svg { transform: rotate(90deg); }
+.sideChat > .error { position: absolute; z-index: 1; right: 0; top: 100%; width: 172px; padding: 8px; background: var(--aork-surface); }
+.sideMenu:popover-open + .error { display: none; }
+.sideMenu, .optionsMenu {
+  position: fixed; inset: auto; width: min(212px, 100vw - 16px); margin: 0; padding: 6px;
+  color: var(--aork-text); background: var(--aork-menu); border: 1px solid var(--aork-border); border-radius: 11px;
+  box-shadow: var(--aork-menu-shadow); backdrop-filter: blur(12px); max-height: calc(100dvh - 16px); overflow-y: auto;
+  font: 13px/1.5 var(--aork-font, system-ui, sans-serif);
+}
+.sideMenu { width: min(250px, 100vw - 16px); max-height: min(270px, 100dvh - 16px); }
+.optionsMenu strong, .sideMenu strong, .sideMenu small { display: block; padding: 5px 9px; font-size: 12px; font-weight: 500; color: var(--aork-muted); }
+.rail .optionsMenu button, .optionsMenu label, .sideChat .sideMenu button {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  cursor: pointer; width: 100%; min-height: 31px; border: 0; border-radius: 6px; padding: 5px 9px;
+  color: inherit; background: transparent; text-align: start; font: inherit; overflow-wrap: anywhere;
+}
+.sideChat .sideMenu button:hover:not(:disabled), .optionsMenu label:hover { background: var(--aork-hover); }
+.sideChat .sideMenu button:disabled { opacity: .5; cursor: default; }
+.optionsMenu label { justify-content: flex-start; }
+.rail input[type=checkbox] { margin: 0; accent-color: var(--aork-primary); }
+.batch { padding: 4px; border: 1px solid var(--aork-border); border-radius: 9px; margin-block: 4px; }
+.batch button { padding: 3px 6px; font-size: 12px; }
+.batch > div { display: flex; align-items: center; flex-wrap: wrap; }
+.batch > div > span { min-width: 0; overflow-wrap: anywhere; max-height: 36vh; overflow-y: auto; }
+.batch small { display: block; margin-block: 4px; }
+.batch > div > button:last-child { color: var(--aork-danger-text); }
+.batchRow { display: flex; align-items: center; gap: 7px; cursor: pointer; padding: 6px; border-radius: 6px; }
+.batchRow:hover { background: var(--aork-hover); }
+@media (any-pointer: coarse) {
+  .sideChat > button:first-of-type, .sideChat > button:nth-of-type(2) { width: 30px; min-height: 40px; }
+  .rail .optionsMenu button, .optionsMenu label, .sideChat .sideMenu button, .noticeFields label, .sources label { min-height: 40px; }
+  .batchRow { min-height: 42px; }
+}

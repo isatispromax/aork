@@ -1,0 +1,31 @@
+import { expect, onTestFinished, test } from 'vitest';
+import { botHost } from './fixtures/bot-host.js';
+import { botTools } from '../plugins/bots/src/bot-tool-refs.js';
+import type { Bot, Chat, BotsOverview } from '../plugins/bots/src/types.js';
+
+test('approved workspace tools are frozen per personal Bot chat and excluded from group and remote requests', async () => {
+  const { command, snapshot, workspaceId, profileId, close } = await botHost();
+  onTestFinished(close);
+  const read = { id: 'workspace-tools.read_text', definitionVersion: '1' };
+  const selection = (sessionId: string) => snapshot('tools.session', { sessionId }).selection.tools;
+  const spec = { workspaceId, profileId, name: '记录员', avatar: 'A1', purpose: '整理待办' };
+  const bot = await command<Bot>('bots.create', { ...spec, workspaceTools: [read], toolsEnabled: true });
+  const expected = [...botTools, read];
+  expect(selection(bot.homeSessionId)).toEqual(expected);
+  expect(selection((await command<Chat>('bots.newChat', { id: bot.id })).sessionId)).toEqual(expected);
+  const other = await command<Bot>('bots.create', { ...spec, name: '设计' });
+  const { id } = await command('bots.saveGroup', { name: '产品组', memberIds: [bot.id, other.id] });
+  await command('bots.post', { groupId: id, text: '列出任务', recipientIds: [bot.id] });
+  await command('bots.peerAsk', { botId: bot.id, text: '进度' });
+  const jobs = snapshot<BotsOverview>('bots.overview').jobs;
+  expect(jobs).toHaveLength(2);
+  for (const job of jobs) expect(selection(job.sessionId)).toEqual([]);
+  const update = { ...spec, id: bot.id };
+  await expect(command('bots.update', { ...update, workspaceTools: botTools })).rejects.toThrow();
+  await expect(command('bots.update', { ...update, workspaceTools: [read, read] })).rejects.toThrow();
+  await expect(command('bots.update', { ...update, workspaceTools: [{ ...read, definitionVersion: '2' }] })).rejects.toThrow();
+  const next = await command<Bot>('bots.update', { ...update, workspaceTools: [] });
+  expect(next.homeSessionId).not.toBe(bot.homeSessionId);
+  expect(selection(next.homeSessionId)).toEqual(botTools);
+  expect(selection(bot.homeSessionId)).toEqual(expected);
+});

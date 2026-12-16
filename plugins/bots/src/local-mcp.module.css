@@ -1,0 +1,15 @@
+.row, .form {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  overflow-wrap: anywhere;
+}
+.row {
+  border-top: 1px solid var(--aork-border);
+  padding-top: 10px;
+}
+.form :is(input, textarea) {
+  font-family: var(--aork-font-mono, monospace);
+  width: 100%;
+  box-sizing: border-box;
+}

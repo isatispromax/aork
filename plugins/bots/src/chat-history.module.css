@@ -1,0 +1,28 @@
+.filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px; min-width: 0; }
+.line > button:first-child { min-width: 0; }
+.line > button.trigger { width: 30px; min-height: 32px; color: var(--aork-muted); }
+.detail { color: var(--aork-muted); font-size: 11px; }
+.menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  box-sizing: border-box;
+  width: min(258px, calc(100vw - 16px));
+  max-height: min(264px, calc(100dvh - 16px));
+  overflow: auto;
+  padding: 5px;
+  color: var(--aork-text);
+  background: var(--aork-surface);
+  border: 1px solid var(--aork-border);
+  border-radius: var(--aork-radius-md);
+  box-shadow: 0 8px 26px rgb(0 0 0 / 14%);
+}
+.menu > button { width: 100%; justify-content: flex-start; }
+.menu > button.danger { color: var(--aork-danger-text); }
+.menu > p { padding: 6px; }
+.menu button:disabled { opacity: .55; cursor: default; }
+@media (any-pointer: coarse) {
+  .line > button.trigger { width: 44px; min-height: 44px; }
+  .menu > button { min-height: 44px; }
+}

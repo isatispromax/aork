@@ -1,18 +1,28 @@
+import { ChatHistory, ChatRows } from './chat-history.js';
+import { LocalMcp } from './local-mcp.js';
+import { SideChatButton } from './setup-side-chat.js';
 import { useEffect, useState } from 'react';
 import { isSessionWorking, type SessionsProjection } from '@aork/contracts/session';
 import { openWorkbenchItem, type InspectorTabContext } from '@aork/contracts/workbench';
 import type { UiRuntime, ViewProps } from '@aork/sdk/client';
-import { command, newChat, openBot, useBots, useSessionId } from './data.js';
-import { Automations, type Editing } from './panel-automation.js';
+import { command, newChat, openBot, useBots, useBotShortcut, useSessionId } from './data.js';
+import { BotFiles } from './home-files.js';
+import { Automations, AutomationReports, type Editing } from './panel-automation.js';
 import { Fold, Icon, IconButton, stamp, useAction, usePending } from './panel-parts.js';
 import { describeSchedule } from './schedule.js';
+import { Items } from './items.js';
+import { needsYouCount } from './items-types.js';
+import { Workers } from './workers.js';
+import { PurposeReview } from './purpose.js';
+import { Upkeep } from './upkeep-panel.js';
+import { Connectors } from './connectors.js';
 import { BotForm } from './setup.js';
 import { BotAvatar } from './setup-avatar.js';
 import type { Bot, BotsOverview, Chat, Job } from './types.js';
 import css from './panel.module.css';
 
 type Entry = SessionsProjection['sessions'][number];
-const sections = { home: '主页', chat: '会话', clock: '自动化', memory: '记忆' } as const;
+const sections = { home: '主页', chat: '会话', items: '事项', clock: '自动化', files: '文件', connectors: '连接', memory: '记忆' } as const;
 type Page = keyof typeof sections;
 
 function useActivity(runtime: UiRuntime) {
@@ -59,24 +69,6 @@ function chatStatus(entry: Entry | undefined, job: Job | undefined): Status {
 }
 
 type Row = { chat: Chat; status: Status; title: string; at: string; error?: string | undefined };
-function ChatRows({ items, selected, open, limit = 8 }: {
-  items: Row[]; selected: string | null; open(chat: Chat): void; limit?: number;
-}) {
-  const [all, setAll] = useState(false);
-  return <>
-    {(all ? items : items.slice(0, limit)).map(({ chat, title, status, at, error }) =>
-      <button key={chat.sessionId} type="button" className={css.row} aria-current={selected === chat.sessionId || undefined}
-        onClick={() => open(chat)} title={title + ' · ' + labels[status]}>
-        <span className={css.indicator} data-state={status} aria-label={labels[status]} role="img">
-          {status === 'completed' && <Icon name="check" size={9} />}
-        </span>
-        <span className={css.title}>{title}{error && <span className={css.issue}>{error}</span>}</span>
-        <small>{stamp(at)}</small>
-      </button>)}
-    {!all && items.length > limit && <button className={css.more} onClick={() => setAll(true)}>显示其余 {items.length - limit} 条</button>}
-  </>;
-}
-
 function Memory({ bot, runtime }: { bot: Bot; runtime: UiRuntime }) {
   const [draft, setDraft] = useState<{ base: string; text: string }>();
   const [saved, setSaved] = useState<string>();
@@ -90,7 +82,11 @@ function Memory({ bot, runtime }: { bot: Bot; runtime: UiRuntime }) {
   return <form className={css.editor} onSubmit={event => {
     event.preventDefault();
     void run(async () => {
-      await command(runtime, 'bots.memory', { id: bot.id, memory: text, expectedMemory: draft?.base ?? bot.memory });
+      await command(runtime, 'bots.memory', { id: bot.id, memory: text, expectedMemory: draft?.base ?? bot.memory })
+        .catch(async error => {
+          if (bot.homeDirectory) await command(runtime, 'bots.refreshHome', { id: bot.id }).catch(() => undefined);
+          throw error;
+        });
       setSaved(text);
     });
   }}>
@@ -99,7 +95,11 @@ function Memory({ bot, runtime }: { bot: Bot; runtime: UiRuntime }) {
     <textarea aria-label="长期记忆" rows={12} value={text} disabled={busy} maxLength={8000} placeholder="例如，使用中文撰写代码审查报告，优先指出可能导致崩溃的问题。"
       onChange={event => { setSaved(undefined); setDraft({ text: event.target.value, base: draft?.base ?? bot.memory }); }} />
     {error && <p className={css.error} role="alert">{error}</p>}
-    {conflict && <p className={css.error} role="alert">记忆已在其他窗口更新。请先复制要保留的内容，再重新加载。</p>}
+    {conflict && <>
+      <p className={css.error} role="alert">记忆已在其他窗口更新。请比对最新内容后再保存。</p>
+      <details><summary>查看最新记忆</summary><textarea readOnly value={bot.memory} /></details>
+      <button type="button" disabled={busy} onClick={() => setDraft({ text, base: bot.memory })}>保留草稿，基于新版编辑</button>
+    </>}
     <div className={css.actions}>
       <span className={css.hint} role="status">{saved === text ? '已保存' : text.length + ' / 8000'}</span>
       {draft && (saved !== text || conflict) && <button type="button" disabled={busy} onClick={() => setDraft(undefined)}>{conflict ? '重新加载' : '撤销更改'}</button>}
@@ -112,6 +112,10 @@ function Home({ runtime, bot, data, inspector }: {
   runtime: UiRuntime; bot: Bot; data: BotsOverview; inspector: InspectorTabContext;
 }) {
   const [page, setPage] = useState<Page>('home');
+  useBotShortcut(bot.id, inspector.tab.sessionId, setPage);
+  const [search, setSearch] = useState('');
+  const [fileRequest, setFileRequest] = useState<{ path: string }>();
+  const [confirmReset, setConfirmReset] = useState(false);
   const [settings, setSettings] = useState(false);
   const [editing, setEditing] = useState<Editing>(null);
   const { sessions, requests, sessionError, pendingError } = useActivity(runtime);
@@ -123,6 +127,7 @@ function Home({ runtime, bot, data, inspector }: {
   const needs = requests.filter(request => links.has(request.sessionId));
   const pending = new Set(needs.map(request => request.sessionId));
   const jobs = data.jobs.filter(job => job.botId === bot.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const intro = jobs.find(job => job.id === bot.kickoffJobId && job.sessionId === bot.homeSessionId);
   const bySession = new Map(jobs.toReversed().map(job => [job.sessionId, job]));
   const automations = data.automations.filter(item => item.botId === bot.id);
   const next = automations.filter(item => item.enabled && item.nextAt).map(item => item.nextAt!).sort()[0];
@@ -140,8 +145,14 @@ function Home({ runtime, bot, data, inspector }: {
   const working = rows.filter(item => item.status === 'working');
   const planned = rows.filter(item => item.status === 'planned');
   const closed = rows.filter(item => ['completed', 'archived', 'failed', 'cancelled'].includes(item.status));
+  const notes = data.notes?.filter(note => note.botId === bot.id) ?? [];
+  const access = data.connectors?.filter(c => c.botId === bot.id).reduce((n, c) => n + c.requests.length, 0) ?? 0;
+  const counts: Partial<Record<Page, number>> = {
+    home: needs.length + Number(!!data.purposes?.[bot.id]), items: needsYouCount(data.items, bot.id), connectors: access, memory: notes.length,
+  };
+  const total = Object.values(counts).reduce((sum, value) => sum + value, 0);
   const summary = [
-    bot.paused && '已暂停', needs.length && needs.length + ' 项待处理', working.length && working.length + ' 项进行中',
+    bot.paused && '已暂停', total && total + ' 项待处理', working.length && working.length + ' 项进行中',
   ].filter(Boolean).join(' · ') || (next ? '空闲 · 下次 ' + stamp(next) : '空闲');
 
   function closeDrawer() {
@@ -155,14 +166,15 @@ function Home({ runtime, bot, data, inspector }: {
     setEditing(value);
     setPage('clock');
   }
-  const rowProps = { selected: tab.sessionId, open };
+  const rowProps = { selected: tab.sessionId, open, runtime, bot, sessions, jobs: bySession, labels,
+    pending: new Set(requests.map(request => request.sessionId)), sessionError: sessionError || pendingError };
   const create = () => void run(() => newChat(runtime, bot));
   return <section className={css.panel} aria-label="Bot 主页">
     <nav className={css.nav} aria-label="Bot 视图">
       {(Object.keys(sections) as Page[]).map(key =>
         <button key={key} type="button" aria-current={key === page ? 'page' : undefined} onClick={() => setPage(key)}>
           <Icon name={key} /><span>{sections[key]}</span>
-          {key === 'home' && needs.length > 0 && <b>{needs.length}</b>}
+          {!!counts[key] && <b>{counts[key]}</b>}
         </button>)}
     </nav>
     <header className={css.header}>
@@ -171,19 +183,29 @@ function Home({ runtime, bot, data, inspector }: {
         openBot(bot, undefined, !inspector.inspectorOverlay);
         closeDrawer();
       }}>
-        <span className={css.avatar} data-status={bot.paused ? 'paused' : needs.length ? 'waiting' : working.length ? 'working' : 'idle'}>
-          <BotAvatar avatar={bot.avatar} size={38} />
+        <span className={css.avatar} data-status={bot.paused ? 'paused' : total ? 'waiting' : working.length ? 'working' : 'idle'}>
+          <BotAvatar look={bot} avatar={bot.avatar} size={38} />
         </span>
         <span className={css.title}><strong>{bot.name}</strong><small>{summary}</small></span>
       </button>
-      <IconButton icon="plus" label="新建会话" disabled={busy || bot.paused} onClick={create} />
+      <SideChatButton runtime={runtime} bot={bot} label="新建会话" disabled={busy || bot.paused} />
       <IconButton icon={bot.paused ? 'run' : 'pause'} label={bot.paused ? '恢复 Bot' : '暂停 Bot'} disabled={busy}
         onClick={() => void run(() => command(runtime, 'bots.pause', { id: bot.id, paused: !bot.paused }))} />
       <IconButton icon="settings" label="Bot 设置" onClick={() => setSettings(true)} />
     </header>
     {error && <p role="alert" className={css.error}>{error}</p>}
     {(sessionError || pendingError) && <p className={css.error} role="status">部分会话或待处理请求暂时无法刷新。</p>}
+    {bot.homeError && <p role="alert" className={css.error}>{bot.homeError}
+      <button type="button" disabled={busy} onClick={() => void run(() => command(runtime, 'bots.refreshHome', { id: bot.id }))}>重新检查</button>
+    </p>}
     <div hidden={page !== 'home'} className={css.body}>
+      {intro?.status === 'failed' && <section className={css.task}>
+        <strong>首次对话未完成</strong>
+        <p className={css.hint}>{intro.error}</p>
+        <div className={css.actions}><button disabled={busy || bot.paused} onClick={() => void run(() =>
+          command(runtime, 'bots.retryIntro', { id: bot.id, jobId: intro.id }))}>重新开始引导</button></div>
+      </section>}
+      <AutomationReports bot={bot} jobs={jobs} chats={links} open={open} />
       {needs.length > 0 && <Fold title="需要你处理" count={needs.length}>
         {needs.map(item => <button key={item.id} className={css.row} disabled={pendingError}
           onClick={() => {
@@ -195,6 +217,10 @@ function Home({ runtime, bot, data, inspector }: {
           <small>{item.kind === 'form' ? '补充信息' : '权限确认'}</small>
         </button>)}
       </Fold>}
+      {access > 0 && <button type="button" className={css.notice} onClick={() => setPage('connectors')}>处理 {access} 项外部访问申请 →</button>}
+      {notes.length > 0 && <button type="button" className={css.notice} onClick={() => setPage('memory')}>审核 {notes.length} 条记忆建议 →</button>}
+      <PurposeReview runtime={runtime} bot={bot} data={data} open={open} />
+      <Upkeep runtime={runtime} bot={bot} data={data} compact onPage={setPage} />
       {working.length > 0 && <Fold title="进行中" count={working.length}><ChatRows {...rowProps} items={working} /></Fold>}
       {planned.length > 0 && <Fold title="计划中" count={planned.length}><ChatRows {...rowProps} items={planned} /></Fold>}
       {closed.length > 0 && <Fold title="已结束" count={closed.length}><ChatRows {...rowProps} items={closed} limit={3} /></Fold>}
@@ -202,6 +228,8 @@ function Home({ runtime, bot, data, inspector }: {
         <strong>{bot.purpose ? '职责' : '开始工作'}</strong>
         <p>{bot.purpose || '在主会话中描述第一项任务，或为这个 Bot 设置定时任务。'}</p>
       </div>}
+      <Items runtime={runtime} bot={bot} data={data} compact />
+      {page === 'home' && <Workers runtime={runtime} bot={bot} data={data} compact />}
       <Fold title="自动化" count={automations.length}
         action={<IconButton icon="plus" label="新建自动化" onClick={() => edit('new')} />}>
         {automations.map(item => <button key={item.id} className={css.row} onClick={() => edit(item)}>
@@ -213,13 +241,54 @@ function Home({ runtime, bot, data, inspector }: {
       </Fold>
     </div>
     <div hidden={page !== 'chat'} className={css.body}>
-      <Fold title="全部会话" count={rows.length}><ChatRows {...rowProps} items={rows} limit={20} /></Fold>
+      {confirmReset ? <div className={css.editor}>
+        <p className={css.hint}>新主会话会沿用职责和记忆，当前对话保留在历史中。</p>
+        <div className={css.actions}>
+          <button type="button" onClick={() => setConfirmReset(false)}>取消</button>
+          <button type="button" disabled={busy} className={css.primary} onClick={() => void run(async () => {
+            const chat = await command<Chat>(runtime, 'bots.resetHome', { id: bot.id });
+            setConfirmReset(false);
+            open(chat);
+          })}>确认新建</button>
+        </div>
+      </div> : <button className={css.notice} onClick={() => setConfirmReset(true)}>重新开始主会话</button>}
+      {page === 'chat' && <Workers runtime={runtime} bot={bot} data={data} />}
+      {page === 'chat' && <ChatHistory search={search} setSearch={setSearch} status={chatStatus} {...rowProps} />}
     </div>
     <div hidden={page !== 'clock'} className={css.body}>
-      <Automations runtime={runtime} bot={bot} automations={automations} editing={editing}
+      <Automations groups={data.groups} runtime={runtime} bot={bot} automations={automations} editing={editing}
         edit={edit} jobs={jobs} chats={links} open={open} timeZone={data.timeZone} />
     </div>
-    <div hidden={page !== 'memory'} className={css.body}><Memory runtime={runtime} bot={bot} /></div>
+    <div hidden={page !== 'items'} className={css.body}><Items runtime={runtime} bot={bot} data={data} /></div>
+    <div hidden={page !== 'connectors'} className={css.body}>
+      {page === 'connectors' && <LocalMcp runtime={runtime} bot={bot} />}
+      <Connectors runtime={runtime} bot={bot} data={data} active={page === 'connectors'} />
+    </div>
+    <div hidden={page !== 'files'} className={css.body}>
+      {bot.homeDirectory ? <BotFiles runtime={runtime} bot={bot} active={page === 'files'} request={fileRequest} /> :
+        <section className={css.editor}>
+          <h3>启用独立主目录</h3>
+          <p className={css.hint}>现有职责、记忆和技能将写入新目录。原工作区保留为关联目标，旧会话保留在历史中。</p>
+          <div className={css.actions}><button className={css.primary} disabled={busy} onClick={() => void run(async () => {
+            const updated = await command<Bot>(runtime, 'bots.ensureHome', { id: bot.id });
+            openBot(updated);
+          })}>创建主目录</button></div>
+        </section>}
+    </div>
+    <div hidden={page !== 'memory'} className={css.body}>
+      {notes.length > 0 && <Fold title="待审核的记忆" count={notes.length}>
+        {notes.map(note => <div key={note.id} className={css.task}>
+          <div className={css.note}>{note.text}</div>
+          <div className={css.actions}>
+            <button disabled={!links.has(note.sessionId)} onClick={() => open(links.get(note.sessionId)!)}>来源会话</button>
+            <button disabled={busy} onClick={() => void run(() => command(runtime, 'bots.reviewNote', { id: note.id, accept: false }))}>忽略</button>
+            <button disabled={busy} className={css.primary} onClick={() => void run(() => command(runtime, 'bots.reviewNote', { id: note.id, accept: true }))}>添加到记忆</button>
+          </div>
+        </div>)}
+      </Fold>}
+      <Memory runtime={runtime} bot={bot} />
+      <Upkeep runtime={runtime} bot={bot} data={data} onOpenFile={path => { setFileRequest({ path }); setPage('files'); }} />
+    </div>
     {settings && <BotForm runtime={runtime} bot={bot} close={() => setSettings(false)} />}
   </section>;
 }
@@ -243,7 +312,7 @@ export function BotBar({ runtime }: ViewProps) {
   if (!data?.enabled || !chat || !bot) return null;
   return <div className={css.bar}>
     <button className={css.barName} type="button" title="打开 Bot 主页" aria-label="打开 Bot 主页" onClick={() => openBot(bot, chat, true)}>
-      <BotAvatar avatar={bot.avatar} size={20} /><strong className={css.title}>{bot.name}</strong>
+      <BotAvatar look={bot} avatar={bot.avatar} size={20} /><strong className={css.title}>{bot.name}</strong>
       <Icon name="chevron" size={13} />
     </button>
     {bot.paused ? <>
@@ -251,7 +320,7 @@ export function BotBar({ runtime }: ViewProps) {
       <button type="button" disabled={busy} onClick={() => void run(() => command(runtime, 'bots.pause', { id: bot.id, paused: false }))}>恢复</button>
     </> : <>
       <span className={css.title} title={bot.purpose}>{bot.purpose || bot.providerId}</span>
-      <IconButton label="新建 Bot 会话" icon="plus" disabled={busy} onClick={() => void run(() => newChat(runtime, bot))} />
+      <SideChatButton runtime={runtime} bot={bot} label="新建 Bot 会话" disabled={busy} />
     </>}
     {error && <span className={css.error} role="alert">{error}</span>}
   </div>;

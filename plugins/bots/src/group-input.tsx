@@ -1,13 +1,13 @@
 import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { groupMention } from './addressing.js';
 import { BotAvatar } from './setup-avatar.js';
-import type { Bot } from './types.js';
+import type { GroupMember } from './group-types.js';
 import styles from './group.module.css';
 
 export function GroupInput({ input, draft, members, disabled, reason, change, send }: {
   input: RefObject<HTMLTextAreaElement | null>;
   draft: string;
-  members: Bot[];
+  members: GroupMember[];
   disabled: boolean;
   reason: string | undefined;
   change(text: string): void;
@@ -44,9 +44,9 @@ export function GroupInput({ input, draft, members, disabled, reason, change, se
         type="button" role="option" id={listId + '-' + position} tabIndex={-1}
         ref={position === active ? highlighted : undefined} aria-selected={position === active}
         onMouseDown={event => event.preventDefault()} onClick={() => choose(name)}>
-        {bot ? <BotAvatar avatar={bot.avatar} size={26} /> : <span className={styles.everyone}>@</span>}
+        {bot ? <BotAvatar avatar={bot.avatar} look={bot} size={26} /> : <span className={styles.everyone}>@</span>}
         <span className={styles.candidate}>{name}</span>
-        <small>{bot ? bot.providerId : '所有可用成员'}</small>
+        <small>{bot ? 'host' in bot ? '远程 · ' + bot.host : bot.providerId : '本机可用成员'}</small>
       </button>)}
     </div>}
     <textarea ref={input} rows={3} value={draft} maxLength={4000} disabled={disabled} aria-label="群聊消息"

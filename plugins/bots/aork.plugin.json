@@ -28,11 +28,25 @@
     "mascots/Q1.webp",
     "mascots/R3.webp",
     "mascots/S2.webp",
-    "mascots/T1.webp"
+    "mascots/T1.webp",
+    "mascots/outfits/artist.webp",
+    "mascots/outfits/detective.webp",
+    "mascots/outfits/hard-hat.webp",
+    "mascots/outfits/night-shift.webp",
+    "mascots/outfits/party.webp",
+    "mascots/outfits/reviewer.webp",
+    "mascots/outfits/scientist.webp",
+    "mascots/outfits/security.webp",
+    "mascots/outfits/tie.webp"
   ],
   "requires": [
-    "aork.sessions@1"
+    "aork.sessions@1",
+    "aork.tools@1",
+    "aork.agent.profiles@1",
+    "aork.workspace@1",
+    "aork.runner.local@1"
   ],
+  "optionalRequires": ["aork.runtime.acp@1"],
   "provides": [],
   "capabilities": [],
   "ui": {

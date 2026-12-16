@@ -10,6 +10,14 @@ import css from './mention.module.css';
 
 export function BotMention({ runtime, context }: ViewProps) {
   const draft = context as SessionDraftContext | undefined;
+  const { data } = useBots(runtime);
+  const setMode = draft?.setFollowupMode;
+  const isBot = data?.enabled && data.chats.some(chat => chat.sessionId === draft?.sessionId);
+  useLayoutEffect(() => {
+    if (!isBot || !setMode) return;
+    setMode(data?.queueFollowUps ? 'queue' : 'guide');
+    return () => setMode(undefined);
+  }, [setMode, isBot, data?.queueFollowUps]);
   if (!draft || typeof draft.text !== 'string' || typeof draft.replaceText !== 'function' || !draft.text.trimStart().startsWith('@')) return null;
   return <MentionActions key={draft.sessionId ?? draft.workspaceId ?? 'new'} runtime={runtime} draft={draft} />;
 }
@@ -54,12 +62,12 @@ function MentionActions({ runtime, draft }: { runtime: ViewProps['runtime']; dra
     {!!choices.length && <div className={css.choices}>
       {choices.map(bot => <button key={bot.id} type="button" aria-label={'提及 ' + bot.name} title={bot.purpose || bot.name}
         disabled={locked || bot.paused} onMouseDown={event => event.preventDefault()} onClick={() => draft.replaceText('@' + bot.name + ' ')}>
-        <BotAvatar avatar={bot.avatar} size={18} /><span>{bot.name}</span>{bot.paused && <small>已暂停</small>}
+        <BotAvatar avatar={bot.avatar} look={bot} size={18} /><span>{bot.name}</span>{bot.paused && <small>已暂停</small>}
       </button>)}
     </div>}
     <div className={css.line}>
       {target && text && <button type="button" className={css.send} disabled={locked || !!issue} onClick={() => ask(target.bot)}>
-        <BotAvatar avatar={target.bot.avatar} size={19} /><span>{busy ? '正在发送…' : '发给 ' + target.bot.name}</span>
+        <BotAvatar avatar={target.bot.avatar} look={target.bot} size={19} /><span>{busy ? '正在发送…' : '发给 ' + target.bot.name}</span>
       </button>}
       <span>{issue || (target && !text ? '请在名字后输入任务。' : 'Bot 会新开会话，只接收任务文字。')}回车仍发给当前 Agent。</span>
     </div>

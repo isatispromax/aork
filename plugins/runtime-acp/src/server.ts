@@ -19,8 +19,9 @@ import type { WorkspaceService } from '@aork/contracts/workspace';
 import { AGENT_PROFILES_SERVICE, AGENT_PROVIDER_REGISTRY, CC_SWITCH_TOOL_IDS, HOST_LAUNCH_ENVIRONMENT_NAMES, LAUNCH_ENVIRONMENT, LAUNCH_OVERRIDES, ccSwitchProviderId, mergeLaunchOverrides } from '@aork/contracts/agent';
 import type { AgentLaunchDescription, AgentProfilesService, AgentProviderRegistry, LaunchEnvironmentGrant, LaunchEnvironmentOverrides, LaunchEnvironmentService } from '@aork/contracts/agent';
 import { ACP_RUNTIME, runtimeFactSchema, runSchema } from '@aork/contracts/runtime';
-import type { AcpRuntime, RuntimeAgentTranscriptRequest, RuntimeRun } from '@aork/contracts/runtime';
+import type { AcpRuntime, BotMcpSource, RuntimeAgentTranscriptRequest, RuntimeRun } from '@aork/contracts/runtime';
 import { boundedIngress } from './ingress.js';
+import { analyzeBotData } from './restricted-agent.js';
 import { turnEngine, usesClaudeAir } from './turns.js';
 import { claudeWorkflowConfigDirectory, createClaudeWorkflowReader, readClaudeSubagentDetail, readClaudeWorkflowAgentDetail } from './claude-workflow-journal.js';
 import { operationRepository } from './persistence/repository.js';
@@ -28,7 +29,7 @@ import type { Operation } from './persistence/repository.js';
 import { negotiatedInput } from './negotiated.js';
 import { steeringProtocol } from './steering.js';
 import { configurationEngine } from './configuration.js';
-import { applyInitialConfiguration } from './initial-configuration.js';
+import { applyInitialConfiguration, applyRequiredOptions } from './initial-configuration.js';
 import { EXECUTION_WRITERS, executionWriterSnapshotSchema, type ExecutionWriters } from '@aork/contracts/reconciliation';
 import { provideReconciliation } from './reconciliation.js';
 export { persistence } from './persistence/repository.js';
@@ -111,6 +112,7 @@ export function activate(context:ServerPluginContext){
   // manifest declares the optional dependency, so service() never hits SERVICE_UNDECLARED.
   let launchOverrides:LaunchEnvironmentOverrides|undefined;let launchOverridesGraph=context.owner.pluginGraphHash;
   const currentLaunchOverrides=()=>{const owner=context.owner.serviceOwners[LAUNCH_OVERRIDES];if(!owner)return undefined;if(!launchOverrides||launchOverridesGraph!==context.owner.pluginGraphHash){launchOverrides=context.service<LaunchEnvironmentOverrides>(LAUNCH_OVERRIDES);launchOverridesGraph=context.owner.pluginGraphHash;}return launchOverrides;};
+  let botMcpSource: BotMcpSource | undefined;
   const authorities=new Map<string,WorkspaceRunAuthority>();
   const selectedSessions=(consumer:OwnerDescriptor,owner:OwnerDescriptor)=>{context.verifyOwner(consumer);context.verifyOwner(owner);const selected=context.owner.serviceOwners['aork.sessions@1'];if(consumer.pluginId!==owner.pluginId||consumer.version!==owner.version||consumer.hostEpoch!==owner.hostEpoch||consumer.pluginId!==selected?.pluginId||consumer.version!==selected.version)throw new AorkError('RUN_OWNER_INVALID','Only the actual selected Session lifecycle consumer may mutate a Run',403);};
   const selectedInteractions=(consumer:OwnerDescriptor,owner:OwnerDescriptor)=>{context.verifyOwner(consumer);context.verifyOwner(owner);const selected=context.owner.serviceOwners['aork.interactions@1'];if(consumer.pluginId!==owner.pluginId||consumer.version!==owner.version||consumer.hostEpoch!==owner.hostEpoch||consumer.pluginId!==selected?.pluginId||consumer.version!==selected.version)throw new AorkError('RUN_OWNER_INVALID','Only the actual selected Interactions consumer may respond',403);};
@@ -304,6 +306,10 @@ export function activate(context:ServerPluginContext){
 // after that end is a consequence of it, not an independent failure worth reporting.
 onFailure:()=>{if(!owned.stopping&&!repository.get(op.launch.run.runId)?.stopRequested)void stop(op,owned,'Tool bridge authorization ended; managed execution was stopped.').catch(()=>{});}},authority);}
       const mcpServers:acp.McpServer[] = owned.tools?.descriptor?[{name:'aork',...owned.tools.descriptor}]:[];
+      if (botMcpSource && op.launch.workspace.managedBy === 'bots' && op.launch.run.usedPluginIds.includes('bots')) {
+        const { principal, run, workspace } = op.launch;
+        mcpServers.push(...botMcpSource(principal, run.sessionId, workspace.id, run.runId));
+      }
       let native:acp.NewSessionResponse;
       let nativeForked = false;
       const sourceId = op.launch.nativeForkSourceRunId;
@@ -380,6 +386,10 @@ onFailure:()=>{if(!owned.stopping&&!repository.get(op.launch.run.runId)?.stopReq
         native = initial.session;
         if (initial.unavailable) initialConfigurationWarning = `Agent 无法恢复 ${initial.unavailable} 项保存的选项，已使用当前可用的配置。`;
       }
+      if (op.launch.requiredOptions) {
+        phase = 'required Agent configuration';
+        native = await applyRequiredOptions(agent, native, op.launch.requiredOptions, bounded);
+      }
       const workflowReader = workflowCapability ? createClaudeWorkflowReader(environment, op.launch.workspace.directory) : undefined;
       const steering = steeringProtocol(op.launch.agent.profile.providerId, op.launch.run.detectedVersion, initialized._meta);
       turns.ready(op,agent,native.sessionId,reason=>stop(op,owned,reason),workflowReader,steering);
@@ -406,6 +416,7 @@ onFailure:()=>{if(!owned.stopping&&!repository.get(op.launch.run.runId)?.stopReq
       void Promise.race([connection.closed,managed.exited]).then(async()=>{const current=repository.get(op.launch.run.runId);if(current&&!terminal(current)&&!owned.stopping)await stop(op,owned,'Agent connection or managed process exited; managed execution was stopped.');}).catch(()=>{});
     }catch(error){
       const safeReasons:Record<string,string>={
+        RUN_REQUIRED_OPTIONS_UNAVAILABLE:'Agent 未能应用指定的模型、推理强度或权限，已停止启动。请检查 Bot 的启动选项。',
         CREDENTIAL_REFERENCE_INVALID:'此连接缺少 API 凭据。请在该 Agent 的代理设置中选择凭据。',
         CREDENTIAL_UNREADABLE:'此连接的 API 凭据不可用。请在该 Agent 的代理设置中检查凭据。',
         LAUNCH_OVERRIDE_INVALID:'此连接配置不可用。请在该 Agent 的代理设置中检查供应商和请求地址。',
@@ -540,6 +551,22 @@ if(!shutdownTask){closing=true;shutdownTask=(async()=>{clearInterval(timer);gran
   context.lifecycleGuard({acquireChange(affected){admissionClosed++;const relevant=repository.list().filter(op=>!terminal(op)||op.state==='unknown').filter(op=>op.launch.run.usedPluginIds.some(id=>affected.includes(id)));return{state:relevant.some(op=>op.state==='unknown')?'unknown':admissions.size||relevant.length?'busy':'idle',release(){admissionClosed--;}};}});
   provideReconciliation(context,repository,()=>context.service<RecordedProcessInspection>(RUNNER_INSPECTION),runId=>live.get(runId)?.process);
   context.provideScoped<AcpRuntime>(ACP_RUNTIME,consumer=>({...service,
+    registerBotMcp(resolve) {
+      context.verifyOwner(consumer);
+      if (consumer.pluginId !== 'bots' || botMcpSource)
+        throw new AorkError('BOT_MCP_DENIED', 'Only the current Bots owner may supply local MCP servers', 403);
+      const source: BotMcpSource = (...args) => { context.verifyOwner(consumer); return resolve(...args); };
+      botMcpSource = source;
+      return () => { if (botMcpSource === source) botMcpSource = undefined; };
+    },
+    analyzeBotData(input) {
+      context.verifyOwner(consumer);
+      if (consumer.pluginId !== 'bots') throw new AorkError('BOT_ANALYSIS_DENIED', 'Only Bots may request background analysis', 403);
+      return service.withAdmission([consumer.pluginId], () => analyzeBotData(input, {
+        context, profiles, runner, workspaces, currentLaunchEnvironment, currentLaunchOverrides,
+        check() { context.verifyOwner(consumer); if (closing || admissionClosed) throw new AorkError('RUN_ADMISSION_CLOSED', 'Host is stopping', 409); },
+      }), input.providerId);
+    },
     workflowAgentDetail(request){selectedSessions(consumer,consumer);return workflowAgentDetail(request);},
     subagentDetail(request){selectedSessions(consumer,consumer);return subagentDetail(request);},
     withAdmission(ids,operation,providerId){selectedSessions(consumer,consumer);return service.withAdmission(ids,operation,providerId);},

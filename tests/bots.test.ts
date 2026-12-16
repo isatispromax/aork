@@ -129,10 +129,16 @@ test('group fanout validates all recipients, captures agent replies, and routes 
   expect(lines[2]).toContain('hello from agent');
   expect(lines[2]).toContain('检查测试覆盖率');
   expect(lines[2]).not.toContain(bot.purpose);
+  const [first, followUp] = posts();
+  const responder = first!.jobs.find(job => job.botId === other.id)!;
+  expect(followUp!.jobs[0]?.sessionId).toBe(responder.sessionId);
+  expect(responder.sessionId).not.toBe(other.homeSessionId);
   await command('bots.deleteGroup', { id: groupId });
   expect(overview().groups).toEqual([]);
   expect(() => posts()).toThrow();
-  expect(overview().chats).toHaveLength(5);
+  expect(overview().chats).toHaveLength(4);
+  expect(overview().chats.filter(chat => chat.kind === 'group').map(chat => chat.sessionId).sort())
+    .toEqual(first!.jobs.map(job => job.sessionId).sort());
 });
 
 test('a direct mention starts a separate chat, and a disabled Bot cannot be woken from other entry points', async () => {

@@ -63,3 +63,30 @@ test.skipIf(process.platform === 'win32')('DST shifts a missing fixed time, repe
   expect(next(cron('30 1 * * *'), first)).toBe('2027-11-08T06:30:00.000Z');
   expect(next({ kind: 'hourly', minute: 30 }, first)).toBe('2027-11-07T06:30:00.000Z');
 });
+
+test('Orca RRULEs preserve named weekdays, defaults and neutral parts without silently dropping unsupported input', () => {
+  const rrule = (expression: string): Schedule => ({ kind: 'rrule', expression, timeZone: 'UTC' });
+  const friday = '2027-01-01T10:00:00Z';
+  expect(next(rrule('freq=WeEkLy;byday=mo,Fr;BYHOUR=9;BYMINUTE=15;wkst=su'), friday)).toBe('2027-01-04T09:15:00.000Z');
+  expect(next(rrule('FREQ=HOURLY;BYMINUTE=00'), friday)).toBe('2027-01-01T11:00:00.000Z');
+  expect(next(rrule('FREQ=DAILY;INTERVAL=1;BYSECOND=0;'), friday)).toBe('2027-01-02T09:00:00.000Z');
+  for (const expression of [
+    'FREQ=WEEKLY', 'FREQ=DAILY;BYDAY=MO', 'FREQ=DAILY;COUNT=1', 'FREQ=HOURLY;BYHOUR=10',
+    'FREQ=WEEKLY;BYDAY=MO,,FR', 'FREQ=DAILY;INTERVAL=2', 'FREQ=DAILY;BYHOUR=09;BYHOUR=12',
+    'FREQ=DAILY;BYHOUR=0x10', 'FREQ=DAILY;BYMINUTE=60', 'FREQ=DAıLY', 'FREQ=DAILY;BYMINUTE=1,2',
+  ]) expect(scheduleSchema.safeParse(rrule(expression)).success, expression).toBe(false);
+});
+
+test('named cron fields and recurring zone selection follow the destination calendar', () => {
+  expect(next({ kind: 'cron', expression: '30 0 * JAN,feb MON-FRI', timeZone: 'Asia/Shanghai' }, '2027-01-01T00:00:00Z'))
+    .toBe('2027-01-03T16:30:00.000Z');
+  const zone = { timeZone: 'America/New_York' };
+  const first = '2027-11-07T05:30:00.000Z';
+  expect(next({ kind: 'rrule', expression: 'FREQ=DAILY;BYHOUR=2;BYMINUTE=30', ...zone }, '2027-03-14T05:00:00Z')).toBe('2027-03-14T07:30:00.000Z');
+  expect(next({ kind: 'daily', time: '01:30', ...zone }, first)).toBe('2027-11-08T06:30:00.000Z');
+  expect(next({ kind: 'hourly', minute: 30, ...zone }, first)).toBe('2027-11-07T06:30:00.000Z');
+  expect(scheduleSchema.safeParse({ kind: 'daily', time: '01:30', timeZone: 'Unknown/Zone' }).success).toBe(false);
+  for (const expression of ['0 0 * FEB2 *', '0 0 * * MO', '0 0 * * MON/FRI']) {
+    expect(scheduleSchema.safeParse(cron(expression)).success).toBe(false);
+  }
+});

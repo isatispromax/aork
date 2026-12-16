@@ -11,6 +11,8 @@ export interface SessionDraftContext {
   disabled: boolean;
   hasAttachments: boolean;
   replaceText(next: string): void;
+  /** A Session owner may provide a follow-up preference; explicit sends still take precedence. */
+  setFollowupMode?(mode: 'queue' | 'guide' | undefined): void;
 }
 export const SESSION_INPUT_EXTENSIONS = 'aork.sessions.input-extensions@1';
 export const INPUT_LIMITS = { attachments: 4, attachmentBytes: 128 * 1024, totalBytes: 256 * 1024 } as const;

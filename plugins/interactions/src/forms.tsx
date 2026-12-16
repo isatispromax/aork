@@ -170,9 +170,9 @@ export function InputCards({ runtime }: ViewProps) {
 }
 
 /** The request the address names, with its heading focused: where a link or the pending page lands. */
-export function StructuredForm({ runtime }: ViewProps) {
-  const { selected, requested, actionError: queryError, opening } = useRequests(runtime, 'input', structuredInputSchema.parse);
-  const heading = useRequestFocus(selected?.id);
+export function StructuredForm({ runtime, context }: ViewProps) {
+  const { selected, requested, actionError: queryError, opening } = useRequests(runtime, 'input', structuredInputSchema.parse, context);
+  const heading = useRequestFocus(context == null ? selected?.id : undefined);
   // While the exact read of the named request fails, the last known copy stays on screen, closed
   // (stale), so the reader neither loses their draft nor submits into an unreadable request.
   const [retained, setRetained] = useState<StructuredInput>();

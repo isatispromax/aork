@@ -1,0 +1,29 @@
+.detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 3px 4px 12px; overflow-wrap: anywhere; }
+.detail h3, .detail p { margin: 0; }
+.detail h3 { font-size: 15px; font-weight: 580; }
+.detail strong, .question legend { font-weight: 560; }
+.detail .note, .question { border-radius: var(--aork-radius-sm); background: var(--aork-bg-subtle); padding: 9px; }
+.detail .note { white-space: pre-wrap; }
+.detail form { padding-inline: 0; }
+.question { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; margin: 0; border: 0; }
+.question legend { max-width: 100%; }
+.question em { color: var(--aork-primary); font-size: 11px; font-style: normal; }
+form textarea.short { min-height: 56px; }
+.actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.actions button { border: 1px solid var(--aork-border); font-size: 12px; max-width: 100%; }
+.event { padding-top: 8px; border-top: 1px solid var(--aork-border); }
+.event time, .event > div:first-child { font-size: 12px; color: var(--aork-muted); }
+.event > button, .refs > button, .refs a { color: var(--aork-primary); font-size: 12px; text-decoration: none; }
+.refs { display: grid; justify-items: start; gap: 4px; }
+.refs a:hover { text-decoration: underline; }
+.refs > button { padding: 1px 0; text-align: left; }
+.markdown { overflow-x: auto; margin-block: 4px; max-width: 100%; }
+.plain { white-space: pre-wrap; }
+.detail label.file { position: relative; margin-right: auto; cursor: pointer; padding: 6px; border-radius: var(--aork-radius-sm); }
+.file:hover { background: var(--aork-hover); }
+.file:focus-within { outline: 2px solid var(--aork-primary); }
+.file input { cursor: pointer; opacity: 0; position: absolute; inset: 0; width: 100%; height: 100%; }
+.related { max-height: 210px; overflow-y: auto; font-size: 12px; }
+.related summary { cursor: pointer; margin-bottom: 4px; }
+.related label { overflow-wrap: anywhere; padding-block: 4px; }
+form .question label input[type=radio] { flex: none; width: auto; margin: 0; padding: 0; accent-color: var(--aork-primary); }

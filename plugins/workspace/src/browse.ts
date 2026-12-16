@@ -1,4 +1,4 @@
-import { opendir, lstat } from 'node:fs/promises';
+import { opendir, lstat, realpath } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -32,13 +32,17 @@ function validate(path: string): string {
 
 /** Single-level, browse-only directory listing for the directory picker. Metadata only:
  * no file contents are read, symlink entries are annotated rather than followed into subtrees. */
-export async function browseDirectory(requestedPath: string): Promise<BrowseDirectory> {
+export async function browseDirectory(requestedPath: string, reserved?: (path: string) => boolean): Promise<BrowseDirectory> {
   const path = validate(requestedPath);
   let directory;
+  let canonical = path;
+  try { if (reserved) canonical = await realpath(path); } catch (error) { return browseFailure(error); }
+  if (reserved?.(canonical)) fail(DENIED, MESSAGES.denied, 403);
   try { directory = await opendir(path); } catch (error) { return browseFailure(error); }
   const entries: FileEntry[] = []; let truncated = false; let encodedBytes = 0;
   try { let item; while ((item = await directory.read())) {
     if (entries.length >= FILE_LIMITS.entries) { truncated = true; break; }
+    if (reserved?.(join(canonical, item.name))) continue;
     let facts: Stats;
     try { facts = await lstat(join(path, item.name)); } catch (error) {
       // Entries may vanish between listing and stat; a vanished entry is simply not part of this snapshot.

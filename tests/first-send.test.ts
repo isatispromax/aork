@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { clearFirstSend, offeredAgentOptions, readAgentConfiguration, readAgentOptions, readFirstSend, readFirstSendState, writeAgentConfiguration, writeAgentOptions, writeFirstSend } from '../plugins/sessions/src/first-send.ts';
 import type { FirstSend } from '../plugins/sessions/src/first-send.ts';
 import type { NegotiatedInput } from '@aork/contracts/input';
+import { applyFirstConfiguration, rememberConfiguration } from '../plugins/sessions/src/first-configuration.ts';
 import { draftModelOptions, reasoningOption } from '../plugins/sessions/src/model-options.ts';
 
 /** An in-memory sessionStorage stand-in: the module reaches browser storage only through this global. */
@@ -26,6 +27,87 @@ const negotiated: NegotiatedInput = {
   configOptions: [{ id: 'model', name: '模型', category: 'model', type: 'select', currentValue: 'sonnet', options: [{ value: 'sonnet', name: 'Sonnet' }, { value: 'opus', name: 'Opus' }] }],
 };
 const first: FirstSend = { text: '第一句话', attachments: [{ path: 'notes.md', kind: 'text' }], configuration: { modeId: 'plan', options: { model: 'opus' } }, startCommandId: crypto.randomUUID(), sendCommandId: crypto.randomUUID() };
+
+const claudeMode = {
+  id: 'mode', name: 'Mode', category: 'mode', type: 'select' as const, currentValue: 'auto',
+  options: [{ value: 'auto', name: 'Auto' }, { value: 'bypassPermissions', name: 'Bypass permissions' }],
+};
+const claude: NegotiatedInput = {
+  ...negotiated,
+  modes: { currentModeId: 'auto', availableModes: claudeMode.options.map(({ value, name }) => ({ id: value, name })) },
+  configOptions: [...negotiated.configOptions, claudeMode],
+};
+
+test('the draft carries one explicit permission across a reload even if the cached legacy mode differs', () => {
+  vi.stubGlobal('sessionStorage', storage());
+  const { configuration } = draftModelOptions(claude, { modeId: 'auto', options: { mode: 'bypassPermissions', model: 'opus' } }, undefined, undefined, undefined);
+  writeFirstSend(identity, 's1', { ...first, configuration });
+  expect(readFirstSend(identity, 's1')?.configuration).toEqual({ modeId: 'bypassPermissions', options: { model: 'opus' } });
+  expect(draftModelOptions(claude, { options: {} }, undefined, undefined, undefined).configuration.modeId).toBeUndefined();
+});
+
+test('a stale permission option cannot override a new legacy choice or restore Bypass after clearing it', async () => {
+  const cached = { modeId: 'auto', options: { mode: 'bypassPermissions' } };
+  const legacy = { ...claude, configOptions: [] };
+  for (const catalog of [legacy, undefined]) {
+    const { configuration } = draftModelOptions(catalog, cached, undefined, undefined, undefined);
+    expect(configuration.options).toEqual({});
+    const configure = vi.fn();
+    await expect(applyFirstConfiguration({ configuration }, claude, configure)).resolves.toBe(3);
+    await expect(applyFirstConfiguration({ configuration: { ...configuration, modeId: undefined } }, claude, configure)).resolves.toBe(3);
+    expect(configure).not.toHaveBeenCalled();
+  }
+});
+
+test('Claude applies Bypass permissions after the model resets to Auto and pins the confirmed revision', async () => {
+  const configuration = { modeId: 'bypassPermissions', options: { model: 'opus' } };
+  const initial = { ...claude, configOptions: [...negotiated.configOptions, { ...claudeMode, currentValue: 'bypassPermissions' }] };
+  const opus = { id: 'model', name: 'Model', category: 'model', type: 'select' as const, currentValue: 'opus', options: [{ value: 'opus', name: 'Opus' }] };
+  const configured = vi.fn<Parameters<typeof applyFirstConfiguration>[2]>()
+    .mockResolvedValueOnce({ ...claude, revision: 4, configOptions: [opus, claudeMode] })
+    .mockResolvedValueOnce({ ...claude, revision: 5, modes: { ...claude.modes!, currentModeId: 'bypassPermissions' },
+      configOptions: [opus, { ...claudeMode, currentValue: 'bypassPermissions' }] });
+  const revision = await applyFirstConfiguration({ configuration }, initial, configured);
+  expect(configured.mock.calls).toEqual([
+    [{ kind: 'option', configId: 'model', value: 'opus' }, 3],
+    [{ kind: 'option', configId: 'mode', value: 'bypassPermissions' }, 4],
+  ]);
+  expect(revision).toBe(5);
+});
+
+test('a requested permission can never silently fall back to Auto or a stale legacy selection', async () => {
+  const configuration = { modeId: 'bypassPermissions', options: {} };
+  const refused = vi.fn(async () => ({ ...claude, revision: 4 }));
+  await expect(applyFirstConfiguration({ configuration }, claude, refused)).rejects.toThrow(/Bypass permissions.*Auto.*消息未发送/);
+  expect(refused).toHaveBeenCalledOnce();
+  const unavailable = { ...claude, configOptions: [{ ...claudeMode, options: [claudeMode.options[0]!] }] };
+  const configure = vi.fn();
+  await expect(applyFirstConfiguration({ configuration }, unavailable, configure)).rejects.toThrow(/Auto.*消息未发送/);
+  expect(configure).not.toHaveBeenCalled();
+});
+
+test('a model edit cannot replace an explicit Bypass preference with Auto or import a permission from the Run', () => {
+  const change = { kind: 'option' as const, configId: 'model', value: 'sonnet' };
+  const selected = { modeId: 'bypassPermissions', options: {} };
+  const kept = rememberConfiguration(selected, claude, change);
+  expect(kept.modeId).toBe('bypassPermissions');
+  expect(kept.options).not.toHaveProperty('mode');
+  expect(rememberConfiguration({ options: {} }, claude, change).modeId).toBeUndefined();
+  expect(rememberConfiguration(kept, claude, { kind: 'option', configId: 'mode', value: 'auto' }).modeId).toBe('auto');
+});
+
+test('the first send uses the live permission API, including legacy modes and renamed mode options', async () => {
+  const configuration = { modeId: 'bypassPermissions', options: {} };
+  const legacy = { ...claude, configOptions: [] };
+  const setMode = vi.fn(async () => ({ ...legacy, revision: 4, modes: { ...legacy.modes!, currentModeId: 'bypassPermissions' } }));
+  await expect(applyFirstConfiguration({ configuration }, legacy, setMode)).resolves.toBe(4);
+  expect(setMode).toHaveBeenCalledWith({ kind: 'mode', modeId: 'bypassPermissions' }, 3);
+  const permissions = { ...claudeMode, id: 'permissions' };
+  const live = { ...claude, configOptions: [permissions] };
+  const setOption = vi.fn(async () => ({ ...live, revision: 4, configOptions: [{ ...permissions, currentValue: 'bypassPermissions' }] }));
+  await expect(applyFirstConfiguration({ configuration }, live, setOption)).resolves.toBe(4);
+  expect(setOption).toHaveBeenCalledWith({ kind: 'option', configId: 'permissions', value: 'bypassPermissions' }, 3);
+});
 
 test('a negotiation is cached per identity and type and read back as offered', () => {
   vi.stubGlobal('sessionStorage', storage());

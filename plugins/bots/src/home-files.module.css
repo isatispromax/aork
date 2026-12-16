@@ -1,0 +1,79 @@
+.files {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  padding-inline: 3px;
+  container: bot-files / inline-size;
+}
+.tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  min-width: 0;
+}
+.files .tools button { padding: 5px 7px; font-size: 12px; }
+.files .tools .name { flex: 1; font-weight: 580; font-size: 13px; text-align: start; justify-content: flex-start; }
+.files .tools .primary { color: var(--aork-on-primary); background: var(--aork-primary); }
+.files .tools .primary:enabled:hover { background: var(--aork-primary-hover); }
+.files .tools .danger { color: var(--aork-danger-text); }
+.files .tools .danger:enabled:hover { background: var(--aork-danger-soft); }
+.files button:disabled { opacity: .55; cursor: default; }
+.files p, .location, .tools span, .files small {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 400;
+  color: var(--aork-muted);
+  overflow-wrap: anywhere;
+}
+.location { margin: -4px 7px 0; max-height: 54px; overflow-y: auto; user-select: text; }
+.files p { padding: 3px 7px; }
+.files [role=alert] { color: var(--aork-danger-text); }
+.files input:not([type=file]), .files textarea, .editor pre {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  background: var(--aork-surface);
+  color: var(--aork-text);
+  border: 1px solid var(--aork-border);
+  border-radius: var(--aork-radius-sm);
+  padding: 7px 9px;
+  margin: 0;
+  font: inherit;
+}
+.files :is(input, textarea):focus-visible { outline: 2px solid var(--aork-primary); outline-offset: -2px; }
+.form, .editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+.form { padding: 8px; background: var(--aork-bg-subtle); border-radius: var(--aork-radius-sm); }
+.form label { display: grid; gap: 5px; font-size: 12px; color: var(--aork-text-secondary); }
+.form .tools { justify-content: flex-end; }
+.form p { color: var(--aork-text); }
+.tree { max-height: min(32vh, 300px); overflow: auto; overscroll-behavior: contain; }
+.tree ul { list-style: none; padding: 0; margin: 0; }
+.tree ul ul { margin-left: 11px; padding-left: 4px; border-left: 1px solid var(--aork-border); }
+.tree .row { width: 100%; justify-content: flex-start; gap: 6px; min-height: 31px; padding: 4px 7px; }
+.tree .row[aria-current] { background: var(--aork-bg-subtle); font-weight: 550; }
+.tree .row svg { color: var(--aork-text-secondary); }
+.tree .row[aria-expanded=true] > svg { color: var(--aork-primary); }
+.name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
+.arrow { display: grid; flex: none; width: 12px; }
+.row[aria-expanded=true] .arrow { transform: rotate(90deg); }
+.editor { border-top: 1px solid var(--aork-border); padding-top: 7px; }
+.editor pre, .editor textarea {
+  font: 12px/1.6 var(--aork-font-mono, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+.editor pre { max-height: 45vh; overflow-y: auto; border: 0; background: var(--aork-bg-subtle); user-select: text; }
+.editor textarea { min-height: 145px; resize: vertical; }
+@container bot-files (max-width: 250px) {
+  .files .tools button { padding-inline: 5px; }
+  .editor .tools .name { flex-basis: 100%; }
+}
+@media (any-pointer: coarse) {
+  .files .tools button, .tree .row { min-height: 40px; }
+  .files input:not([type=file]), .files textarea { font-size: 16px; }
+}

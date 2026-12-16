@@ -128,15 +128,15 @@ function Cards({ runtime }: ViewProps) {
  * land. Without an address this is the Session's standing form: its first waiting request, kept
  * through the form's own snapshot failure and held (disabled, with the failure explained) until
  * the snapshot recovers, so a retained view can neither repeat nor consume a choice. */
-function Permission({ runtime }: ViewProps) {
-  const { values, selected, actionError: queryError, opening, historyError } = useRequests(runtime, 'interaction', permissionSchema.parse);
-  const heading = useRequestFocus(selected?.id);
+function Permission({ runtime, context }: ViewProps) {
+  const { values, selected, actionError: queryError, opening, historyError } = useRequests(runtime, 'interaction', permissionSchema.parse, context);
+  const heading = useRequestFocus(context == null ? selected?.id : undefined);
   if (!selected) {
     const waiting = values.find(value => value.state === 'pending');
     if (waiting) return <PermissionCard runtime={runtime} value={waiting} snapshotError={historyError} />;
     return <>{opening && <p role="status" className={styles.note}>正在读取权限请求…</p>}{queryError && <p role="alert" className={styles.error}>{queryError}</p>}</>;
   }
-  return selected.state === 'pending' ? <PermissionCard runtime={runtime} value={selected} headingRef={heading} /> : <Settled state={selected.state} title={selected.title} />;
+  return selected.state === 'pending' ? <PermissionCard runtime={runtime} value={selected} headingRef={heading} snapshotError={queryError} /> : <Settled state={selected.state} title={selected.title} />;
 }
 
 export function activate(context: ClientPluginContext) { context.registerView('cards', Cards); context.registerView('permission', Permission); context.registerView('input-cards', InputCards); context.registerView('form', StructuredForm); }

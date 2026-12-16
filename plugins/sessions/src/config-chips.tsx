@@ -5,11 +5,11 @@ import type { ConfigurationChange, NegotiatedInput } from '@aork/contracts/input
 import { ChipMenu, SlidersIcon, TaijiIcon } from './kit/index.js';
 import type { ChipMenuItem, ChipMenuSection } from './kit/index.js';
 import { ReasoningSlider } from './reasoning-slider.js';
-import { permissionModeOption, primaryModel, reasoningOption, selectedValue } from './model-options.js';
+import { permissionModeOption, permissionName, primaryModel, reasoningOption, selectedValue } from './model-options.js';
 import type { ConfigOption as Option, SelectOption } from './model-options.js';
 import css from './chips.module.css';
 
-export interface CurrentConfiguration { modeId?: string | undefined; options: Record<string, string> }
+export interface CurrentConfiguration { options: Record<string, string> }
 interface ConfigurationProps {
   negotiated: NegotiatedInput;
   current: CurrentConfiguration;
@@ -34,19 +34,28 @@ function selectSections(option: SelectOption, choose: (value: string) => void, s
   return [...groups].map(([heading, items]) => ({ heading: heading || undefined, items }));
 }
 
-export function PermissionChip({ negotiated, current, pending = false, disabled = false, onChange }: ConfigurationProps) {
+interface PermissionProps extends Pick<ConfigurationProps, 'disabled' | 'pending'> {
+  negotiated: NegotiatedInput | undefined;
+  requestedMode?: string | undefined;
+  onChange(modeId: string): void;
+  onUseDefault?(): void;
+}
+
+export function PermissionChip({ negotiated, requestedMode, pending = false, disabled = false, onChange, onUseDefault }: PermissionProps) {
   const [open, setOpen] = useState(false);
-  const option = permissionModeOption(negotiated);
-  const modes = negotiated.modes?.availableModes ?? [];
-  const value = option ? selectedValue(option, current.options[option.id])
-    : modes.find(mode => mode.id === current.modeId)?.id ?? negotiated.modes?.currentModeId;
-  if (value === undefined) return null;
-  const text = option ? optionName(option, value) : modes.find(mode => mode.id === value)?.name ?? value;
-  const sections = option ? selectSections(option, next => onChange({ kind: 'option', configId: option.id, value: next }))
-    : [{ items: modes.map(mode => ({ id: mode.id, label: mode.name, onSelect: () => onChange({ kind: 'mode', modeId: mode.id }) })) }];
+  const option = negotiated && permissionModeOption(negotiated);
+  const modes = negotiated?.modes?.availableModes ?? [];
+  // A different Session's current mode is a catalog entry, never a grant for this draft.
+  const actual = option?.currentValue ?? negotiated?.modes?.currentModeId;
+  if (!actual && !requestedMode) return null;
+  const value = requestedMode ?? (onUseDefault ? '' : actual);
+  const text = value ? permissionName(negotiated, value) : 'Agent 默认';
+  const sections = option ? selectSections(option, onChange)
+    : [{ items: modes.map(mode => ({ id: mode.id, label: mode.name, onSelect: () => onChange(mode.id) })) }];
   return <ChipMenu label="运行模式" side="top" className={css.optionChip} icon={<SlidersIcon size={14} />}
     open={open} onOpenChange={setOpen} disabled={disabled || pending} aria-busy={pending}
-    selectedId={value} sections={sections} trigger={label(text)} triggerAttributes={{ 'aria-description': text }} />;
+    selectedId={value} sections={sections} trigger={label(text)} triggerAttributes={{ 'aria-description': text }}
+    footer={onUseDefault ? [{ id: '', label: 'Agent 默认', onSelect: onUseDefault }] : undefined} />;
 }
 
 export function ConfigChips({ negotiated, current, pending = false, disabled = false, reasoningUnconfirmed = false, onChange }: ConfigurationProps & { reasoningUnconfirmed?: boolean }) {

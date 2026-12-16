@@ -6,6 +6,7 @@ import { exchangeAccessToken, storeSessionCookie } from './access.js';
 import { installApplicationMenu } from './application-menu.js';
 import { readRuntimeRecord } from './bundled-runtime.js';
 import { resolveLocalHostDataDirectory } from './data-directory.js';
+import { botNoticeAllowed } from './bot-notifications.js';
 import { createDesktopNotifier } from './desktop-notifier.js';
 import { DEEP_LINK_SCHEME, deepLinkIn } from './deep-link.js';
 import { createDeepLinkHandler } from './deep-link-handler.js';
@@ -458,10 +459,12 @@ async function followHost(entry: HostEntry): Promise<void> {
       activeNotices.delete(notice);
     }
   };
+  let botGraph: string | undefined;
   const notifier = createDesktopNotifier({
     log,
     isFocused: () => signal.aborted || Boolean(window && !window.isDestroyed() && window.isFocused()),
     describe: sessionId => findSession(source, sessionId),
+    allow: request => botGraph ? botNoticeAllowed(source, botGraph, request) : Promise.resolve(true),
     openSession: address => {
       if (signal.aborted || !window || window.isDestroyed()) return;
       window.show();
@@ -495,6 +498,7 @@ async function followHost(entry: HostEntry): Promise<void> {
   const events = createEventStreamClient({
     ...source,
     snapshot: 'sessions.overview',
+    onGraph: (hash, plugins) => { botGraph = plugins.includes('bots') ? hash : undefined; },
     log,
     onEvent: event => {
       if (event.type === 'workbench.unreadChanged' || event.type === 'workbench.unreadBatchChanged') unreadBadge?.refresh();

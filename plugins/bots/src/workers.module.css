@@ -1,0 +1,11 @@
+.row { padding: 5px 0 8px; border-bottom: 1px solid var(--aork-border); }
+.row p { margin: 3px 7px; }
+.title, .tools { min-width: 0; display: flex; align-items: center; gap: 6px; }
+.title strong { font-weight: 550; }
+.title small { flex: none; }
+.tools { flex-wrap: wrap; gap: 2px; color: var(--aork-muted); font-size: 12px; }
+.tools button:last-child { color: var(--aork-text-secondary); }
+.cleanup { margin: 8px; overflow-wrap: anywhere; font-size: 12px; }
+.cleanup summary { cursor: pointer; color: var(--aork-text-secondary); padding-block: 4px; }
+.toggle { white-space: nowrap; font-size: 12px; }
+.toggle[aria-checked="true"] { color: var(--aork-accent); }

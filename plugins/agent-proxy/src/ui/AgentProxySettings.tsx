@@ -1277,7 +1277,7 @@ function ProjectScopeMenu({ runtime, agent, bindings, providers, onManage, onPic
   onPick(workspaceId: string): void;
 }): ReactNode {
   const workspaces = usePolled<WorkspaceOverview>(runtime, 'workspace.overview', 5000);
-  const list: readonly Workspace[] = workspaces.value?.workspaces ?? [];
+  const list: readonly Workspace[] = workspaces.value?.workspaces.filter(item => !item.managedBy) ?? [];
   const overriddenCount = bindings.filter(item => item.agent === agent && item.mode !== 'inherit').length;
   return (
     <DropdownMenu

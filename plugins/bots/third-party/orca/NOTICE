@@ -1,3 +1,12 @@
-Aork Bots adapts the Bots interaction design, templates and scheduling behavior of Orca.
-The mascot images in mascots/ are taken from Orca.
+Aork Bots incorporates and adapts material from Orca, revision cd476253e.
 Copyright (c) 2026 Lovecast Inc. Used under the MIT license in this directory.
+
+This includes the mascot images distributed under mascots/, the bot templates
+and bundled ability instructions (src/shared/bots/bot-template-catalog and
+src/main/bots/bot-template-skills), text filtering for imports
+(src/shared/bots/bot-text-scan), scheduling and calendar logic
+(src/shared/automations/scheduling), and the Bots interaction design.
+
+The outfit sprite sheets (mascots/outfits), sprite coordinates and avatar colors
+are from Orca revision ded4c34b5, src/shared/bot-mascots/outfits and
+src/shared/bots/bot-avatar-color, under the same license.

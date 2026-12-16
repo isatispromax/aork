@@ -26,13 +26,13 @@ const agent = (delayMs: number) => String.raw`
   });
 `;
 
-async function graphFor(root: string, delayMs: number) {
+async function graphFor(root: string, delayMs: number, agentSource?: string) {
   const provider = { id: 'bot-test-provider', version: '0.1.0' };
   const installed = join(root, 'plugins');
   const path = join(installed, provider.id, provider.version);
   const executable = join(root, 'agent.mjs');
   await mkdir(path, { recursive: true });
-  await writeFile(executable, agent(delayMs));
+  await writeFile(executable, agentSource ?? agent(delayMs));
   await writeFile(join(path, 'aork.plugin.json'), JSON.stringify({
     ...provider, manifestVersion: 1, sdkRange: '^0.1.0', server: 'server.js', requires: ['aork.agent.providers@1'], ui: {},
   }));
@@ -46,7 +46,7 @@ async function graphFor(root: string, delayMs: number) {
   }`);
   // Only allow this fixture's provider. No native catalogue, user credentials or real Agent.
   const profile: DistributionProfile = JSON.parse(await readFile('dist/profiles/personal-server.json', 'utf8'));
-  const selected = ['workspace', 'agent-profiles', 'sessions', 'runner-local', 'runtime-acp', 'interactions', 'tools', 'bots'];
+  const selected = ['workspace', 'agent-profiles', 'sessions', 'runner-local', 'runtime-acp', 'interactions', 'tools', 'workspace-tools', 'bots'];
   profile.plugins = profile.plugins.filter(plugin => selected.includes(plugin.id));
   profile.plugins.unshift({ ...provider, enabled: true });
   profile.ui = { providers: {}, extensions: [] };
@@ -58,7 +58,7 @@ function request(identity: string): RequestContext {
 }
 
 /** Real bundled Plugins and SQLite, with authenticated requests routed in-process. */
-export async function botHost(delayMs = 0) {
+export async function botHost(delayMs = 0, agentSource?: string) {
   const root = await mkdtemp(join(tmpdir(), 'aork-bots-'));
   const directory = join(root, 'workspace');
   async function launch(graph: Awaited<ReturnType<typeof graphFor>>) {
@@ -89,17 +89,43 @@ export async function botHost(delayMs = 0) {
     if (Buffer.byteLength(JSON.stringify(snapshot)) > entry.registration.maxBytes) throw new Error(`Oversized snapshot ${name}`);
     return snapshot as T;
   }
+  async function invoke<T = any>(name: string, input: unknown, principal = 'owner'): Promise<T> {
+    const entry = host.active.commands.get(name);
+    if (!entry || entry.durable) throw new Error(`Unknown transient command ${name}`);
+    const release = host.active.lease(entry.pluginId);
+    try { return await entry.registration.execute(input, request(principal)) as T; }
+    finally { await release(); }
+  }
+  async function query<T = any>(name: string, principal = 'owner'): Promise<T> {
+    const entry = host.active.queries.get(name);
+    if (!entry) throw new Error(`Unknown query ${name}`);
+    const release = host.active.lease(entry.pluginId);
+    try { return await entry.registration.execute(request(principal)) as T; }
+    finally { await release(); }
+  }
+  async function writeResource(name: string, parameters: Record<string, string>, bytes: Uint8Array, principal = 'owner') {
+    const entry = host.active.resources.get(name);
+    if (!entry?.registration.write) throw new Error(`${name} not found`);
+    const release = host.active.lease(entry.pluginId);
+    try {
+      const result = await entry.registration.write(parameters, bytes, request(principal));
+      return JSON.parse(new TextDecoder().decode(result.bytes));
+    } finally { await release(); }
+  }
+  async function upload(workspaceId: string, filename: string, kind: 'text' | 'image', bytes: Uint8Array, principal = 'owner') {
+    return writeResource('sessions.attachment', { workspaceId, filename, kind }, bytes, principal);
+  }
   async function close() {
     try { await host?.close(); } finally { await rm(root, { recursive: true, force: true }); }
   }
   try {
     await mkdir(directory);
-    const graph = await graphFor(root, delayMs);
+    const graph = await graphFor(root, delayMs, agentSource);
     host = await launch(graph);
     const { id: workspaceId } = await command<{ id: string }>('workspace.create', { workspace: { directory } });
     const { id: profileId } = await command<{ id: string }>('agents.createProfile', {
       name: 'Test Agent', providerId: 'session.plain', parameters: {}, versionRequirement: '^1.0.0', authentication: 'none',
     });
-    return { command, snapshot, workspaceId, profileId, directory, close, async restart() { await host.close(); host = await launch(graph); } };
+    return { command, snapshot, invoke, query, upload, writeResource, workspaceId, profileId, directory, close, async restart() { await host.close(); host = await launch(graph); } };
   } catch (error) { await close(); throw error; }
 }

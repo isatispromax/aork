@@ -37,6 +37,8 @@ export interface EventStreamOptions extends HostSource {
   log: ShellLog;
   /** A durable event the shell has to look at. */
   onEvent(event: DurableEventLike): void;
+  /** A snapshot requires the active graph hash, refreshed on reconnect. */
+  onGraph?(hash: string, pluginIds: string[]): void;
   /** The session is gone: the shell stops announcing and stops listening. */
   onAccess?(state: 'unauthenticated' | 'unavailable'): void;
   /** The plugin graph changed: the shell starts over with the new graph. */
@@ -112,8 +114,9 @@ export function createEventStreamClient(options: EventStreamOptions): EventStrea
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (!response.ok) throw new Error(`The Host answered its bootstrap with ${response.status}.`);
-    const value = await response.json() as { pluginGraphHash?: unknown };
+    const value = await response.json() as { pluginGraphHash?: unknown; plugins?: { id: string }[] };
     if (typeof value.pluginGraphHash !== 'string') throw new Error('The Host reported no plugin graph.');
+    options.onGraph?.(value.pluginGraphHash, Array.isArray(value.plugins) ? value.plugins.map(plugin => plugin.id) : []);
     return value.pluginGraphHash;
   };
 

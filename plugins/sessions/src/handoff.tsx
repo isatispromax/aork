@@ -51,7 +51,8 @@ function HandoffDialog({ runtime, sourceSessionId, close }: { runtime: UiRuntime
   async function browse() { if (!source || busy) return; setBusy(true); setError(''); try { const response = await runtime.resource(query ? 'workspace.search' : 'workspace.files', query ? { workspaceId: source.session.workspaceId, query } : { workspaceId: source.session.workspaceId, path: '' }); const result = JSON.parse(new TextDecoder().decode(response.bytes)) as FileListing | FileSearch; setFiles(result.entries.filter(item => item.kind === 'file')); if (result.truncated) setError('文件列表已截断，请使用更精确的文件名搜索。'); } catch (failure) { setError(failure instanceof Error ? failure.message : '读取工作区文件失败'); } finally { setBusy(false); } }
   const update = (value: Partial<typeof form>) => setForm(current => ({ ...current, ...value, commandId: crypto.randomUUID() }));
   const carryCount = pickedFiles.length + (pickedArtifact ? 1 : 0);
-  const workspace = workspaces?.workspaces.find(item => item.id === form.workspaceId);
+  const targets = workspaces?.workspaces.filter(item => !item.managedBy);
+  const workspace = targets?.find(item => item.id === form.workspaceId);
   const selectableProfiles = agents?.profiles.filter(item => !agents.hiddenProviderIds?.includes(item.profile.providerId));
   const profile = selectableProfiles?.find(item => item.profile.id === form.profileId);
   const provider = agents?.providers.find(item => item.id === profile?.profile.providerId);
@@ -69,7 +70,7 @@ function HandoffDialog({ runtime, sourceSessionId, close }: { runtime: UiRuntime
     <p>新会话只会携带你在下面选定的内容。</p>
     <fieldset disabled={busy}>
       <label>新会话名称<input autoFocus required maxLength={120} value={form.name} onChange={event => update({ name: event.target.value })} /></label>
-      <label>目标工作区<select required value={form.workspaceId} onChange={event => update({ workspaceId: event.target.value })}><option value="">选择工作区</option>{workspaces?.workspaces.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+      <label>目标工作区<select required value={form.workspaceId} onChange={event => update({ workspaceId: event.target.value })}><option value="">选择工作区</option>{targets?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
       {workspace && <p className={styles.path}>{workspace.directory}</p>}
       <label>目标 Agent Profile（可换 Agent Provider）<select required value={profile ? form.profileId : ''} onChange={event => update({ profileId: event.target.value })}><option value="">选择 Agent Profile</option>{selectableProfiles?.map(item => <option key={item.profile.id} value={item.profile.id}>{item.profile.origin === 'connection' ? '供应商连接' : item.profile.name} · {agents?.providers.find(candidate => candidate.id === item.profile.providerId)?.label ?? item.profile.providerId}</option>)}</select></label>
       {profile && <p className={styles.hint}>{provider?.label ?? profile.profile.providerId} · 配置版本 {profile.profile.revision}{profile.availability !== 'available' ? ' · 当前配置不可用，创建后仍需先修复配置才能启动' : ''}</p>}

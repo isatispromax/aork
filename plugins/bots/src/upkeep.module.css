@@ -1,0 +1,17 @@
+.maintenance {
+  border-top: 1px solid var(--aork-border);
+  margin-top: 10px;
+  padding-top: 8px;
+}
+.maintenance summary { cursor: pointer; color: var(--aork-text-secondary); }
+.maintenance details { min-width: 0; }
+.maintenance pre {
+  border-radius: var(--aork-radius-sm);
+  padding: 8px;
+  background: var(--aork-bg-subtle);
+  max-height: 180px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  font: inherit;
+}

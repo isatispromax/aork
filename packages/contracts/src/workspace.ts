@@ -23,6 +23,8 @@ export const workspaceSchema = z.object({
   createdAt: z.iso.datetime(),
   /** Presentation-only manual order; records without it keep insertion order. */
   order: z.number().int().nonnegative().optional(),
+  /** Managed homes remain addressable by Session and file views, outside ordinary Workspace pickers. */
+  managedBy: z.literal('bots').optional(),
 }).strict();
 /** Every Workspace registers an existing server directory. One registration per canonical directory:
  * requesting one that is already registered returns that Workspace. `name` is optional — the server
@@ -45,6 +47,19 @@ export interface WorkspaceService {
   /** Checks the registered physical identity even for archived history; never erases registration.
    * This observation is not a writer reservation or authorization to launch a Run. */
   inspectDirectory(id: string): Promise<WorkspaceDirectoryStatus>;
+  /** Exclusively reserve a new home, then register it with the Bot and its first Session. */
+  prepareBotHome?(id: string): Promise<{
+    directory: string;
+    register(transaction: SyncTransaction, principal: string, name: string): Workspace;
+  }>;
+  /** Unregister an idle Host-owned home or Worker checkout. Never removes its files. */
+  releaseManaged?(transaction: SyncTransaction, principal: string, id: string): void;
+  /** Prepare a fresh sibling checkout in Host-managed storage. Populate may only write the new
+   * directory and Git's bookkeeping for the new worktree. Register in the new Session's transaction. */
+  prepareWorktree?<T>(sourceId: string, populate: (source: Workspace, directory: string) => Promise<T>): Promise<{
+    value: T;
+    register(transaction: SyncTransaction, principal: string, name: string): Workspace;
+  }>;
   readonly files: WorkspaceFileService;
   /** Exclusive permission for ordinary Workspace writes, held across awaited work. */
   withWritePermission<T>(id: string, operation: (workspace: Workspace) => T | Promise<T>): Promise<T>;
@@ -93,6 +108,14 @@ export interface FileListing { path: string; entries: FileEntry[]; truncated: bo
 export interface FileSearch { entries: FileEntry[]; truncated: boolean; visited: number }
 export interface FilePreview { path: string; text: string; startLine: number; totalLines: number; truncated: boolean; revision: string; editable: boolean }
 export interface FileWriteResult { path: string; size: number; revision: string }
+/** Host-generated documents live at the root. Reserve their spelling on case-insensitive volumes. */
+export function isBotGeneratedFile(path: string): boolean {
+  return /^(?:agents\.md|claude\.md|bot\.json)[. ]*(?:[/\\:]|$)/i.test(path.normalize('NFKC'));
+}
+/** Removing these roots makes the Bot unusable. Their editable contents remain user-owned. */
+export function isBotHomeAnchor(path: string): boolean {
+  return isBotGeneratedFile(path) || /^(?:soul\.md|memory\.md|memory|skills)[. ]*$/i.test(path.normalize('NFKC'));
+}
 /** Single-level browse-only listing for the directory picker. Metadata only: no contents, no symlink subtree expansion.
  * The server never accepts `~` or relative paths; clients expand `~` with the response `home` field. */
 export const fileEntrySchema = z.object({ name: z.string(), path: z.string(), kind: z.enum(['directory', 'file', 'symlink', 'other']), size: z.number() }).strict();

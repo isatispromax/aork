@@ -54,6 +54,8 @@ export interface SteerInput { turnId:string; guideId:string; runId:string; gener
 export interface RunLaunch {
   run:RuntimeRun; toolSnapshot?:RunToolSnapshot; principal:string; claim:WorkspaceClaimPermit; owner:OwnerDescriptor; workspace:Workspace; agent:AgentLaunchSnapshot;
   initialConfiguration?: ConfigurationChange[];
+  /** A launch with explicit choices must stop before readiness if any cannot be applied. */
+  requiredOptions?: Record<string, string>;
   /** Latest stopped managed Run whose native session matches the captured fork point. */
   nativeForkSourceRunId?: string;
 }
@@ -68,7 +70,17 @@ export interface RuntimeAgentTranscriptRequest {
   agentId: string;
 }
 
+/** Owner-supplied stdio descriptors are resolved in memory only, just before
+ * the Agent receives them. They are never part of a persisted RunLaunch. */
+export type BotMcpSource = (principal: string, sessionId: string, workspaceId: string, runId: string) => {
+  name: string; command: string; args: string[]; env: { name: string; value: string }[];
+}[];
+
 export interface AcpRuntime {
+  registerBotMcp?(resolve: BotMcpSource): () => void;
+  /** One non-interactive analysis of caller-supplied data, outside the user's directory.
+   * Never resumes a chat, registers tools or accepts a program from the caller. */
+  analyzeBotData?(input: { profileId: string; workspaceId: string; providerId: string; text: string; signal: AbortSignal }): Promise<string>;
   readonly facts:FactSource<RuntimeFact>;
   readonly turnFacts:FactSource<RuntimeTurnFact>;
   readonly permissionFacts:FactSource<z.infer<typeof permissionFactSchema>>;

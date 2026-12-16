@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionHost, sessionEnvironment } from '../fixtures/session-host.js';
 import { negotiatedAgent } from '../fixtures/negotiated-agent.js';
-import { completedTurn, heroRegion, openAgentTypeMenu, pickAgentType, pickWorkspace, toggleRunOption } from '../fixtures/session-ui.js';
+import { chooseRunOption, completedTurn, heroRegion, openAgentTypeMenu, pickAgentType, pickWorkspace, toggleRunOption } from '../fixtures/session-ui.js';
 import type { SessionsProjection } from '@aork/contracts/session';
 
 /** The hero's mode and model chips in a tab that has sent nothing. They are the type's latest
@@ -50,7 +50,11 @@ test('a tab that sent nothing is offered the type\'s choices from what the Sessi
     expect(await ownOptionCaches(page)).toEqual([]);
     const model = page.getByRole('button', { name: 'Research model', exact: true });
     await expect(model).toHaveText('Research Small');
-    await expect(page.getByRole('button', { name: '运行模式', exact: true })).toHaveText('Inspect');
+    const mode = page.getByRole('button', { name: '运行模式', exact: true });
+    await expect(mode).toHaveText('Agent 默认');
+    await mode.click();
+    await expect(page.getByRole('menuitemradio', { name: 'Inspect', exact: true })).toHaveAttribute('aria-checked', 'false');
+    await page.keyboard.press('Escape');
     const agentMenu = await openAgentTypeMenu(page);
     await expect(page.getByRole('searchbox', { name: '搜索 Agent', exact: true })).toBeVisible();
     await expect(agentMenu.getByText('Research Small', { exact: true })).toHaveCount(0);
@@ -103,6 +107,42 @@ test('a tab that sent nothing is offered the type\'s choices from what the Sessi
     expect(config).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'engine', currentValue: 'research-large' }),
       expect.objectContaining({ id: 'careful', currentValue: true }),
+    ]));
+  } finally { await page.goto('about:blank').catch(() => {}); await f.close(); }
+});
+
+test('a fresh draft offers the previous permission but only applies an explicit choice to its first Turn', async ({ page }) => {
+  test.setTimeout(60_000);
+  const f = await sessionHost();
+  const adapter = (currentValue: string) => negotiatedAgent(true, [{
+    id: 'mode', name: 'Mode', type: 'select', category: 'mode', currentValue,
+    options: [{ value: 'auto', name: 'Auto' }, { value: 'bypassPermissions', name: 'Bypass permissions' }],
+  }]);
+  try {
+    const file = join(f.directory, 'controlled-agent.mjs');
+    await writeFile(file, adapter('bypassPermissions'));
+    const warmRunId = await readyRun(f);
+    expect((await f.command('sessions.endRun', { runId: warmRunId, requireIdle: true })).status).toBe(200);
+    await expect.poll(async () => (await (await f.query()).json()).sessions[0]?.execution.state).toBe('stopped');
+    await writeFile(file, adapter('auto'));
+    await openHero(page, f);
+    await pickAgentType(page, 'Controlled Agent');
+    const mode = page.getByRole('button', { name: '运行模式', exact: true });
+    await expect(mode).toHaveText('Agent 默认');
+    await chooseRunOption(page, '运行模式', 'Bypass permissions');
+    await chooseRunOption(page, 'Research model', 'Research Large');
+    await page.keyboard.press('Escape');
+    await expect(mode).toHaveText('Bypass permissions');
+    const input = page.getByRole('textbox', { name: '消息输入', exact: true });
+    await input.fill('Start in the chosen permission mode');
+    await input.press('Enter');
+    await expect(completedTurn(page, 1)).toContainText('Negotiated answer', { timeout: 25_000 });
+    await expect(mode).toHaveText('Bypass permissions');
+    const projection: SessionsProjection = await (await f.query()).json();
+    const turn = projection.sessions.find(item => item.execution.state === 'ready')?.currentTurn;
+    expect(turn?.configuration?.configOptions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'engine', currentValue: 'research-large' }),
+      expect.objectContaining({ id: 'mode', currentValue: 'bypassPermissions' }),
     ]));
   } finally { await page.goto('about:blank').catch(() => {}); await f.close(); }
 });

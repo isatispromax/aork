@@ -14,12 +14,13 @@ import { WORKBENCH_REOPEN_SESSION } from '@aork/contracts/workbench';
 import { TOOL_SELECTION } from '@aork/contracts/tools';
 import { Composer as ComposerCard } from './composer.js';
 import { ConfigChips, PermissionChip } from './config-chips.js';
-import { isReasoningSelect, permissionModeOption, primaryModel, reasoningOption } from './model-options.js';
+import { applyFirstConfiguration, rememberConfiguration } from './first-configuration.js';
+import { permissionChange } from './model-options.js';
 import { AddContext, AttachmentList } from './attachments.js';
 import { QueuePanel, TaskDock } from './dock.js';
 import { ComposerActivity } from './composer-activity.js';
-import { abortFirstSend, clearFirstSendState, readAgentConfiguration, readFirstSendState, rememberModelReasoning, updateFirstSendState, writeAgentConfiguration, writeAgentOptions } from './first-send.js';
-import type { FirstSend, SavedAgentConfiguration } from './first-send.js';
+import { abortFirstSend, clearFirstSendState, readAgentConfiguration, readFirstSendState, updateFirstSendState, writeAgentConfiguration, writeAgentOptions } from './first-send.js';
+import type { FirstSend } from './first-send.js';
 import { runStatusText, useSelection, useSessions, useTimeline } from './data.js';
 import { composerState } from './composer-draft.js';
 import { deliveryLabels, followupActions, useFollowupMode, type Delivery } from './followup.js';
@@ -46,6 +47,7 @@ export function Composer(props: ViewProps) {
 function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string }) {
   const identity = runtime.bootstrap.access.identity ?? '';
   const { mode } = useFollowupMode(identity);
+  const [sessionMode, setFollowupMode] = useState<'queue' | 'guide'>();
   const { overview, projection, error: queryError } = useSessions(runtime, sessionId);
   const { timeline, error: timelineError } = useTimeline(runtime, sessionId);
   const [approvedRun, setApprovedRun] = useState<string>();
@@ -78,7 +80,7 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
   const working = Boolean(activeTurn(turn));
   const followupTurn = working && turn?.state !== 'cancelling' && readyRun && !paused ? turn : undefined;
   const supportsGuide = readyRun?.negotiated?.prompt.steering === true;
-  const { primary: defaultDelivery, modified } = followupActions(mode, supportsGuide);
+  const { primary: defaultDelivery, modified } = followupActions(sessionMode ?? mode, supportsGuide);
   const edit = draft.edit;
   const inputValue = edit?.text ?? draft.text;
   const editingItem = edit && queued.find(item => item.id === edit.turnId);
@@ -148,16 +150,9 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
   useEffect(() => {
     if (!providerId || !negotiated || !accepted || accepted.runId !== runId
       || configurationResult?.sequence !== accepted.sequence || configurationResult.state !== 'applied') return;
-    const model = primaryModel(negotiated);
-    const thought = reasoningOption(negotiated);
-    const options = Object.fromEntries(negotiated.configOptions.filter(option => !model || !isReasoningSelect(option))
-      .map(option => [option.id, String(option.currentValue)]));
-    let saved: SavedAgentConfiguration = { ...readAgentConfiguration(identity, providerId), modeId: negotiated.modes?.currentModeId, options };
-    const change = configurationResult.change;
-    if (model && thought && change.kind === 'option' && change.configId === thought.id) {
-      saved = rememberModelReasoning(saved, { modelId: model.currentValue, optionId: thought.id, value: thought.currentValue });
-    }
+    const saved = rememberConfiguration(readAgentConfiguration(identity, providerId), negotiated, configurationResult.change);
     writeAgentConfiguration(identity, providerId, saved);
+    setAccepted(undefined);
   }, [identity, providerId, runId, accepted, negotiated?.revision, configurationResult?.sequence, configurationResult?.state]);
   useEffect(() => {
     const first = pending.first; const run = execution;
@@ -194,68 +189,28 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
   async function deliver(first: FirstSend, run: RuntimeRun) {
     if (stopAsked()) { updateFirstSendState(identity, sessionId, { stage: '' }); return; }
     let expectedConfiguration = first.expectedConfiguration;
-    // What was chosen for this Agent type before it advertised anything is applied first, one
-    // setting at a time; a choice the Agent does not offer is dropped rather than guessed.
+    if (!expectedConfiguration && first.configuration.modeId && !run.negotiated) {
+      throw new Error('Agent 未提供权限选项。消息未发送，请点击「编辑消息」检查权限。');
+    }
     if (!expectedConfiguration && run.negotiated && (first.configuration.modeId || Object.keys(first.configuration.options).length || first.modelReasoning)) {
       updateFirstSendState(identity, sessionId, { stage: 'configuring' });
-      let advertised: NonNullable<RuntimeRun['negotiated']> = run.negotiated;
-      const selected: ConfigurationChange[] = [];
-      function matchesSelection(change: ConfigurationChange) {
-        return change.kind === 'mode'
-          ? advertised.modes?.currentModeId === change.modeId
-          : advertised.configOptions.find(option => option.id === change.configId)?.currentValue === change.value;
-      }
-      async function apply(change: ConfigurationChange) {
-        selected.push(change);
-        if (matchesSelection(change)) return;
-        const receipt = await runtime.command<CommandReceipt<RuntimeRun>>('sessions.configureRun', { runId: run.runId, generation: run.generation, expectedRevision: advertised.revision, change }, crypto.randomUUID(), { version: 1 });
-        if (stopAsked()) return;
+      const revision = await applyFirstConfiguration(first, run.negotiated, async (change, expectedRevision) => {
+        if (stopAsked()) throw new Error('消息已暂停。');
+        const receipt = await runtime.command<CommandReceipt<RuntimeRun>>('sessions.configureRun', { runId: run.runId, generation: run.generation, expectedRevision, change }, crypto.randomUUID(), { version: 1 });
+        if (stopAsked()) throw new Error('消息已暂停。');
         const operation = receipt.result.configuration;
         if (!operation) throw new Error('Agent 选项未确认应用，请重试。');
         const settled = await settledConfiguration(run.runId, operation);
-        if (stopAsked()) return;
+        if (stopAsked()) throw new Error('消息已暂停。');
         if (settled?.configuration && settled.configuration.id !== operation.id) {
           throw new Error('Agent 选项在发送前已被其他操作更改，请重试。');
         }
         if (!settled?.negotiated || settled.configuration?.state !== 'applied') {
           throw new Error(settled?.configuration?.reason ?? 'Agent 选项未确认应用，请重试。');
         }
-        advertised = settled.negotiated;
-        if (!matchesSelection(change)) {
-          throw new Error('Agent 未应用所选选项，请重试。');
-        }
-      }
-      const { modeId, options } = first.configuration;
-      const permissions = permissionModeOption(advertised);
-      const hasPermissionChoice = permissions?.options.some(item => item.value === options[permissions.id]);
-      if (!hasPermissionChoice && modeId && advertised.modes?.availableModes.some(item => item.id === modeId)) {
-        await apply({ kind: 'mode', modeId });
-      }
-      const modelId = primaryModel(advertised)?.id;
-      const requestedModel = modelId ? options[modelId] : undefined;
-      // Changing the model can refresh the settings it supports. Apply it before the other options.
-      const optionIds = modelId ? new Set([modelId, ...Object.keys(options)]) : new Set(Object.keys(options));
-      for (const id of optionIds) {
-        if (stopAsked()) break;
-        const value = options[id];
-        const option = advertised.configOptions.find(item => item.id === id);
-        if (option && isReasoningSelect(option) && requestedModel !== undefined && primaryModel(advertised)?.currentValue !== requestedModel) continue;
-        if (option?.type === 'select' && value !== undefined && option.options.some(choice => choice.value === value)) {
-          await apply({ kind: 'option', configId: id, value });
-        } else if (option?.type === 'boolean' && (value === 'true' || value === 'false')) {
-          await apply({ kind: 'option', configId: id, value: value === 'true' });
-        }
-      }
-      const modelReasoning = first.modelReasoning;
-      const thought = reasoningOption(advertised);
-      if (!stopAsked() && modelReasoning && thought && primaryModel(advertised)?.currentValue === modelReasoning.modelId
-        && thought.id === modelReasoning.optionId && thought.options.some(choice => choice.value === modelReasoning.value)) {
-        await apply({ kind: 'option', configId: thought.id, value: modelReasoning.value });
-      }
-      if (!stopAsked() && selected.some(change => !matchesSelection(change))) {
-        throw new Error('Agent 应用新选项时更改了先前选择，请检查选项后重试。');
-      }
-      expectedConfiguration = { runId: run.runId, revision: advertised.revision };
+        return settled.negotiated;
+      });
+      expectedConfiguration = { runId: run.runId, revision };
     }
     if (stopAsked()) { updateFirstSendState(identity, sessionId, { stage: '' }); return; }
     updateFirstSendState(identity, sessionId, {
@@ -383,6 +338,7 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
   const locked = busy || Boolean(draft.uncertain) || waiting;
   const inputContext: SessionInputContext = { version: 1, sessionId, attachments, disabled: locked || Boolean(edit), onAttachmentsChange(next) { const { draft: current, operation } = store.getSnapshot(); if (!operation && !current.uncertain && !current.edit && !waiting) store.save({ ...current, attachments: next, commandId: crypto.randomUUID() }); } };
   const actions: SessionDraftContext = {
+    setFollowupMode,
     sessionId, ...(entry ? { workspaceId: entry.session.workspaceId } : {}),
     text: draft.text, disabled: locked, hasAttachments: attachments.length > 0,
     replaceText(text) {
@@ -417,8 +373,9 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
     || Boolean(followupTurn && inputValue.trim() && !waiting);
   const directoryLost = entry !== undefined && entry.environment.directory.status !== 'available';
   const configLocked = !sessionOpen || state !== 'ready' || locked || Boolean(edit) || turn?.state === 'cancelling';
+  const pendingMode = !pending.error && !pending.abort && !pending.first?.expectedConfiguration
+    ? pending.first?.configuration.modeId : undefined;
   const currentConfig = {
-    modeId: negotiated?.modes?.currentModeId,
     options: Object.fromEntries(negotiated?.configOptions.map(option => [option.id, String(option.currentValue)]) ?? []),
   };
   const placeholder = edit ? '编辑排队消息…' : delivery === 'guide' ? '引导当前任务…'
@@ -440,7 +397,12 @@ function SessionComposer({ runtime, sessionId }: ViewProps & { sessionId: string
     </>}
     leading={<>
       {runtime.renderView(SESSION_INPUT_OPTIONS, inputContext)}
-      {negotiated && <PermissionChip negotiated={negotiated} current={currentConfig} pending={configurationPending} disabled={configLocked} onChange={change => void configure(change)} />}
+      {negotiated && <PermissionChip negotiated={negotiated} requestedMode={pendingMode}
+        pending={configurationPending || Boolean(pendingMode)} disabled={configLocked}
+        onChange={modeId => {
+          const change = permissionChange(negotiated, modeId);
+          if (change) void configure(change);
+        }} />}
     </>}
     trailing={negotiated && <ConfigChips negotiated={negotiated} current={currentConfig} pending={configurationPending} disabled={configLocked} onChange={change => void configure(change)} />}
     primary={primary}

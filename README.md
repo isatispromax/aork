@@ -4,7 +4,7 @@
 
 Aork 是由插件组成的个人远程 AI 工作台。当前本地实现覆盖工单 02–15：真实 Host、独立插件、公开 UI 装配、dsh 风格的 Token 访问控制、持久化工作区（顶层组织单位，绑定服务器目录）、文件浏览编辑、Agent Profile 与加密手动凭据、Session 历史（可归档，并按闲置天数自动归档）。现已通过实际外部 ACP 测试进程完成 Run 的原子受理、初始化、原生会话创建、持久工作区占用和确认结束。已接通文本 Turn、持久化流式回答、工具报告、持久队列、一致快照与断线重连、权限请求单次响应及真实取消。权限响应完成本地写入只显示“已发送响应”，不表示 Agent 已应用批准。默认发行组合现带 `providers-acp` 插件：Claude Code、Codex、Gemini CLI、Antigravity、CodeBuddy、GitHub Copilot CLI、DeepSeek Harness、Grok Build、Hermes Agent、Kimi Code、MiniMax Code、Oh My Pi、OpenCode、Qoder CLI 与自定义 ACP 命令共 15 种 Agent 类型在服务器上被发现，「设置 → Agent 配置 → 应用管理」在执行宿主上检查版本，并为支持的安装来源提供安装、升级与卸载。已有发行组合可以在「设置 → 插件」启用 `agent-applications`。Git 功能尚未实现；默认组合启动不代表完整产品已完成。
 
-默认组合包含 [Bots 插件](docs/bots.md)，可从侧栏创建带长期记忆的 Bot、组织群聊、设置定时任务。已有实例请按说明启用。
+默认组合包含 [Bots 插件](docs/bots.md)，支持独立主目录和文件管理、按需导入、记忆整理、协同群聊、事项转交、Worker 工作树和自动化。已有实例请按说明启用。
 
 ## 本机运行
 
@@ -132,7 +132,7 @@ pnpm test:browser
 | `packages/contracts` | 所属领域的公开版本化数据／语义服务契约 |
 | `plugins/workspace` | Workspace schema、迁移、Drizzle 编译、目录校验与浏览、文件服务／写入协调、命令与可替换浏览界面 |
 | `plugins/plugin-diagnostics` | 受保护的诊断查询、可替换诊断视图及设置扩展 |
-| `plugins/bots` | Bot 主页、模板、记忆、群组和 Host 定时任务 |
+| `plugins/bots` | Bot 主页、导入、记忆、事项、群组、Worker、连接器和自动化 |
 | `plugins/sessions` | Session 身份、Run／Turn 投影、文本受理、流式消息／工具报告、取消、思考／计划／提问／子代理行、任务停靠条与待发队列及公开会话视图 |
 | `plugins/runtime-acp` | ACP initialize／new／prompt／cancel、持久操作意图／事实、活响应通道、真实响应写入观察与有界协议流 |
 | `plugins/interactions` | 权限请求投影、一次性响应领取、授权查询／快照及公开可替换卡片／审批表单 |

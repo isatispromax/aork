@@ -89,7 +89,8 @@ export async function activate(context: ServerPluginContext) {
     const throughActivityId = repository.latestLiveReply(sessionId, tx);
     if (throughActivityId) archivedReplyStream.append(tx, sessionId, { principal, sessionId, throughActivityId });
   }
-  const contextProviders = new Map<Parameters<SessionAutomation['registerContextProvider']>[1], string>();
+  type ContextRegistration = Parameters<SessionAutomation['registerContextProvider']>;
+  const contextProviders = new Map<ContextRegistration[1], { owner: string; requiredOptions: ContextRegistration[2] }>();
   const service: SessionsService = {
     automation: {
       async prepareSession(principal, { workspaceId, providerId, profileId }) {
@@ -97,8 +98,24 @@ export async function activate(context: ServerPluginContext) {
         return (await createSession.prepare(payload, { identity: principal })).profileId;
       },
       createSession(tx, principal, spec) {
-        const payload = createSessionSchema.parse(spec);
+        const { continueFrom, ...creation } = spec;
+        const payload = createSessionSchema.parse(creation);
         const { result, events } = createSession.execute(payload, { profileId: spec.profileId }, tx, { identity: principal });
+        if (continueFrom) {
+          const source = repository.get(continueFrom, tx);
+          if (!source || source.principal !== principal || source.session.workspaceId !== result.workspaceId)
+            throw new AorkError('SESSION_UNAVAILABLE', '无法续接其他身份或工作区的会话。', 409);
+          const completed = repository.turnsOf(continueFrom, tx).filter(turn => turn.state === 'completed');
+          const cutoff = completed.at(-1);
+          if (cutoff) {
+            repository.copyForkHistory(tx, continueFrom, result.id, completed.map(turn => ({
+              sourceId: turn.id, child: { ...turn, id: randomUUID(), sessionId: result.id, inherited: true },
+            })));
+            const { truncated } = portableTranscript(repository.forkTranscript(result.id, tx));
+            result.forkedFrom = { sessionId: continueFrom, turnId: cutoff.id, ...(truncated && { contextTruncated: true }) };
+            repository.update(tx, result);
+          }
+        }
         context.publishEvents(tx, principal, events, createSession.events);
         return result;
       },
@@ -137,7 +154,7 @@ export async function activate(context: ServerPluginContext) {
         });
       },
       async sendText(principal, sessionId, text, guard, expected) {
-        const payload = sendTextSchema.parse({ sessionId, text });
+        const payload = sendTextSchema.parse({ sessionId, text, ...(expected.attachments && { attachments: expected.attachments }) });
         const request = { identity: principal };
         const prepared = await sendText.prepare(payload, request);
         return context.transactions.run(tx => {
@@ -157,11 +174,20 @@ export async function activate(context: ServerPluginContext) {
         context.publishEvents(tx, principal, events, turnEvents);
         return true;
       },
+      cancelTurn(tx, principal, sessionId, turnId) {
+        if (repository.get(sessionId, tx)?.principal !== principal) return false;
+        const turn = repository.turn(turnId, tx);
+        if (!turn || turn.sessionId !== sessionId || (!activeTurn(turn) && !queuedTurn(turn))) return false;
+        const { events } = cancelOwnedTurn(tx, turn);
+        context.publishEvents(tx, principal, events, turnEvents);
+        return true;
+      },
       inspect(principal, sessionId, tx) {
         const row = repository.get(sessionId, tx);
         if (!row || row.principal !== principal) return;
+        const run = repository.latestRun(sessionId, tx);
         return {
-          session: row.session, runState: repository.latestRun(sessionId, tx)?.state ?? 'not-started',
+          session: row.session, runState: run?.state ?? 'not-started', runId: run?.runId,
           turn: repository.latestTurn(sessionId, tx), dispatchPaused: repository.paused(sessionId, tx),
         };
       },
@@ -170,10 +196,11 @@ export async function activate(context: ServerPluginContext) {
         const turn = repository.turn(turnId, tx);
         if (!turn || turn.sessionId !== sessionId) return;
         const showReply = turn.state === 'completed' || (options?.includePartial && activeTurn(turn));
-        return { turn, reply: showReply ? repository.replyTail(sessionId, turnId, tx) : '' };
+        return { turn, reply: showReply ? repository.replyTail(sessionId, turnId, tx) : '',
+          ...(options?.includeInput && { input: repository.message(`${turn.id}:user`, tx)?.text }) };
       },
-      registerContextProvider(owner, provider) {
-        contextProviders.set(provider, context.verifyOwner(owner).pluginId);
+      registerContextProvider(owner, provider, requiredOptions) {
+        contextProviders.set(provider, { owner: context.verifyOwner(owner).pluginId, requiredOptions });
         return () => { contextProviders.delete(provider); };
       },
     },
@@ -181,6 +208,7 @@ export async function activate(context: ServerPluginContext) {
     archivedReplyFacts: archivedReplyStream.source,
     deletedSessionFacts: deletedSessionStream.source,
     requireSource(principal,source,tx){const row=repository.get(source.sessionId,tx);const turn=repository.turn(source.turnId,tx);if(!row||row.principal!==principal||!turn||turn.sessionId!==source.sessionId||turn.state==='removed')throw new AorkError('SESSION_SOURCE_UNAVAILABLE','Choose an owned Session and an existing, non-removed Turn',404);return{sessionId:source.sessionId,turnId:source.turnId,workspaceId:row.session.workspaceId};},
+    isOnlySessionInWorkspace: repository.isOnlySessionInWorkspace,
     getSession: (id, tx) => repository.get(id, tx)?.session,
     requireOpenSession(id, tx) {
       const session = repository.get(id, tx)?.session;
@@ -389,8 +417,14 @@ export async function activate(context: ServerPluginContext) {
       const toolSnapshot=tools.captureRun(tx,{sessionId:session.id,run:runRef});
       // Runtime admission fences a context provider together with its own Sessions only.
       const contextOwners: string[] = [];
-      for (const [provider, owner] of contextProviders) {
-        if (provider(tx, request.identity!, session.id)) contextOwners.push(owner);
+      let requiredOptions: Record<string, string> | undefined;
+      for (const [provider, registration] of contextProviders) {
+        if (!provider(tx, request.identity!, session.id)) continue;
+        contextOwners.push(registration.owner);
+        const choices = registration.requiredOptions?.(tx, request.identity!, session.id);
+        if (!choices) continue;
+        if (requiredOptions) throw new AorkError('RUN_OPTIONS_CONFLICT', '多个插件同时指定了会话启动选项。', 409);
+        requiredOptions = choices;
       }
       const usedPluginIds=[...new Set([context.pluginId,...contextOwners,...(context.owner.serviceOwners[EXECUTION_WRITERS]?[context.owner.serviceOwners[EXECUTION_WRITERS]!.pluginId]:[]),context.owner.serviceOwners[TOOLS_SERVICE]!.pluginId,...toolSnapshot.tools.map(tool=>tool.ownerPluginId),...(context.owner.serviceOwners['aork.interactions@1']?[context.owner.serviceOwners['aork.interactions@1']!.pluginId]:[]),...(context.owner.serviceOwners[LAUNCH_OVERRIDES]?[context.owner.serviceOwners[LAUNCH_OVERRIDES]!.pluginId]:[]),agent.providerOwner.pluginId,...['aork.workspace@1','aork.agent.profiles@1','aork.agent.providers@1','aork.runtime.acp@1','aork.runner.local@1'].map(id=>context.owner.serviceOwners[id]!.pluginId)])];
       const run:RuntimeRun=runSchema.parse({...runRef,sessionId:session.id,tools:{grantId:toolSnapshot.grantId,selectionRevision:toolSnapshot.selectionRevision,tools:toolSnapshot.tools.map(({id,definitionVersion})=>({id,definitionVersion}))},state:'starting',directory:workspace.directory,profileRevision:agent.profile.revision,providerDefinitionVersion:agent.providerDefinitionVersion,detectedVersion:agent.detectedVersion,runtime:requireRuntime().versions,environment:{inherited:false,names:requireRuntime().environmentNames},pluginGraphHash:context.owner.pluginGraphHash,usedPluginIds});
@@ -400,7 +434,7 @@ export async function activate(context: ServerPluginContext) {
       // Agent can and otherwise opens a fresh native context, reporting which on the Run. Every prior
       // Run is stopped here, so none of their writers can still hold the Workspace.
       const resumeSource = prior.filter(run => run.nativeBound).at(-1);
-      const claim=workspaces.reserveClaim(tx,context.owner,run.runId,workspace.id,usedPluginIds);repository.insertRun(tx,run);requireRuntime().acceptStart(tx,{run,toolSnapshot,claim,principal:request.identity!,owner:context.owner,workspace,agent,...(initialConfiguration?.length?{initialConfiguration}:{}),...(nativeForkSourceRunId?{nativeForkSourceRunId}:{})},resumeSource?{sourceRunId:resumeSource.runId}:undefined);
+      const claim=workspaces.reserveClaim(tx,context.owner,run.runId,workspace.id,usedPluginIds);repository.insertRun(tx,run);requireRuntime().acceptStart(tx,{run,toolSnapshot,claim,principal:request.identity!,owner:context.owner,workspace,agent,...(requiredOptions ? { requiredOptions } : {}),...(initialConfiguration?.length?{initialConfiguration}:{}),...(nativeForkSourceRunId?{nativeForkSourceRunId}:{})},resumeSource?{sourceRunId:resumeSource.runId}:undefined);
 
       const result = publicRun(run);
       const events: BrowserEventDraft[] = [{ type: 'sessions.runChanged', version: 1, entityId: run.runId, payload: result }];
@@ -733,24 +767,27 @@ export async function activate(context: ServerPluginContext) {
       }
       repository.resume(tx,session.id);const result={sessionId:session.id,dispatchPaused:false,runId:run.runId};return{result,events:[...events,{type:'sessions.queueChanged',version:1,entityId:session.id,payload:result}]};},
   });
+  function cancelOwnedTurn(tx: SyncTransaction, turn: Turn) {
+    if (turn.state === 'cancelling') return { result: turn, events: [] };
+    if (!activeTurn(turn) && !queuedTurn(turn)) return { result: turn, events: [] };
+    if (queuedTurn(turn)) requireEditable(turn, repository.paused(turn.sessionId, tx));
+    if (activeTurn(turn)) requireRuntime().acceptCancel(tx, context.owner, turn.id);
+    const updated = { ...turn, state: queuedTurn(turn) ? 'cancelled' as const : 'cancelling' as const };
+    repository.updateTurn(tx, updated);
+    const events: BrowserEventDraft[] = [{ type: 'sessions.turnChanged', version: 1, entityId: turn.id, payload: updated }];
+    if (!repository.paused(turn.sessionId, tx) && repository.turnsOf(turn.sessionId, tx).some(queuedTurn)) {
+      repository.pause(tx, turn.sessionId);
+      events.push({ type: 'sessions.queueChanged', version: 1, entityId: turn.sessionId, payload: { sessionId: turn.sessionId, dispatchPaused: true } });
+    }
+    return { result: updated, events };
+  }
   context.durableCommand('sessions.cancelTurn',{
     version:1,payload:cancelTurnSchema,result:turnSchema,events:turnEvents,
     execute(payload, _prepared, tx, request) {
       const turn = repository.turn(payload.turnId, tx);
       if (!turn) throw new AorkError('TURN_UNAVAILABLE', 'Turn is unavailable', 404);
       requireOwnedSession(turn.sessionId, request.identity, tx);
-      if (turn.state === 'cancelling') return { result: turn, events: [] };
-      if (!activeTurn(turn) && !queuedTurn(turn)) return { result: turn, events: [] };
-      if (queuedTurn(turn)) requireEditable(turn, repository.paused(turn.sessionId, tx));
-      if (activeTurn(turn)) requireRuntime().acceptCancel(tx, context.owner, turn.id);
-      const updated = { ...turn, state: queuedTurn(turn) ? 'cancelled' as const : 'cancelling' as const };
-      repository.updateTurn(tx, updated);
-      const events: BrowserEventDraft[] = [{ type: 'sessions.turnChanged', version: 1, entityId: turn.id, payload: updated }];
-      if (!repository.paused(turn.sessionId, tx) && repository.turnsOf(turn.sessionId, tx).some(queuedTurn)) {
-        repository.pause(tx, turn.sessionId);
-        events.push({ type: 'sessions.queueChanged', version: 1, entityId: turn.sessionId, payload: { sessionId: turn.sessionId, dispatchPaused: true } });
-      }
-      return { result: updated, events };
+      return cancelOwnedTurn(tx, turn);
     },
   });
   /** The title an untitled Session takes from its first input: its first line without heading,
